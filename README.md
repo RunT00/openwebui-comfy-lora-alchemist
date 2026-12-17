@@ -33,11 +33,22 @@ The repository includes:
 
 ```
 
+Directory indexes: [functions/README.md](functions/README.md) · [tools/README.md](tools/README.md) · [userscripts/README.md](userscripts/README.md)
+
+---
+
+## Prerequisites
+
+- **Open WebUI**: `>= 0.14.0` recommended (plugin headers declare `0.4.0`).
+- **ComfyUI**: Running and reachable from Open WebUI, with your own API-format workflow JSON and model/LoRA weights (see Step 1 for Docker networking).
+- **Python**: `>= 3.10` on the host for `LoRA_Organizer/` (standard library only).
+- **Dependencies**: Install [`requirements.txt`](requirements.txt) in Open WebUI's Python environment (`python -m pip install -r requirements.txt` for native installs, or `docker exec -it open-webui pip install requests Pillow pydantic` for Docker).
+- **LLM / Vision API**: An OpenAI-compatible endpoint (e.g., Ollama) for metadata indexing, auto-summary, and image inspection.
+- **Userscripts (optional)**: Tampermonkey or Violentmonkey browser extension.
+
 ---
 
 ## 4-Step Quickstart
-
-> **Dependencies**: Before starting, run `pip install -r requirements.txt` in the repo root on your host machine, and `docker exec -it open-webui pip install requests Pillow pydantic` for Docker Open WebUI.
 
 ### Step 1: Mount Directories in Docker (For Existing Open WebUI Users)
 
@@ -341,8 +352,6 @@ WORKFLOW_PROFILES: str = Field(
 ```
 
 ---
-
-> **Automation Tasks**: Ready-to-use Open WebUI Automations prompt examples are available in [docs/automation_image_generation.md](docs/automation_image_generation.md) (Chinese: [docs/automation_image_generation_zh.md](docs/automation_image_generation_zh.md)).
 
 ## License
 

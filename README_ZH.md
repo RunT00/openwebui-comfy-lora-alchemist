@@ -33,11 +33,22 @@
 
 ```
 
+子目录索引：[functions/README_ZH.md](functions/README_ZH.md) · [tools/README_ZH.md](tools/README_ZH.md) · [userscripts/README_ZH.md](userscripts/README_ZH.md)
+
+---
+
+## 环境要求
+
+- **Open WebUI**：推荐 `>= 0.14.0`（插件头部声明为 `0.4.0`）。
+- **ComfyUI**：保持运行且可被 Open WebUI 访问，并自行准备 API 格式工作流 JSON 与模型/LoRA 权重（Docker 网络配置见第一步）。
+- **Python**：宿主机需 `>= 3.10` 以运行 `LoRA_Organizer/`（仅使用标准库）。
+- **依赖包**：在 Open WebUI 的 Python 环境中安装 [`requirements.txt`](requirements.txt)（宿主机原生安装执行 `python -m pip install -r requirements.txt`，Docker 部署执行 `docker exec -it open-webui pip install requests Pillow pydantic`）。
+- **LLM / 视觉接口**：需准备 OpenAI 兼容端点（如 Ollama），用于元数据索引、自动摘要与图像自检。
+- **用户脚本（可选）**：Tampermonkey 或 Violentmonkey 浏览器扩展。
+
 ---
 
 ## 四步快速上手
-
-> **前置依赖**：使用前请在宿主机仓库根目录运行 `pip install -r requirements.txt`，Docker 版 Open WebUI 请运行 `docker exec -it open-webui pip install requests Pillow pydantic`。
 
 ### 第一步：在 Docker 中挂载目录（已有 Open WebUI 用户）
 
@@ -341,8 +352,6 @@ WORKFLOW_PROFILES: str = Field(
 ```
 
 ---
-
-> **自动化生图提示词**：如需配置 Open WebUI 的定时自动化生图任务，可参考 [docs/automation_image_generation_zh.md](docs/automation_image_generation_zh.md)（英文版：[docs/automation_image_generation.md](docs/automation_image_generation.md)）。
 
 ## 许可证
 
