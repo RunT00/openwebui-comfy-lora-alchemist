@@ -85,6 +85,10 @@ class Tools:
             default="default",
             description="Default workflow profile key. It must match an entry in WORKFLOW_PROFILES.",
         )
+        DEFAULT_SEED: str = Field(
+            default="",
+            description="Default fixed seed (leave blank or enter a negative number to generate a random seed each time; enter a non-negative integer to use that seed by default).",
+        )
         WORKFLOW_PROFILES: str = Field(
             default=json.dumps(
                 {
@@ -297,7 +301,12 @@ class Tools:
             return chosen_key, profiles[chosen_key], available_summary
 
         default_clean = (self.valves.DEFAULT_WORKFLOW or "").strip().lower()
-        if default_clean and default_clean in lower_lookup:
+        if default_clean:
+            if default_clean not in lower_lookup:
+                raise ValueError(
+                    f"Configured DEFAULT_WORKFLOW '{self.valves.DEFAULT_WORKFLOW}' was not found in WORKFLOW_PROFILES. "
+                    f"Available profiles: {json.dumps(available_summary, ensure_ascii=False)}"
+                )
             chosen_key = lower_lookup[default_clean]
             return chosen_key, profiles[chosen_key], available_summary
 
@@ -1070,6 +1079,47 @@ class Tools:
             }
         return summary
 
+    def _resolve_seed(
+        self, seed: Optional[int] = None, default_seed: Optional[str] = None
+    ) -> Tuple[int, str]:
+        """
+        Resolve generation seed and its source ('arg', 'valve', or 'random') with 3-tier priority:
+        1. Explicit call argument `seed`: >= 0 uses int(seed) ('arg'); < 0 forces random ('random').
+        2. Valve `DEFAULT_SEED`: blank/None or negative -> ('random'); non-negative int -> ('valve').
+           Non-integer values raise ValueError instead of falling back silently.
+        """
+        if (
+            seed is not None
+            and not isinstance(seed, bool)
+            and not (isinstance(seed, str) and not seed.strip())
+        ):
+            try:
+                parsed_arg = int(seed)
+            except (TypeError, ValueError) as e:
+                raise ValueError(
+                    f"Invalid tool argument seed '{seed}': must be an integer or omitted."
+                ) from e
+            if parsed_arg >= 0:
+                return parsed_arg, "arg"
+            return random.randint(0, 2**32 - 1), "random"
+
+        raw_valve = (
+            self.valves.DEFAULT_SEED if default_seed is None else default_seed
+        )
+        valve_str = ("" if raw_valve is None else str(raw_valve)).strip()
+        if not valve_str:
+            return random.randint(0, 2**32 - 1), "random"
+
+        if not re.fullmatch(r"[+-]?\d+", valve_str):
+            raise ValueError(
+                f"Invalid Valves.DEFAULT_SEED '{raw_valve}': leave it blank or enter an integer "
+                "(negative for random, non-negative for a fixed seed)."
+            )
+        parsed_valve = int(valve_str)
+        if parsed_valve < 0:
+            return random.randint(0, 2**32 - 1), "random"
+        return parsed_valve, "valve"
+
     def _apply_sampler_overrides(
         self,
         workflow: Dict[str, Any],
@@ -1085,18 +1135,29 @@ class Tools:
         if not raw_cfg:
             if seed is not None:
                 safe_seed = int(seed)
-                for node in workflow.values():
+                injected_nodes: List[str] = []
+                for nid, node in workflow.items():
                     if not isinstance(node, dict):
                         continue
                     inputs = node.get("inputs")
                     if isinstance(inputs, dict):
-                        if "seed" in inputs and isinstance(inputs["seed"], int):
+                        if (
+                            "seed" in inputs
+                            and isinstance(inputs["seed"], int)
+                            and not isinstance(inputs["seed"], bool)
+                        ):
                             inputs["seed"] = safe_seed
-                        elif "noise_seed" in inputs and isinstance(
-                            inputs["noise_seed"], int
+                            injected_nodes.append(f"node {nid}.seed")
+                        elif (
+                            "noise_seed" in inputs
+                            and isinstance(inputs["noise_seed"], int)
+                            and not isinstance(inputs["noise_seed"], bool)
                         ):
                             inputs["noise_seed"] = safe_seed
-                return [f"seed={safe_seed}"]
+                            injected_nodes.append(f"node {nid}.noise_seed")
+                if injected_nodes:
+                    return [f"seed={safe_seed} ({', '.join(injected_nodes)})"]
+                return [f"seed={safe_seed} (no integer seed/noise_seed inputs found)"]
             return []
 
         if not overrides and seed is None:
@@ -1136,12 +1197,15 @@ class Tools:
                 continue
             inputs = node["inputs"]
 
+            seed_field: Optional[str] = None
             if seed is not None:
                 safe_seed = int(seed)
                 if "seed" in inputs:
                     inputs["seed"] = safe_seed
+                    seed_field = "seed"
                 elif "noise_seed" in inputs:
                     inputs["noise_seed"] = safe_seed
+                    seed_field = "noise_seed"
 
             params = stage_overrides.get(stage_name, {})
             changes: List[str] = []
@@ -1179,8 +1243,8 @@ class Tools:
                 inputs["scheduler"] = scheduler_lookup[raw_sch]
                 changes.append(f"scheduler={scheduler_lookup[raw_sch]}")
 
-            if seed is not None:
-                changes.append(f"seed={int(seed)}")
+            if seed_field is not None:
+                changes.append(f"{seed_field}={int(seed)}")
             if changes:
                 applied_notes.append(f"{stage_name} (node {nid}): {', '.join(changes)}")
 
@@ -1623,7 +1687,12 @@ class Tools:
         final_prompt = prompt.strip() or str(snap.get("prompt", ""))
         final_w = int(width) if width != 832 or not snap.get("width") else int(snap["width"])
         final_h = int(height) if height != 1216 or not snap.get("height") else int(snap["height"])
-        final_seed = int(seed) if seed != -1 else int(snap.get("seed") or -1)
+        snap_seed = snap.get("seed")
+        final_seed = (
+            int(seed)
+            if seed != -1
+            else (int(snap_seed) if snap_seed is not None else -1)
+        )
         final_steps = int(steps)
         final_cfg = float(cfg_scale)
         final_sampler = sampler
@@ -1985,7 +2054,7 @@ class Tools:
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
         :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
-        :param seed: Optional fixed seed. When count is greater than one, each image uses seed + its index.
+        :param seed: Optional fixed seed. Leave empty (None) by default so it follows Valves.DEFAULT_SEED (and automatically generates a random seed when the Valve is also blank); do NOT invent random numbers. Only pass a non-negative integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
         """
         if self._is_generating:
@@ -2340,11 +2409,18 @@ class Tools:
                     load_node["inputs"]["image"] = comfy_input_name
 
             # 3. Queue each ComfyUI job serially and collect its generated images.
+            try:
+                base_seed, seed_source = self._resolve_seed(seed)
+            except (TypeError, ValueError) as e:
+                return str(e)
+            is_fixed_seed = seed_source in ("arg", "valve")
+
             all_native_files: List[Dict[str, str]] = []
             all_saved_paths: List[str] = []
             all_node_notes: List[str] = []
             sampler_notes: List[str] = []
-            last_used_seed: Optional[int] = seed
+            used_seeds: List[int] = []
+            last_used_seed: Optional[int] = None
             total_start_ts = time.time()
 
             whitelist_cfg = str(profile.get("output_node_whitelist", "")).strip()
@@ -2355,15 +2431,15 @@ class Tools:
 
             for run_idx in range(safe_count):
                 iter_workflow = copy.deepcopy(base_workflow)
-                if seed is not None:
-                    iter_seed: Optional[int] = int(seed) + run_idx
-                elif safe_count > 1:
-                    iter_seed = random.randint(1, 10**14)
+                if is_fixed_seed:
+                    iter_seed = base_seed + run_idx
+                elif run_idx == 0:
+                    iter_seed = base_seed
                 else:
-                    iter_seed = None
+                    iter_seed = random.randint(0, 2**32 - 1)
 
-                if iter_seed is not None:
-                    last_used_seed = iter_seed
+                used_seeds.append(iter_seed)
+                last_used_seed = iter_seed
 
                 try:
                     iter_sampler_notes = await asyncio.to_thread(
@@ -2652,15 +2728,22 @@ class Tools:
                 self._last_finish_ts = time.time()
 
                 # Cache this generation snapshot for a later export_lora_recipe call.
+                primary_seed = used_seeds[0] if used_seeds else last_used_seed
                 self._last_generation_snapshot = {
                     "workflow_name": wf_name,
                     "prompt": final_prompt,
                     "width": safe_w,
                     "height": safe_h,
-                    "seed": last_used_seed,
+                    "seed": primary_seed,
                     "sampler_overrides": sampler_overrides,
                     "applied_loras": list(snapshot_loras_map.values()),
                 }
+
+                seed_text = (
+                    f"seed: {used_seeds[0]} (source: {seed_source})"
+                    if len(used_seeds) == 1
+                    else f"seed: {used_seeds[0]} (source: {seed_source}), seeds: {json.dumps(used_seeds)}"
+                )
 
                 lora_text = (
                     ", ".join(all_applied_loras)
@@ -2697,7 +2780,7 @@ class Tools:
 
                 return (
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
-                    f"(workflow: {wf_name}, count: {safe_count}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, pipeline: {' -> '.join(all_node_notes)}, "
+                    f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, pipeline: {' -> '.join(all_node_notes)}, "
                     f"LoRAs: {lora_text}{trigger_note}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
                     f"otherwise do NOT call any more tools and reply directly to the user in the user's language to confirm completion."
