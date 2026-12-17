@@ -11,6 +11,7 @@
 - Preserve existing file encodings and line endings (e.g., CRLF for Windows `.bat` scripts).
 - When testing or refactoring `LoRA_Organizer` / indexing logic, use temporary directories and mock data; do not modify real LoRA files, `LoRA_Organizer/workspace/`, or live catalog files unless explicitly asked.
 - Keep `pairing_catalog.json` as a flat `{rel_path: {...}}` mapping mirrored byte-for-byte to `<LORA_DIR>/.pairing_catalog.json` unless a schema change is explicitly requested.
+- When making functional changes to files under `tools/`, `functions/`, or `userscripts/`, bump each modified file's header version (e.g., `version:` in Python top docstrings, `// @version` in userscript metadata blocks) once per logical change/commit—using SemVer (`patch` for fixes/small tweaks, `minor` for new features/Valves, `major` for breaking changes). Skip version bumps for comment-only or formatting-only edits; if a modified file has no version header, mention it in your final report instead of inventing a new format.
 
 ## Git Commit Rules (for AI Agents)
 
@@ -20,6 +21,7 @@
 - Use concise Conventional Commits (`feat`, `fix`, `refactor`, `docs`, `chore`), with one logical change per commit.
 - Do **not** run `git push` unless the user explicitly asks you to push.
 - In your final report, include the commit hash, `git show --stat --oneline HEAD`, and a brief reminder if changes to `tools/*.py`, `functions/*.py`, or `models/*.json` need to be manually re-synced into Open WebUI.
+- In your final report, include the commit hash, `git show --stat --oneline HEAD`, any bumped version numbers, and a brief reminder if changes to `tools/*.py`, `functions/*.py`, `userscripts/`, or `models/*.json` need to be manually re-synced into Open WebUI or Tampermonkey.
 
 ## On-Demand Tasks
 
