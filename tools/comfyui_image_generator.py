@@ -182,6 +182,76 @@ class Tools:
                 continue
         return None
 
+    def _resolve_categories_file(
+        self, catalog_file: Optional[Path] = None
+    ) -> Optional[Path]:
+        candidates: List[Path] = []
+        resolved_catalog = (
+            catalog_file if catalog_file is not None else self._resolve_catalog_file()
+        )
+        if resolved_catalog is not None:
+            candidates.append(resolved_catalog.parent / ".categories.json")
+        lora_dir_str = (self.valves.LORA_DIR or "").strip()
+        if lora_dir_str:
+            candidates.append(Path(lora_dir_str) / ".categories.json")
+        candidates.extend(
+            [
+                Path("/app/backend/data/loras/.categories.json"),
+                Path("/comfyui/models/loras/.categories.json"),
+            ]
+        )
+        for p in candidates:
+            try:
+                if p.is_file():
+                    return p
+            except Exception:
+                continue
+        return None
+
+    def _load_categories_metadata(
+        self, catalog_file: Optional[Path] = None
+    ) -> Dict[str, str]:
+        """Load category descriptions from .categories.json, returning {} on missing or invalid files."""
+        cat_meta_file = self._resolve_categories_file(catalog_file)
+        if not cat_meta_file:
+            return {}
+        try:
+            raw = json.loads(cat_meta_file.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        raw_cats = raw.get("categories")
+        if not isinstance(raw_cats, dict):
+            return {}
+        descriptions: Dict[str, str] = {}
+        for k, v in raw_cats.items():
+            key = str(k or "").strip()
+            if not key:
+                continue
+            if isinstance(v, str):
+                desc = v.strip()
+            elif isinstance(v, dict):
+                desc = str(
+                    v.get("zh")
+                    or v.get("en")
+                    or v.get("description")
+                    or v.get("desc")
+                    or next(
+                        (
+                            item
+                            for item in v.values()
+                            if isinstance(item, str) and item.strip()
+                        ),
+                        "",
+                    )
+                ).strip()
+            else:
+                desc = str(v or "").strip()
+            if desc:
+                descriptions[key] = desc
+        return descriptions
+
     def _load_pairing_catalog(self) -> Dict[str, Dict[str, Any]]:
         """
         Load pairing_catalog.json and return a lookup map keyed by normalized
@@ -1266,7 +1336,7 @@ class Tools:
 
         :param keyword: Optional filter for filenames, clean names, summaries, or categories.
         :param stage: Optional filter for base model or first-level stage directory.
-        :param category: Optional filter using category keys (e.g. Style, Character, Anatomy_Body, Pose_Action, Camera_POV, Clothing, Lighting_Scene, Detail_Enhancer, Utility_Accel, Concept_Other) or NSFW/<category>. Leave empty to list all.
+        :param category: Optional category filter. Leave empty on the first call; do not guess or translate category names. Copy an exact key from available_categories (both bare category keys and NSFW/<category> are supported).
         :param workflow_name: Optional workflow profile key.
         """
         try:
@@ -1346,9 +1416,10 @@ class Tools:
         # Mode A: Indexed catalog mode (pairing_catalog.json available)
         # ---------------------------------------------------------------------
         if catalog_map:
+            categories_meta = await asyncio.to_thread(self._load_categories_metadata)
             grouped_catalog: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
             other_count = 0
-            available_cats = set()
+            available_categories: Dict[str, int] = {}
             skipped_missing_or_unrouted = 0
 
             for norm_key, entry in sorted(catalog_map.items()):
@@ -1377,7 +1448,9 @@ class Tools:
                 triggers = card.get("trigger_words") or []
                 real_rel_path = lora_map[norm_key]
                 display_cat = f"NSFW/{cat_name}" if is_nsfw else cat_name
-                available_cats.add(display_cat)
+                available_categories[display_cat] = (
+                    available_categories.get(display_cat, 0) + 1
+                )
 
                 if stage_kw and stage_kw not in base_model.lower() and stage_kw not in norm_key:
                     continue
@@ -1409,12 +1482,14 @@ class Tools:
                     }
                 )
 
+            sorted_categories = dict(sorted(available_categories.items()))
             payload: Dict[str, Any] = {
                 "mode": "indexed_catalog",
                 "active_workflow": wf_name,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
                 "nsfw_enabled": bool(self.valves.ENABLE_NSFW_LORAS),
+                "available_categories": sorted_categories,
                 "priority_workflow_loras": priority_list,
                 "other_available_count": other_count,
                 "other_available_loras": grouped_catalog,
@@ -1424,14 +1499,25 @@ class Tools:
                     "(missing trigger words and recommended weights from the index are injected automatically)."
                 ),
             }
+            if categories_meta:
+                bare_cats = {
+                    cat_key[5:] if cat_key.startswith("NSFW/") else cat_key
+                    for cat_key in sorted_categories
+                }
+                category_descriptions = {
+                    cat_key: categories_meta[cat_key]
+                    for cat_key in sorted(bare_cats)
+                    if cat_key in categories_meta
+                }
+                if category_descriptions:
+                    payload["category_descriptions"] = category_descriptions
 
             if other_count == 0:
-                payload["available_categories"] = sorted(available_cats)
                 payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
                 payload["filter_hint"] = (
                     "No LoRAs matched the current filters. "
                     "Retry with keyword='', stage='', and category='' to list all available LoRAs, "
-                    "or pick a value from available_categories."
+                    "or copy an exact key from available_categories."
                 )
         # ---------------------------------------------------------------------
         # Mode B: Fallback raw directory tree mode (no pairing_catalog.json)

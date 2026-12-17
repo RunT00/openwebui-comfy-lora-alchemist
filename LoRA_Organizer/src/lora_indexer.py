@@ -92,6 +92,34 @@ NON_BASE_MODEL_FOLDERS = {
 }
 
 
+def resolve_active_categories_file(
+    config_path: str | Path = WORKSPACE_DIR / "categories.json",
+    default_template_path: str | Path = SRC_DIR / "categories.default.json",
+) -> Path | None:
+    """Return the active categories JSON file (prefer user config, fall back to default template)."""
+    cfg_file = Path(config_path)
+    if cfg_file.is_file():
+        return cfg_file
+    template_file = Path(default_template_path)
+    if template_file.is_file():
+        return template_file
+    return None
+
+
+def _write_bytes_atomic(target_path: Path, data: bytes) -> None:
+    """Write bytes atomically within the target directory using a temporary file."""
+    tmp_path = target_path.with_name(f"{target_path.name}.tmp.{os.getpid()}")
+    try:
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, target_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def load_categories_config(
     config_path: str | Path = WORKSPACE_DIR / "categories.json",
     default_template_path: str | Path = SRC_DIR / "categories.default.json",
@@ -792,12 +820,33 @@ def build_pairing_catalog(
 
     new_catalog = {k: new_catalog[k] for k in sorted(new_catalog)}
     save_catalog_files(new_catalog)
+
+    categories_mirror_file = root / ".categories.json"
+    categories_mirror_error: OSError | None = None
+    active_cat_file = resolve_active_categories_file(categories_path)
+    try:
+        if active_cat_file is not None:
+            cat_payload = active_cat_file.read_bytes()
+        else:
+            cat_payload = json.dumps(
+                {"fallback_category": fallback_category, "categories": categories_map},
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
+        _write_bytes_atomic(categories_mirror_file, cat_payload)
+    except OSError as e:
+        categories_mirror_error = e
+
     print(f"Done. Total: {len(new_catalog)} LoRAs (Newly distilled: {processed_count}) -> {cat_file}")
     print("Indexing does not move any LoRA files or folders.")
     if mirror_error is None:
         print(f"[Open WebUI] Mirror index synced to {mirror_file}")
     else:
         print(f"[Warning] Could not sync mirror index to {mirror_file}: {mirror_error}")
+    if categories_mirror_error is None:
+        print(f"[Open WebUI] Mirror categories synced to {categories_mirror_file}")
+    else:
+        print(f"[Warning] Could not sync mirror categories to {categories_mirror_file}: {categories_mirror_error}")
     return new_catalog
 
 

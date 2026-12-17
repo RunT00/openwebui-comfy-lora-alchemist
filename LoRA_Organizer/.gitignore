@@ -4,6 +4,7 @@ workspace/
 .env.*
 .pairing_catalog.json
 pairing_catalog.json
+.categories.json
 move_manifest.json
 
 # Operating system metadata

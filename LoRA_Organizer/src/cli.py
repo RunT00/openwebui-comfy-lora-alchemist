@@ -20,6 +20,7 @@ def report_indexing_result(lora_dir: str | Path, catalog_path: str | Path) -> No
     lora_root = Path(lora_dir).resolve()
     catalog_file = Path(catalog_path)
     mirror_file = lora_root / ".pairing_catalog.json"
+    categories_mirror_file = lora_root / ".categories.json"
     try:
         mirror_synced = (
             catalog_file.is_file()
@@ -28,6 +29,11 @@ def report_indexing_result(lora_dir: str | Path, catalog_path: str | Path) -> No
         )
     except OSError:
         mirror_synced = False
+
+    try:
+        categories_synced = categories_mirror_file.is_file()
+    except OSError:
+        categories_synced = False
 
     if mirror_synced:
         print(
@@ -39,6 +45,14 @@ def report_indexing_result(lora_dir: str | Path, catalog_path: str | Path) -> No
         print(
             "[Warning] The workspace index was built, but the mirror index could not be "
             f"confirmed at {mirror_file}. Check write access to the LoRA directory."
+        )
+
+    if categories_synced:
+        print(f"[Open WebUI] Mirror categories synced at {categories_mirror_file}.")
+    else:
+        print(
+            "[Warning] Mirror categories file could not be confirmed at "
+            f"{categories_mirror_file}. Check write access to the LoRA directory."
         )
 
 
