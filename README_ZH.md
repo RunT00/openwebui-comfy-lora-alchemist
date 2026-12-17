@@ -1,0 +1,349 @@
+[English](./README.md) | [简体中文](./README_ZH.md)
+
+# OpenWebUI Comfy LoRA Alchemist
+
+**Chat2Comfy 对话炼丹师**：专为 **Open WebUI + ComfyUI** 打造的自由搭配 LoRA、自动注入触发词与长对话生图插件集。
+
+本仓库包含：
+- **ComfyUI 智能生图与 LoRA 搭配工具**（支持自动匹配 LoRA、注入触发词、导入/导出 `.recipe.json` 配方）
+- **生成结果视觉自检工具**（自动检查手部/肢体崩坏，支持锁定种子局部重绘一次）
+- **LoRA 本地索引器**（不破坏原有文件夹结构，自动提取模型摘要、触发词与推荐权重）
+- **长对话上下文压缩过滤器 & 显存自动清理器**
+
+> **免责声明**：本仓库不包含任何 ComfyUI 工作流文件或大模型/LoRA 权重。部分插件具备访问服务器本地目录与局域网接口的权限，安装前请自行审查代码。
+
+---
+
+## 目录结构
+
+```text
+.
+├── tools/            # Open WebUI 工具插件（生图、视觉自检、手动清显存）
+├── functions/        # Open WebUI 函数（上下文动态压缩、定期清显存）
+├── models/           # 开箱即用的模型预设（导入后自动绑定好提示词与工具）
+├── prompts/          # 快捷斜杠指令预设（如 /handoff 对话状态交接）
+├── LoRA_Organizer/   # 本地 LoRA 元数据蒸馏与索引构建工具（可选物理整理）
+├── docs/             # 进阶指南、参考文档与提示词示例
+├── userscripts/      # 油猴/暴力猴浏览器辅助脚本
+├── AGENTS.md         # AI 编程助手自动配置指南
+├── requirements.txt  # Python 依赖列表
+├── README.md
+├── README_ZH.md
+└── LICENSE
+
+```
+
+---
+
+## 四步快速上手
+
+> **前置依赖**：使用前请在宿主机仓库根目录运行 `pip install -r requirements.txt`，Docker 版 Open WebUI 请运行 `docker exec -it open-webui pip install requests Pillow pydantic`。
+
+### 第一步：在 Docker 中挂载目录（已有 Open WebUI 用户）
+
+如果你已经用 Docker 部署好了 Open WebUI，**不需要重装**，只需在你原有的 `docker-compose.yml` 里补充以下 3 个目录映射。
+
+> **注意**：**只改冒号 `:` 左边**（改成你电脑上的实际文件夹路径），**冒号右边的 `:/loras`、`:/outputs`、`:/workflows` 千万不要改**（插件默认按这三个容器内路径读取文件）。
+
+```yaml
+services:
+  open-webui:
+    # ... 保留你原有的配置 ...
+    volumes:
+      - open-webui:/app/backend/data
+      - /你的/ComfyUI/models/loras:/loras     # 必填：让插件读取 LoRA 索引与触发词
+      - /你的/ComfyUI/output:/outputs          # 建议：让插件直接读取 ComfyUI 生成的图片
+      - /你的/ComfyUI/workflows:/workflows     # 必填：存放导出的 ComfyUI API 格式工作流 JSON
+    extra_hosts:
+      - "host.docker.internal:host-gateway"    # Linux Docker 访问宿主机 ComfyUI 必需（Windows/Mac 自带可不写）
+
+```
+
+**填写示例（以 Windows 电脑 ComfyUI 装在 `D:\ComfyUI` 为例，改好后长这样）：**
+
+```yaml
+    volumes:
+      - open-webui:/app/backend/data
+      - D:/ComfyUI/models/loras:/loras
+      - D:/ComfyUI/output:/outputs
+      - D:/ComfyUI/workflows:/workflows
+
+```
+
+*(提示：Windows 路径在 YAML 里建议写成正斜杠 `D:/ComfyUI/...`，可避免反斜杠 `\` 转义报错；若宿主机还没有 `workflows` 文件夹，提前新建一个即可。)*
+
+* 如果 Open WebUI 部署在 Docker 且 Docker 和 ComfyUI 在同一台电脑上，容器内就统一填 `http://host.docker.internal:8188`。
+* 如果直接源码部署在宿主机而非 Docker，则填 `http://127.0.0.1:8188`。
+
+---
+
+### 第二步：（强烈建议）构建本地 LoRA 索引
+
+这一步让大模型看懂你本地有哪些 LoRA、该用什么触发词和权重，**全程不会移动或重命名你原有的任何 LoRA 文件**：
+
+1. 进入 `LoRA_Organizer/` 目录，双击运行 **`LoRA_Organizer_ZH.bat`**（英文系统可运行 `LoRA_Organizer_EN.bat`）。
+2. 按提示填入宿主机的 LoRA 根目录路径（例如 `D:\ComfyUI\models\loras`）和本地大模型 API 地址（如 Ollama 的 `http://127.0.0.1:11434/v1`）。
+3. 选择 **`[1] 构建 / 更新 LoRA 搭配索引`**。
+4. 完成后，程序会在你的 `loras` 根目录下自动生成隐藏索引文件 **`.pairing_catalog.json`**。由于第一步已经把该目录挂载到了容器的 `/loras`，Open WebUI 生图工具会自动读取它。
+
+---
+
+### 第三步：将插件与预设导入 Open WebUI
+
+如果有不确定的参数，请查阅[插件参数设置速查表](#插件参数设置速查表)。
+
+推荐 Open WebUI **0.14.0 及以上版本**，按顺序导入以下文件：
+
+| 要导入的文件 | 在 Open WebUI 里的操作路径 | 说明 |
+| --- | --- | --- |
+| **`tools/comfyui_image_generator.py`** | **工作空间 → 工具 → `+`（新建工具）** | 粘贴全部代码保存，然后点击右侧 **齿轮图标（设置 / Valves）** 配置工作流（见第四步）。 |
+| **`tools/inspect_image.py`** | **工作空间 → 工具 → `+`（新建工具）** | 粘贴代码保存，在设置中填入支持看图的视觉模型接口（`http://.../v1/chat/completions`）。 |
+| **`tools/clear_comfyui_memory.py`** | **工作空间 → 工具 → `+`（新建工具）** | 可选：供对话中手动释放 ComfyUI 显存。 |
+| **`functions/context_compression_filter.py`** | **管理员面板 → 函数 → `+`（新建函数）** | 保存后记得**打开右侧启用开关**，并在设置中检查总结接口地址（`http://.../v1/chat/completions`）。过滤器会自动探测上下文窗口，并按可配置的百分比阈值触发压缩。 |
+| **`functions/auto_clean_comfyui_memory.py`** | **管理员面板 → 函数 → `+`（新建函数）** | 可选：每隔 N 轮对话自动通知 ComfyUI 清理显存。 |
+| **`models/comfyui_image_assistant_zh.json`** | **工作空间 → 模型 → 导入模型** | 导入后点开编辑页，在**基础模型**下拉框选中你本地的模型，核对已勾选的工具和函数后保存。（英文界面版：`models/comfyui_image_assistant.json`。） |
+| **`prompts/handoff_prompt_zh.json`** | **工作空间 → 提示词 → 导入提示词** | 导入后在聊天框输入 `/handoff` 即可一键生成“生图状态交接单”。（英文版：`prompts/handoff_prompt.json`。） |
+
+#### 插件参数设置速查表
+
+点击已安装工具或函数右侧的 **齿轮图标（设置 / Valves）** 即可修改参数。上手时只需关注标有 **`⚠️ 必改`** 和 **`🔍 建议核对`** 的项目，其余保持默认即可。
+
+| 所属插件 | 参数名 | 默认值 | 配置建议 | 作用说明 |
+| --- | --- | --- | --- | --- |
+| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | `{}` | **⚠️ 必改** | 工作流配置文件（按下方第四步模板填写）。 |
+|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | Open WebUI 访问 ComfyUI 的地址。 |
+|  | `LORA_DIR` | `/loras` | **🔍 建议核对** | 容器内挂载的 LoRA 根目录路径。 |
+|  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | 容器内挂载的 ComfyUI 输出目录路径。 |
+|  | `DEFAULT_WORKFLOW` | `default` | **🔍 建议核对** | 默认使用的工作流名称（须与 `WORKFLOW_PROFILES` 里的键一致）。 |
+|  | `ENABLE_NSFW_LORAS` | `false` | **🔍 建议核对** | 是否允许检索索引中标记为 NSFW 的 LoRA。 |
+|  | `LORA_CATALOG_PATH` | 空 | ⚪ 保持默认 | 留空会自动读取 `/loras/.pairing_catalog.json`。 |
+|  | `PUBLIC_COMFYUI_URL` | `http://127.0.0.1:8188` | ⚪ 保持默认 | 浏览器直接访问 ComfyUI 的备用地址。 |
+|  | `RECIPE_EXPORT_DIR` | 空 | ⚪ 保持默认 | 可选：同步保存导出配方的本地目录。 |
+|  | `OPEN_WEBUI_UPLOADS_DIR` | `/app/backend/data/uploads` | ⚪ 保持默认 | 容器内 Open WebUI 上传文件缓存目录。 |
+|  | `GENERATED_IMAGE_CACHE_DIR` | `/app/backend/data/cache/image/generations` | ⚪ 保持默认 | 容器内 Open WebUI 生成图片缓存目录。 |
+| **`inspect_image.py`** | `api_url` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 建议核对** | 支持看图（Vision）的 OpenAI 兼容接口地址。 |
+|  | `model_name` | 空 | **🔍 建议核对** | 视觉模型的名称 ID（必填，否则无法自检图片）。 |
+|  | `api_key` | `EMPTY` | ⚪ 保持默认 | 接口密钥（本地模型留 `EMPTY` 即可）。 |
+|  | `max_image_side` | `1280` | ⚪ 保持默认 | 送检图片的最大边长缩放限制（像素）。 |
+| **`context_compression_filter.py`** | `priority` | `0` | ⚪ 保持默认 | 过滤器执行顺序，数值越小越先执行。 |
+|  | `ENABLE_TOOL_PRUNING` | `true` | ⚪ 保持默认 | 折叠较早的冗长工具结果。 |
+|  | `KEEP_RECENT_TOOL_TURNS` | `3` | ⚪ 保持默认 | 完整保留最近多少轮用户消息对应的工具结果。 |
+|  | `ENABLE_AUTO_SUMMARY` | `true` | ⚪ 保持默认 | Token 估算达到上下文窗口比例阈值时总结更早的轮次。 |
+|  | `TRIGGER_RATIO` | `0.75` | ⚪ 保持默认 | 达到探测到的上下文窗口的 75% 时开始压缩。 |
+|  | `TARGET_RATIO` | `0.45` | ⚪ 保持默认 | 压缩后目标为不超过上下文窗口的 45%；最近轮次保留数仍会限制可压缩范围。 |
+|  | `CONTEXT_WINDOW_OVERRIDE` | `0` | ⚪ 保持默认 | 自动探测不可用时，填写模型上下文上限 Token 数；`0` 表示自动探测。 |
+|  | `FALLBACK_CONTEXT_WINDOW` | `65536` | ⚪ 保持默认 | 无法探测上下文窗口时使用的上限。 |
+|  | `KEEP_RECENT_TURNS` | `4` | ⚪ 保持默认 | 摘要后保留的最近轮数。 |
+|  | `SUMMARY_API_URL` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 建议核对** | 用于总结历史对话的 OpenAI 兼容接口地址。 |
+|  | `SUMMARY_MODEL_NAME` | 空 | ⚪ 保持默认 | 总结模型 ID（留空则复用当前对话模型）。 |
+|  | `SUMMARY_API_KEY` | 空 | ⚪ 保持默认 | 可选接口密钥。 |
+|  | `SUMMARY_MAX_TOKENS` | `1500` | ⚪ 保持默认 | 单次摘要响应的最大长度。 |
+|  | `DEBUG_LOG` | `false` | ⚪ 保持默认 | 在日志中记录 Token 估算和摘要断点。 |
+| **`auto_clean_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | ComfyUI 服务地址。 |
+|  | `CLEAN_EVERY_N_TURNS` | `10` | ⚪ 保持默认 | 每完成 N 轮对话自动请求 ComfyUI 释放显存（`0` 为关闭）。 |
+| **`clear_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | ComfyUI 服务地址。 |
+|  | `UNLOAD_MODELS` | `true` | ⚪ 保持默认 | 清理时是否卸载显存中当前加载的模型。 |
+|  | `FREE_MEMORY` | `true` | ⚪ 保持默认 | 清理时是否释放缓存显存与显存碎片。 |
+
+过滤器会依次检查当前请求和模型设置中的 `num_ctx`。如果 OpenAI 兼容聊天接口没有提供 `num_ctx`，请在 `CONTEXT_WINDOW_OVERRIDE` 中填写模型自己的上下文上限；未设置覆盖值且自动探测失败时才会使用回退值。（如需按用户指定默认工作流，也可在 `comfyui_image_generator.py` 的用户设置中填写 `PREFERRED_WORKFLOW`。）
+
+---
+
+### 第四步：填写 `WORKFLOW_PROFILES`（必须做）
+
+> **AI 自动生成配置**：如果你不想自己找节点、改 JSON，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`AGENTS.md`](AGENTS.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
+
+刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认是 `{}`，**必须填入你自己的工作流配置才能生图**。
+
+#### 1. 开启节点 ID 显示并导出 API 格式工作流
+
+1. 打开 ComfyUI 网页，点击左下角/右上角的 **齿轮图标（设置）**：
+* **开启节点编号显示**：在设置顶部的搜索框输入 **`节点 ID`**（或依次进入 **`画面` → `节点` → `节点 ID 标签`**），将其设为 **`显示全部`**。此时画布上每个节点标题栏都会直接亮出 `#6`、`#3` 等编号，方便区分正向与负向提示词节点。
+* **开启开发者模式**：在设置中搜索并开启 **`启用开发者模式选项`**（即开发者模式）。
+
+
+2. 回到画布界面，右键点击顶部菜单栏的工作流 → **`导出 (API)`**（如果你使用的是旧版悬浮菜单，则是点击 **`保存 (API 格式)`**；注意不要点成普通的 `导出` 或 `保存`），导出一个 `.json` 文件（例如 `txt2img_api.json`）。
+3. 把这个文件放进第一步挂载的 `/workflows` 文件夹里（容器内路径即为 `/workflows/txt2img_api.json`）。
+
+#### 2. 对照画布上的 `#ID` 编号填表
+
+直接看着 ComfyUI 画布节点标题栏上的 `#数字`（去掉 `#` 号，只填纯数字字符串），记录下面几个核心节点：
+
+| 画布上的节点类型 | 填到配置里的哪个字段 | 说明 |
+| --- | --- | --- |
+| **正向提示词输入框**（连到采样器 `positive` 的 `CLIPTextEncode`） | `positive_node_id` | **必填**，注意看清连线，别填成负向提示词的 ID（如 `"6"`） |
+| **LoRA 加载器**（`LoraLoader` 或 `Power Lora Loader (rgthree)`） | `lora_node_map` | **必填**，用于挂载大模型挑选的 LoRA（如 `"10"`） |
+| **潜空间尺寸节点**（`EmptyLatentImage` / `EmptySD3LatentImage`） | `latent_node_id` | 选填，用于控制生成宽高（如 `"5"`，不填也会自动搜索） |
+| **采样器**（`KSampler`） | `ksampler_nodes` | 选填，用于控制随机种子与采样步数（如 `"3"`） |
+| **输出图像节点**（`SaveImage` 或 `PreviewImage`） | `output_node_whitelist` | 选填，指定回传哪几个节点的图片（如 `"9"`，多个用逗号隔开）；用 `PreviewImage` 不会在本地 `output` 目录残留文件 |
+| **参考图加载节点**（`LoadImage`） | `load_image_node_id` | 仅图生图/参考图工作流需要（如 `"12"`） |
+
+#### 3. 复制下面模板，替换数字后粘贴进 `WORKFLOW_PROFILES`
+
+> **注意**：两段模板都是**标准纯 JSON**（不含注释），直接复制粘贴进 Open WebUI 设置输入框并修改里面的路径和数字 ID 即可，不要在 JSON 里写 `//` 注释。
+
+**模板 A：单工作流极简版（新手推荐，复制即用）**
+
+```json
+{
+  "default": {
+    "desc": "默认文生图工作流",
+    "workflow_path": "/workflows/txt2img_api.json",
+    "positive_node_id": "6",
+    "positive_input_key": "text",
+    "latent_node_id": "5",
+    "output_node_whitelist": "9",
+    "ksampler_nodes": {
+      "base": {
+        "node_id": "3",
+        "desc": "主采样器"
+      }
+    },
+    "lora_node_map": {
+      "*": {
+        "node_id": "10",
+        "desc": "默认 LoRA 加载器"
+      }
+    }
+  }
+}
+
+```
+
+**模板 B：多工作流进阶版（文生图 + 参考图编辑 + 按文件夹路由 LoRA）**
+
+```json
+{
+  "default": {
+    "desc": "标准文生图工作流",
+    "workflow_path": "/workflows/txt2img_api.json",
+    "positive_node_id": "6",
+    "positive_input_key": "text",
+    "latent_node_id": "5",
+    "output_node_whitelist": "9",
+    "ksampler_nodes": {
+      "base": {
+        "node_id": "3",
+        "desc": "主采样器"
+      }
+    },
+    "lora_node_map": {
+      "wan2.2/high_noise/": {
+        "node_id": "10",
+        "desc": "Wan 高噪 LoRA 加载器"
+      },
+      "Flux/": {
+        "node_id": "22",
+        "desc": "Flux LoRA 加载器"
+      },
+      "*": {
+        "node_id": "10",
+        "desc": "兜底默认 LoRA 加载器"
+      }
+    }
+  },
+  "img2img_ref": {
+    "desc": "参考图修改与垫图工作流（需要用户上传参考图）",
+    "workflow_path": "/workflows/img2img_api.json",
+    "positive_node_id": "6",
+    "positive_input_key": "text",
+    "load_image_node_id": "12",
+    "output_node_whitelist": "9",
+    "ksampler_nodes": {
+      "base": {
+        "node_id": "3",
+        "desc": "图生图采样器"
+      }
+    },
+    "lora_node_map": {
+      "*": {
+        "node_id": "10",
+        "desc": "默认 LoRA 加载器"
+      }
+    }
+  }
+}
+
+```
+
+**配置项解释：**
+
+* **`ksampler_nodes` 里的 `"base"`**：只是你给采样器起的**阶段外号**（不是模型名，可任意），单采样器工作流直接保留 `"base"` 不用改；如果你有「初绘 + 高清放大」两个采样器，可以再加一个 `"hires"`。
+* **`lora_node_map` 怎么填？**
+  * **默认情况（工作流里只有一个 LoRA 加载器）**：直接留 `"*"` 不用改，意思是“不管挑中哪个 LoRA，统统塞进这一个节点”。
+  * **进阶情况（同一个工作流里放了多个 LoRA 加载器）**：比如一个工作流同时接了 `Flux` 和 `SDXL` 两个加载器，或者 `Wan2.2` 分了高噪、低噪两个加载器，才需要把 `"*"` 换成具体名字来分开加载：
+    1. **写文件夹路径（最直观）**：直接填 `ComfyUI/models/loras/` 下面的子文件夹路径（如 `"Flux/"` 或 `"wan2.2/high_noise/"`）。放在该文件夹里的 LoRA 会自动进对应节点（如果同时写了父文件夹和子文件夹，优先匹配更具体的子文件夹）。
+    2. **写底模名字（没整理文件夹时用）**：如果你把几百个 LoRA 全堆在根目录没建文件夹，只要跑过 `LoRA_Organizer` 建了索引，直接填底模名（如 `"Illustrious"`、`"Flux.1 D"`）也能自动分开加载。
+    3. **建议在最后保留一个 `"*"`**：用来兜底，防止没匹配上的 LoRA 找不到节点。
+
+#### 示例代码
+
+使用**模板 B** 的最终 `WORKFLOW_PROFILES` 样式参考如下：
+
+```python
+WORKFLOW_PROFILES: str = Field(
+    default=json.dumps(
+        {
+            "default": {
+                "desc": "标准文生图工作流",
+                "workflow_path": "/workflows/txt2img_api.json",
+                "positive_node_id": "6",
+                "positive_input_key": "text",
+                "latent_node_id": "5",
+                "output_node_whitelist": "9",
+                "ksampler_nodes": {
+                    "base": {
+                        "node_id": "3",
+                        "desc": "主采样器",
+                    }
+                },
+                "lora_node_map": {
+                    "wan2.2/high_noise/": {
+                        "node_id": "10",
+                        "desc": "Wan 高噪 LoRA 加载器",
+                    },
+                    "Flux/": {
+                        "node_id": "22",
+                        "desc": "Flux LoRA 加载器",
+                    },
+                    "*": {
+                        "node_id": "10",
+                        "desc": "兜底默认 LoRA 加载器",
+                    },
+                },
+            },
+            "img2img_ref": {
+                "desc": "参考图修改与垫图工作流（需要用户上传参考图）",
+                "workflow_path": "/workflows/img2img_api.json",
+                "positive_node_id": "6",
+                "positive_input_key": "text",
+                "load_image_node_id": "12",
+                "output_node_whitelist": "9",
+                "ksampler_nodes": {
+                    "base": {
+                        "node_id": "3",
+                        "desc": "图生图采样器",
+                    }
+                },
+                "lora_node_map": {
+                    "*": {
+                        "node_id": "10",
+                        "desc": "默认 LoRA 加载器",
+                    }
+                },
+            },
+        },
+        ensure_ascii=False,
+    ),
+    description="JSON object mapping workflow names to paths and node IDs. lora_node_map supports relative folder prefixes (e.g. Flux/), indexed base_model names, and the * wildcard.",
+)
+
+```
+
+---
+
+> **自动化生图提示词**：如需配置 Open WebUI 的定时自动化生图任务，可参考 [docs/automation_image_generation_zh.md](docs/automation_image_generation_zh.md)（英文版：[docs/automation_image_generation.md](docs/automation_image_generation.md)）。
+
+## 许可证
+
+基于 MIT 协议开源，详见 [LICENSE](LICENSE)。

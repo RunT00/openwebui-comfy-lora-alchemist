@@ -1,0 +1,631 @@
+"""
+LoRA_Organizer - Local LoRA metadata indexer and organizer
+Author: RunT00
+Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
+License: MIT
+"""
+
+import hashlib
+import html
+import json
+import os
+import re
+import struct
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+CIVITAI_HASH_API = "https://civitai.com/api/v1/model-versions/by-hash/{}"
+USER_AGENT = "LoRA-Pairing-Tool/0.4 (Read-Only Distiller)"
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT_DIR / "src"
+WORKSPACE_DIR = ROOT_DIR / "workspace"
+
+# Built-in fallback configuration used when categories.json is unavailable.
+DEFAULT_CATEGORIES_CONFIG: dict[str, Any] = {
+    "fallback_category": "Concept_Other",
+    "categories": {
+        "Style": "Overall art style, filters, film or rendering texture, realistic or anime transformations, and specific artist aesthetics",
+        "Character": "Specific people or IP characters, facial features, and blended ethnic traits",
+        "Anatomy_Body": "Body part shapes, physique, anatomy, and surface details",
+        "Pose_Action": "Specific actions, body poses, interactions, physical motion, and fluid effects",
+        "Camera_POV": "First-person POV, unusual camera positions, shot scale, and composition",
+        "Clothing": "Clothing, accessories, footwear, headwear, and complete outfits",
+        "Lighting_Scene": "Lighting, color tone, soft-light effects, indoor or outdoor scenes, and backgrounds",
+        "Detail_Enhancer": "General image-quality enhancement, skin texture adjustments, and detail refinement",
+        "Utility_Accel": "Low-step acceleration (Turbo/Distill/8-step), motion or speed sliders (Slider/Booster), and all-in-one utility packs (AIO)",
+        "Concept_Other": "Fallback only. Use when none of the specific categories above applies.",
+    },
+}
+
+BASE_MODEL_ALIASES = {
+    "krea2": "Krea2",
+    "krea_2": "Krea2",
+    "krea-2": "Krea2",
+    "krea 2": "Krea2",
+    "minimaxh3": "MiniMax_H3",
+    "minimax_h3": "MiniMax_H3",
+    "minimax-h3": "MiniMax_H3",
+    "minimax h3": "MiniMax_H3",
+    "moss": "MOSS_Image",
+    "moss_image": "MOSS_Image",
+    "moss-image": "MOSS_Image",
+    "moss image": "MOSS_Image",
+    "qwen2.1": "Qwen2.1",
+    "qwen_2.1": "Qwen2.1",
+    "qwen-2.1": "Qwen2.1",
+    "qwen-image": "Qwen2.1",
+    "qwen_image": "Qwen2.1",
+    "flux.1-d": "Flux.1-D",
+    "flux.1 d": "Flux.1-D",
+    "flux.1-dev": "Flux.1-D",
+    "flux.1-s": "Flux.1-S",
+    "sdxl 1.0": "SDXL",
+}
+
+NON_BASE_MODEL_FOLDERS = {
+    "unsorted", "new", "temp", "test", "misc", "other", "loras", "lora",
+    "nsfw", "sfw", "fav", "favorite", "favorites", "download", "downloads",
+    "style", "styles", "character", "characters", "clothing", "pose", "poses",
+    "concept", "detail", "lighting", "background", "camera", "pov", "utility",
+}
+
+
+def load_categories_config(
+    config_path: str | Path = WORKSPACE_DIR / "categories.json",
+    default_template_path: str | Path = SRC_DIR / "categories.default.json",
+) -> tuple[dict[str, str], str]:
+    """Load external categories, creating workspace/categories.json from the source defaults if needed."""
+    cfg_file = Path(config_path)
+    template_file = Path(default_template_path)
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+
+    if not cfg_file.exists():
+        try:
+            if template_file.exists():
+                cfg_file.write_bytes(template_file.read_bytes())
+            else:
+                cfg_file.write_text(
+                    json.dumps(DEFAULT_CATEGORIES_CONFIG, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+        except Exception:
+            pass
+
+    target_to_read = cfg_file if cfg_file.exists() else template_file
+    if target_to_read.exists():
+        try:
+            data = json.loads(target_to_read.read_text(encoding="utf-8"))
+            categories = data.get("categories")
+            if isinstance(categories, dict) and categories:
+                clean_cats = {str(k).strip(): str(v).strip() for k, v in categories.items() if str(k).strip()}
+                fallback = str(data.get("fallback_category") or "").strip()
+                if fallback not in clean_cats:
+                    fallback = next(reversed(clean_cats))
+                return clean_cats, fallback
+        except Exception as e:
+            print(f"[Warning] Could not read {target_to_read} ({e}); using built-in default categories.")
+
+    return DEFAULT_CATEGORIES_CONFIG["categories"], DEFAULT_CATEGORIES_CONFIG["fallback_category"]
+
+
+def parse_bool(value: Any) -> bool:
+    """Parse boolean values safely so the string 'false' is not treated as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "y"}
+    return False
+
+
+def normalize_base_model(
+    llm_base: str,
+    raw_base: str,
+    top_folder_hint: str,
+    file_stem: str,
+    extra_excluded_folders: set[str] | None = None,
+) -> str:
+    hint_upper = top_folder_hint.strip().upper()
+    stem_upper = file_stem.upper()
+
+    if hint_upper in {"ZIB", "ZIT"}:
+        return hint_upper
+    if "ZIB" in stem_upper and "Z-IMAGE" in llm_base.upper():
+        return "ZIB"
+    if "ZIT" in stem_upper and "Z-IMAGE" in llm_base.upper():
+        return "ZIT"
+
+    excluded = set(NON_BASE_MODEL_FOLDERS)
+    if extra_excluded_folders:
+        excluded.update(k.lower() for k in extra_excluded_folders)
+
+    # 1. Prefer base model values from the LLM and source metadata.
+    for candidate in (llm_base, raw_base):
+        if not candidate:
+            continue
+        cleaned = candidate.strip()
+        if cleaned.lower() in {"unknown", "other", "none", ""}:
+            continue
+        alias_hit = BASE_MODEL_ALIASES.get(cleaned.lower())
+        if alias_hit:
+            return alias_hit
+        normalized = re.sub(r"[\s\-]+", "_", cleaned)
+        return BASE_MODEL_ALIASES.get(normalized.lower(), normalized)
+
+    # 2. Use the top-level folder as a fallback only when it is not a generic or category name.
+    if top_folder_hint:
+        cleaned_hint = top_folder_hint.strip()
+        if cleaned_hint.lower() not in excluded and cleaned_hint.lower() not in {"unknown", "none", ""}:
+            alias_hit = BASE_MODEL_ALIASES.get(cleaned_hint.lower())
+            if alias_hit:
+                return alias_hit
+            normalized = re.sub(r"[\s\-]+", "_", cleaned_hint)
+            return BASE_MODEL_ALIASES.get(normalized.lower(), normalized)
+
+    return "Unknown"
+
+
+def compute_sha256(file_path: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
+    sha256 = hashlib.sha256()
+    with file_path.open("rb") as f:
+        while chunk := f.read(chunk_size):
+            sha256.update(chunk)
+    return sha256.hexdigest().upper()
+
+
+def clean_html(raw_html: str | None, max_len: int = 1000) -> str:
+    if not raw_html:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", raw_html)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:max_len] + ("..." if len(text) > max_len else "")
+
+
+def read_existing_sidecar(sf_path: Path) -> dict[str, Any] | None:
+    lm_path = sf_path.with_suffix(".metadata.json")
+    if lm_path.exists():
+        try:
+            data = json.loads(lm_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                civitai = data.get("civitai") if isinstance(data.get("civitai"), dict) else {}
+                model_info = civitai.get("model") if isinstance(civitai.get("model"), dict) else {}
+
+                hint_weight = ""
+                raw_tips = data.get("usage_tips")
+                if isinstance(raw_tips, str) and raw_tips.strip():
+                    try:
+                        tips_obj = json.loads(raw_tips)
+                        if isinstance(tips_obj, dict) and "strength" in tips_obj:
+                            hint_weight = str(tips_obj["strength"])
+                    except Exception:
+                        pass
+                elif isinstance(raw_tips, dict) and "strength" in raw_tips:
+                    hint_weight = str(raw_tips["strength"])
+
+                return {
+                    "source": "lora_manager_readonly",
+                    "model_name": data.get("model_name") or model_info.get("name") or sf_path.stem,
+                    "base_model": data.get("base_model") or civitai.get("baseModel") or "Unknown",
+                    "trained_words": civitai.get("trainedWords", []),
+                    "tags": data.get("tags") or model_info.get("tags", []),
+                    "hint_weight": hint_weight,
+                    "notes": data.get("notes", ""),
+                    "nsfw": parse_bool(data.get("nsfw")) or parse_bool(model_info.get("nsfw")),
+                    "description": clean_html(data.get("modelDescription") or civitai.get("description")),
+                }
+        except Exception:
+            pass
+
+    for ext in (".civitai.info", ".json"):
+        info_path = sf_path.with_suffix(ext)
+        if info_path.exists():
+            try:
+                data = json.loads(info_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and ("trainedWords" in data or "baseModel" in data):
+                    model_info = data.get("model") if isinstance(data.get("model"), dict) else {}
+                    return {
+                        "source": "civitai_info_readonly",
+                        "model_name": model_info.get("name") or data.get("name") or sf_path.stem,
+                        "base_model": data.get("baseModel", "Unknown"),
+                        "trained_words": data.get("trainedWords", []),
+                        "tags": model_info.get("tags", []),
+                        "hint_weight": "",
+                        "notes": "",
+                        "nsfw": parse_bool(data.get("nsfw")) or parse_bool(model_info.get("nsfw")),
+                        "description": clean_html(data.get("description")),
+                    }
+            except Exception:
+                pass
+
+    return None
+
+
+def fetch_civitai_by_hash(sha256: str, api_key: str | None = None) -> dict[str, Any] | None:
+    url = CIVITAI_HASH_API.format(sha256)
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    req = urllib.request.Request(url, headers=headers)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                model_info = data.get("model", {})
+                return {
+                    "source": "civitai_hash_api",
+                    "model_name": model_info.get("name", ""),
+                    "base_model": data.get("baseModel", "Unknown"),
+                    "trained_words": data.get("trainedWords", []),
+                    "tags": model_info.get("tags", []),
+                    "hint_weight": "",
+                    "notes": "",
+                    "nsfw": parse_bool(data.get("nsfw")) or parse_bool(model_info.get("nsfw")),
+                    "description": clean_html(data.get("description")),
+                }
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code == 429 and attempt == 0:
+                time.sleep(3.0)
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
+# Ignore generic leading tags that do not help classification, so distinctive tags rank first.
+BOILERPLATE_TAGS = {
+    "1girl", "1boy", "solo", "looking_at_viewer", "simple_background",
+    "white_background", "highres", "absurdres", "masterpiece", "best_quality",
+    "newest", "recent", "general", "sensitive", "questionable", "explicit",
+}
+
+
+def extract_png_prompt_text(sf_path: Path, max_len: int = 600) -> str:
+    """Read text metadata (ComfyUI/WebUI prompts) from a matching PNG preview using only the standard library."""
+    for candidate in (sf_path.with_suffix(".preview.png"), sf_path.with_suffix(".png")):
+        if not candidate.exists():
+            continue
+        try:
+            with candidate.open("rb") as f:
+                if f.read(8) != b"\x89PNG\r\n\x1a\n":
+                    continue
+                chunks_text: list[str] = []
+                while True:
+                    header = f.read(8)
+                    if len(header) < 8:
+                        break
+                    length, chunk_type = struct.unpack(">I4s", header)
+                    if chunk_type == b"IEND" or length > 2 * 1024 * 1024:
+                        break
+                    if chunk_type == b"tEXt":
+                        raw = f.read(length)
+                        f.read(4)  # Skip CRC.
+                        if b"\x00" in raw:
+                            key, val = raw.split(b"\x00", 1)
+                            if key.lower() in {b"parameters", b"prompt", b"comment", b"description"}:
+                                chunks_text.append(val.decode("utf-8", errors="ignore"))
+                    else:
+                        f.seek(length + 4, 1)
+                if chunks_text:
+                    joined = re.sub(r"\s+", " ", " ".join(chunks_text)).strip()
+                    return joined[:max_len]
+        except Exception:
+            pass
+    return ""
+
+
+def read_safetensors_header(file_path: Path) -> dict[str, Any]:
+    """Extract training metadata from a .safetensors header and prompts from matching previews."""
+    meta: dict[str, Any] = {}
+    try:
+        with file_path.open("rb") as f:
+            len_bytes = f.read(8)
+            if len(len_bytes) == 8:
+                header_len = struct.unpack("<Q", len_bytes)[0]
+                if 0 < header_len <= 10 * 1024 * 1024:
+                    header_data = json.loads(f.read(header_len).decode("utf-8"))
+                    if isinstance(header_data.get("__metadata__"), dict):
+                        meta = header_data["__metadata__"]
+    except Exception:
+        pass
+
+    base_model = (
+        meta.get("modelspec.architecture")
+        or meta.get("ss_base_model_version")
+        or meta.get("ss_sd_model_name")
+        or "Unknown"
+    )
+
+    # 1. Extract the 30 most frequent training tags after filtering.
+    top_tags: list[str] = []
+    raw_freq = meta.get("ss_tag_frequency")
+    if isinstance(raw_freq, str):
+        try:
+            freq_dict = json.loads(raw_freq)
+            tag_counts: dict[str, int] = {}
+            for dataset_tags in freq_dict.values():
+                if isinstance(dataset_tags, dict):
+                    for tag, count in dataset_tags.items():
+                        clean_t = str(tag).strip()
+                        if clean_t.lower() not in BOILERPLATE_TAGS:
+                            tag_counts[clean_t] = tag_counts.get(clean_t, 0) + int(count)
+            sorted_tags = sorted(tag_counts.items(), key=lambda x: x[1], reverse=True)
+            top_tags = [t[0] for t in sorted_tags[:30]]
+        except Exception:
+            pass
+
+    # 2. Collect training directories, author notes, and embedded preview prompts as additional clues.
+    extra_clues: list[str] = []
+    if meta.get("modelspec.description"):
+        extra_clues.append(str(meta["modelspec.description"]))
+    if meta.get("ss_training_comment"):
+        extra_clues.append(str(meta["ss_training_comment"]))
+    if isinstance(meta.get("ss_dataset_dirs"), str):
+        try:
+            dirs = list(json.loads(meta["ss_dataset_dirs"]).keys())
+            if dirs:
+                extra_clues.append("dataset_dirs: " + ", ".join(dirs[:5]))
+        except Exception:
+            pass
+
+    preview_prompt = extract_png_prompt_text(file_path)
+    if preview_prompt:
+        extra_clues.append("preview_prompt: " + preview_prompt)
+
+    return {
+        "source": "safetensors_header",
+        "model_name": meta.get("modelspec.title") or meta.get("ss_output_name") or file_path.stem,
+        "base_model": base_model,
+        "trained_words": [],
+        "tags": top_tags,
+        "hint_weight": "",
+        "notes": " | ".join(extra_clues)[:800],
+        "nsfw": False,
+        "description": "",
+    }
+
+
+def distill_with_local_llm(
+    raw_meta: dict[str, Any],
+    rel_path: str,
+    file_stem: str,
+    categories_map: dict[str, str],
+    fallback_category: str,
+    llm_base_url: str,
+    llm_model: str,
+    lang: str = "zh",
+) -> dict[str, Any]:
+    path_parts = Path(rel_path).parts
+    folder_hint = "/".join(path_parts[:-1]) if len(path_parts) > 1 else ""
+    top_folder_hint = path_parts[0] if len(path_parts) > 1 else ""
+
+    allowed_keys = list(categories_map.keys())
+    rules_text = "\n".join(f"  - {cat}: {desc}" for cat, desc in categories_map.items())
+
+    if lang == "en":
+        system_prompt = (
+            "You are a ComfyUI LoRA metadata classification and distillation assistant. "
+            "Analyze the filename, original folder path (folder_hint), and metadata to output a compact structured JSON for workflow pairing. "
+            "Output ONLY valid JSON without Markdown code blocks.\n"
+            f"category MUST be one of the following exact keys: {json.dumps(allowed_keys, ensure_ascii=False)}\n"
+            f"Category definitions (prioritize specific categories; avoid {fallback_category} unless strictly necessary):\n"
+            f"{rules_text}\n"
+            "Required JSON fields:\n"
+            '- "clean_name": Clean, concise English name without version numbers or clutter\n'
+            '- "category": One of the exact category keys above\n'
+            '- "is_nsfw": Boolean (true/false), true if adult/NSFW content, otherwise false\n'
+            '- "base_model": Standardized base model name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZIB, ZIT, Flux.1-D, SDXL)\n'
+            '- "trigger_words": List of core trigger words (max 8 items, or empty list [])\n'
+            '- "recommended_weight": Recommended strength string (e.g., "0.8")\n'
+            '- "summary": Concise English summary (under 25 words) describing visual effects and use cases'
+        )
+    else:
+        output_language = "Chinese" if lang == "zh" else "English"
+        system_prompt = (
+            "You are a ComfyUI LoRA metadata classification and distillation assistant. Use the filename, original folder path (folder_hint), and metadata to produce compact structured JSON for workflow pairing. Output valid JSON only, without Markdown code fences.\n"
+            f"category must be exactly one of these keys: {json.dumps(allowed_keys, ensure_ascii=False)}\n"
+            f"Category definitions (prefer specific categories; use {fallback_category} only as a last resort):\n"
+            f"{rules_text}\n"
+            f"Required JSON fields (write natural-language values in {output_language}):\n"
+            '- "clean_name": A clear, concise name without version numbers or clutter\n'
+            '- "category": One of the exact category keys above\n'
+            '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
+            '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZIB, ZIT, Flux.1-D, SDXL)\n'
+            '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
+            '- "recommended_weight": Recommended strength as a string (for example "0.8")\n'
+            '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words'
+        )
+
+    user_payload = {
+        "folder_hint": folder_hint,
+        "file_stem": file_stem,
+        "model_name": raw_meta.get("model_name"),
+        "base_model": raw_meta.get("base_model"),
+        "nsfw_flag": raw_meta.get("nsfw", False),
+        "trained_words": raw_meta.get("trained_words", [])[:12],
+        "tags": raw_meta.get("tags", [])[:15],
+        "hint_weight": raw_meta.get("hint_weight", ""),
+        "notes": raw_meta.get("notes", ""),
+        "description": raw_meta.get("description", ""),
+    }
+
+    req_body = json.dumps({
+        "model": llm_model,
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ],
+    }).encode("utf-8")
+
+    endpoint = f"{llm_base_url.rstrip('/')}/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=req_body,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+            content = result["choices"][0]["message"]["content"].strip()
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+            card = json.loads(content)
+
+            category = str(card.get("category") or "").strip()
+            if category not in categories_map:
+                category = fallback_category
+
+            trigger_words = card.get("trigger_words")
+            if not isinstance(trigger_words, list):
+                trigger_words = raw_meta.get("trained_words", [])[:8]
+
+            norm_base = normalize_base_model(
+                llm_base=str(card.get("base_model") or ""),
+                raw_base=str(raw_meta.get("base_model") or ""),
+                top_folder_hint=top_folder_hint,
+                file_stem=file_stem,
+            )
+
+            is_nsfw = parse_bool(card.get("is_nsfw")) or parse_bool(raw_meta.get("nsfw"))
+
+            return {
+                "clean_name": str(card.get("clean_name") or raw_meta.get("model_name") or file_stem),
+                "category": category,
+                "is_nsfw": is_nsfw,
+                "base_model": norm_base,
+                "trigger_words": [str(w) for w in trigger_words if w][:8],
+                "recommended_weight": str(card.get("recommended_weight") or raw_meta.get("hint_weight") or "0.8"),
+                "summary": str(card.get("summary") or ""),
+            }
+    except Exception as e:
+        print(f"  [Warning] Local LLM distillation failed ({e}), falling back to rule extraction")
+        norm_base = normalize_base_model("", str(raw_meta.get("base_model") or ""), top_folder_hint, file_stem)
+        return {
+            "clean_name": raw_meta.get("model_name") or file_stem,
+            "category": fallback_category,
+            "is_nsfw": parse_bool(raw_meta.get("nsfw")),
+            "base_model": norm_base,
+            "trigger_words": raw_meta.get("trained_words", [])[:8],
+            "recommended_weight": raw_meta.get("hint_weight") or "0.8",
+            "summary": raw_meta.get("description", "")[:100],
+        }
+
+
+def build_pairing_catalog(
+    lora_dir: str | Path,
+    catalog_path: str | Path = WORKSPACE_DIR / "pairing_catalog.json",
+    llm_base_url: str = "http://127.0.0.1:11434/v1",
+    llm_model: str = "qwen4",
+    categories_path: str | Path = WORKSPACE_DIR / "categories.json",
+    lang: str = "zh",
+    api_delay: float = 0.35,
+) -> dict[str, Any]:
+    root = Path(lora_dir).resolve()
+
+    mirror_file = root / ".pairing_catalog.json"
+    mirror_error: OSError | None = None
+
+    def save_catalog_files(data: dict[str, Any]) -> None:
+        nonlocal mirror_error
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        cat_file.write_text(payload, encoding="utf-8")
+        try:
+            mirror_file.write_text(payload, encoding="utf-8")
+            mirror_error = None
+        except OSError as e:
+            mirror_error = e
+
+    cat_file = Path(catalog_path)
+    cat_file.parent.mkdir(parents=True, exist_ok=True)
+    civitai_key = os.getenv("CIVITAI_API_KEY")
+    categories_map, fallback_category = load_categories_config(categories_path)
+    target_lang = "en" if str(lang).strip().lower().startswith("en") else "zh"
+
+    old_catalog: dict[str, Any] = {}
+    if cat_file.exists():
+        try:
+            old_catalog = json.loads(cat_file.read_text(encoding="utf-8"))
+        except Exception:
+            old_catalog = {}
+
+    new_catalog: dict[str, Any] = {}
+    sf_files = sorted(root.rglob("*.safetensors"))
+    processed_count = 0
+
+    for sf_path in sf_files:
+        rel_path = sf_path.relative_to(root).as_posix()
+        stat = sf_path.stat()
+
+        # Skip only when the file is unchanged and the cached language matches the selected language.
+        cached = old_catalog.get(rel_path)
+        if (
+            cached
+            and cached.get("size") == stat.st_size
+            and cached.get("mtime") == stat.st_mtime
+            and cached.get("lang", "zh") == target_lang
+            and isinstance(cached.get("card"), dict)
+        ):
+            new_catalog[rel_path] = cached
+            continue
+
+        print(f"[Distilling ({target_lang})] {rel_path}")
+
+        raw_meta = read_existing_sidecar(sf_path)
+        if raw_meta is None:
+            sha256 = compute_sha256(sf_path)
+            raw_meta = fetch_civitai_by_hash(sha256, api_key=civitai_key)
+            time.sleep(api_delay)
+        if raw_meta is None:
+            raw_meta = read_safetensors_header(sf_path)
+
+        card = distill_with_local_llm(
+            raw_meta=raw_meta,
+            rel_path=rel_path,
+            file_stem=sf_path.stem,
+            categories_map=categories_map,
+            fallback_category=fallback_category,
+            llm_base_url=llm_base_url,
+            llm_model=llm_model,
+            lang=target_lang,
+        )
+
+        new_catalog[rel_path] = {
+            "rel_path": rel_path,
+            "size": stat.st_size,
+            "mtime": stat.st_mtime,
+            "lang": target_lang,
+            "meta_source": raw_meta.get("source", "unknown"),
+            "card": card,
+        }
+        processed_count += 1
+
+        if processed_count % 5 == 0:
+            save_catalog_files(new_catalog)
+
+    save_catalog_files(new_catalog)
+    print(f"Done. Total: {len(new_catalog)} LoRAs (Newly distilled: {processed_count}) -> {cat_file}")
+    print("Indexing does not move any LoRA files or folders.")
+    if mirror_error is None:
+        print(f"[Open WebUI] Mirror index synced to {mirror_file}")
+    else:
+        print(f"[Warning] Could not sync mirror index to {mirror_file}: {mirror_error}")
+    return new_catalog
+
+
+if __name__ == "__main__":
+    build_pairing_catalog(
+        lora_dir="./models/loras",
+        catalog_path="./pairing_catalog.json",
+        llm_base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
+        llm_model=os.getenv("LLM_MODEL", "qwen4"),
+    )

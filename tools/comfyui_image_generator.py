@@ -1,0 +1,2708 @@
+"""
+title: ComfyUI Image Generator with LoRA Recipes
+author: RunT00
+author_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist
+git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
+description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
+required_open_webui_version: 0.4.0
+requirements: Pillow,pydantic
+version: 1.1.0
+license: MIT
+"""
+
+import asyncio
+import base64
+import copy
+import hashlib
+import io
+import json
+import random
+import re
+import struct
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from pydantic import BaseModel, Field
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
+try:
+    from open_webui.models.files import FileForm, Files
+    from open_webui.storage.provider import Storage
+except ImportError:
+    FileForm = None
+    Files = None
+    Storage = None
+
+
+class Tools:
+    class Valves(BaseModel):
+        COMFYUI_URL: str = Field(
+            default="http://host.docker.internal:8188",
+            description="ComfyUI API base URL reachable from the Open WebUI process.",
+        )
+        PUBLIC_COMFYUI_URL: str = Field(
+            default="http://127.0.0.1:8188",
+            description="Optional ComfyUI URL reachable directly from the user's browser.",
+        )
+        LORA_DIR: str = Field(
+            default="/loras",
+            description="LoRA root path mounted inside the Open WebUI process environment.",
+        )
+        LORA_CATALOG_PATH: str = Field(
+            default="",
+            description="Optional explicit path to pairing_catalog.json. Leave blank to auto-detect .pairing_catalog.json inside LORA_DIR.",
+        )
+        ENABLE_NSFW_LORAS: bool = Field(
+            default=False,
+            description="Whether to include LoRAs flagged as NSFW when listing indexed LoRAs.",
+        )
+        OUTPUT_DIR: str = Field(
+            default="/outputs",
+            description="ComfyUI output path mounted inside the Open WebUI process environment.",
+        )
+        OPEN_WEBUI_UPLOADS_DIR: str = Field(
+            default="/app/backend/data/uploads",
+            description="Open WebUI uploads directory used as a fallback for generated recipe files.",
+        )
+        GENERATED_IMAGE_CACHE_DIR: str = Field(
+            default="/app/backend/data/cache/image/generations",
+            description="Open WebUI image cache directory used when publishing generated images.",
+        )
+        RECIPE_EXPORT_DIR: str = Field(
+            default="",
+            description="Optional mounted recipe directory. Exported recipes are also written here when configured.",
+        )
+        DEFAULT_WORKFLOW: str = Field(
+            default="default",
+            description="Default workflow profile key. It must match an entry in WORKFLOW_PROFILES.",
+        )
+        WORKFLOW_PROFILES: str = Field(
+            default=json.dumps(
+                {
+                    # Route by longest relative folder prefix, then indexed base_model, then "*".
+                    # Add profiles that match the node IDs in your own ComfyUI API workflow JSON.
+                },
+                ensure_ascii=False,
+            ),
+            description="JSON object mapping workflow names to paths and node IDs. lora_node_map matches the longest relative folder prefix first, then indexed base_model names, then the * wildcard.",
+        )
+
+    class UserValves(BaseModel):
+        PREFERRED_WORKFLOW: str = Field(
+            default="",
+            description="Optional per-user workflow profile key. Leave blank to use the requested or default workflow.",
+        )
+
+    def __init__(self):
+        self.valves = self.Valves()
+        self._is_generating: bool = False
+        self._current_turn_key: Optional[tuple] = None
+        self._last_served_sig: Optional[tuple] = None
+        self._turn_gen_count: int = 0
+        self._last_finish_ts: float = 0.0
+        self._consecutive_blocks: int = 0
+        self._last_generation_snapshot: Optional[Dict[str, Any]] = None
+
+    def _http_get_json(self, url: str, timeout: int = 10) -> Dict[str, Any]:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _http_post_json(
+        self,
+        url: str,
+        payload_obj: Dict[str, Any],
+        timeout: int = 15,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        data = json.dumps(payload_obj).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(url, data=data, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    # -------------------------------------------------------------------------
+    # Distilled pairing_catalog.json resolution & helpers
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _norm_base_name(name: str) -> str:
+        normalized = re.sub(r"[\s\-_]+", "", str(name or "").strip().lower())
+        if normalized in {"sdxl", "sdxl1.0"}:
+            return "sdxl"
+        return normalized
+
+    @staticmethod
+    def _parse_recommended_weight(raw_weight: Any, default: float = 0.75) -> float:
+        """Parse '0.8' or range strings like '0.7-0.9' into a float strength."""
+        if isinstance(raw_weight, (int, float)):
+            return float(raw_weight)
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", str(raw_weight or ""))]
+        if not nums:
+            return default
+        if len(nums) >= 2:
+            return round((nums[0] + nums[1]) / 2.0, 2)
+        return nums[0]
+
+    def _resolve_catalog_file(self) -> Optional[Path]:
+        candidates: List[Path] = []
+        explicit_cat = (self.valves.LORA_CATALOG_PATH or "").strip()
+        if explicit_cat:
+            candidates.append(Path(explicit_cat))
+        lora_dir_str = (self.valves.LORA_DIR or "").strip()
+        if lora_dir_str:
+            lora_root = Path(lora_dir_str)
+            candidates.append(lora_root / ".pairing_catalog.json")
+            candidates.append(lora_root / "pairing_catalog.json")
+        candidates.extend(
+            [
+                Path("/app/backend/data/loras/.pairing_catalog.json"),
+                Path("/comfyui/models/loras/.pairing_catalog.json"),
+            ]
+        )
+        for p in candidates:
+            try:
+                if p.is_file():
+                    return p
+            except Exception:
+                continue
+        return None
+
+    def _load_pairing_catalog(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Load pairing_catalog.json and return a lookup map keyed by normalized
+        lowercase POSIX relative path.
+        """
+        cat_file = self._resolve_catalog_file()
+        if not cat_file:
+            return {}
+        try:
+            raw = json.loads(cat_file.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return {}
+            normalized: Dict[str, Dict[str, Any]] = {}
+            for rel_path, entry in raw.items():
+                if not isinstance(entry, dict) or not isinstance(entry.get("card"), dict):
+                    continue
+                clean_rel = str(entry.get("rel_path") or rel_path).replace("\\", "/")
+                nk = clean_rel.lower()
+                item = dict(entry)
+                item["rel_path"] = clean_rel
+                normalized[nk] = item
+            return normalized
+        except Exception:
+            return {}
+
+    def _resolve_route_for_lora(
+        self,
+        norm_key: str,
+        route_map: Dict[str, Dict[str, str]],
+        card: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, str]]:
+        """
+        Resolve which workflow LoRA node should load a given LoRA.
+        Match the longest relative-path folder prefix first, then indexed base_model,
+        and finally the wildcard route.
+        """
+        if not route_map:
+            return None
+
+        # 1. Longest relative-path directory prefix match.
+        lora_path = str(norm_key or "").replace("\\", "/").strip("/").lower()
+        while lora_path.startswith("./"):
+            lora_path = lora_path[2:]
+
+        prefix_matches = []
+        for route_key, route_cfg in route_map.items():
+            prefix = str(route_key or "").replace("\\", "/").strip("/").lower()
+            if prefix and prefix != "*" and lora_path.startswith(f"{prefix}/"):
+                prefix_matches.append((len(prefix), route_cfg))
+        if prefix_matches:
+            return max(prefix_matches, key=lambda match: match[0])[1]
+
+        # 2. Match distilled base_model against route_map keys
+        card_base = str((card or {}).get("base_model") or "").strip()
+        if card_base and card_base.lower() != "unknown":
+            card_base_lower = card_base.lower()
+            if card_base_lower in route_map:
+                return route_map[card_base_lower]
+            card_base_compact = self._norm_base_name(card_base)
+            for r_key, r_cfg in route_map.items():
+                if self._norm_base_name(r_key) == card_base_compact:
+                    return r_cfg
+
+        # 3. Wildcard catch-all.
+        return route_map.get("*")
+
+    # -------------------------------------------------------------------------
+    # Workflow profile & node inspection helpers
+    # -------------------------------------------------------------------------
+
+    def _get_all_profiles(self) -> Dict[str, Dict[str, Any]]:
+        raw_str = (self.valves.WORKFLOW_PROFILES or "").strip()
+        if not raw_str:
+            raise ValueError("WORKFLOW_PROFILES is empty. Configure at least one workflow profile in the Valves.")
+        try:
+            profiles = json.loads(raw_str)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"WORKFLOW_PROFILES is not valid JSON: {e}")
+        if not isinstance(profiles, dict) or not profiles:
+            raise ValueError("WORKFLOW_PROFILES must be a non-empty JSON object.")
+        return profiles
+
+    def _resolve_workflow_profile(
+        self,
+        requested_name: str = "",
+        user_obj: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, Dict[str, Any], Dict[str, str]]:
+        profiles = self._get_all_profiles()
+        lower_lookup = {k.strip().lower(): k for k in profiles.keys()}
+        available_summary = {
+            k: str(v.get("desc", "")) if isinstance(v, dict) else ""
+            for k, v in profiles.items()
+        }
+
+        req_clean = (requested_name or "").strip().lower()
+        if req_clean:
+            if req_clean not in lower_lookup:
+                raise ValueError(
+                    f"No workflow profile named '{requested_name}' was found. "
+                    f"Available profiles: {json.dumps(available_summary, ensure_ascii=False)}"
+                )
+            chosen_key = lower_lookup[req_clean]
+            return chosen_key, profiles[chosen_key], available_summary
+
+        user_pref = ""
+        if isinstance(user_obj, dict):
+            u_valves = user_obj.get("valves")
+            if isinstance(u_valves, dict):
+                user_pref = str(u_valves.get("PREFERRED_WORKFLOW", "")).strip().lower()
+            elif u_valves is not None:
+                user_pref = (
+                    str(getattr(u_valves, "PREFERRED_WORKFLOW", "")).strip().lower()
+                )
+
+        if user_pref and user_pref in lower_lookup:
+            chosen_key = lower_lookup[user_pref]
+            return chosen_key, profiles[chosen_key], available_summary
+
+        default_clean = (self.valves.DEFAULT_WORKFLOW or "").strip().lower()
+        if default_clean and default_clean in lower_lookup:
+            chosen_key = lower_lookup[default_clean]
+            return chosen_key, profiles[chosen_key], available_summary
+
+        first_key = next(iter(profiles.keys()))
+        return first_key, profiles[first_key], available_summary
+
+    def _parse_lora_node_map(self, raw_map: Any) -> Dict[str, Dict[str, str]]:
+        if not raw_map:
+            return {}
+        if isinstance(raw_map, str):
+            raw_map = json.loads(raw_map)
+        if not isinstance(raw_map, dict):
+            raise ValueError("The workflow profile's lora_node_map must be a JSON object.")
+
+        route_map: Dict[str, Dict[str, str]] = {}
+        for folder_name, target in raw_map.items():
+            clean_folder = str(folder_name).strip().strip("/\\")
+            if not clean_folder:
+                continue
+            key_lower = clean_folder.lower()
+            if isinstance(target, dict):
+                node_id = str(target.get("node_id", "")).strip()
+                desc = str(target.get("desc", "")).strip()
+            else:
+                node_id = str(target).strip()
+                desc = ""
+
+            if node_id:
+                route_map[key_lower] = {
+                    "folder": clean_folder,
+                    "node_id": node_id,
+                    "desc": desc,
+                }
+        return route_map
+
+    def _inspect_workflow_loras(
+        self, workflow: Dict[str, Any], route_map: Dict[str, Dict[str, str]]
+    ) -> Dict[str, Dict[str, Any]]:
+        wf_loras: Dict[str, Dict[str, Any]] = {}
+        seen_node_ids = []
+        for cfg in route_map.values():
+            nid = cfg["node_id"]
+            if nid and nid not in seen_node_ids:
+                seen_node_ids.append(nid)
+
+        for node_id in seen_node_ids:
+            node = workflow.get(node_id)
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs", {})
+            if not isinstance(inputs, dict):
+                continue
+            class_type = node.get("class_type", "")
+
+            if (
+                class_type in ("LoraLoader", "LoraLoaderModelOnly")
+                and "lora_name" in inputs
+            ):
+                raw_lora = str(inputs.get("lora_name", "")).strip()
+                if raw_lora and raw_lora.lower() != "none":
+                    nk = raw_lora.replace("\\", "/").lower()
+                    wf_loras[nk] = {
+                        "norm_key": nk,
+                        "raw_lora": raw_lora,
+                        "node_id": node_id,
+                        "slot_key": "lora_name",
+                        "is_on": True,
+                        "strength": float(inputs.get("strength_model", 0.75)),
+                        "is_rgthree": False,
+                    }
+                continue
+
+            for k, v in inputs.items():
+                if isinstance(v, dict) and "lora" in v:
+                    raw_lora = str(v.get("lora", "")).strip()
+                    if not raw_lora or raw_lora.lower() == "none":
+                        continue
+                    nk = raw_lora.replace("\\", "/").lower()
+                    wf_loras[nk] = {
+                        "norm_key": nk,
+                        "raw_lora": raw_lora,
+                        "node_id": node_id,
+                        "slot_key": k,
+                        "is_on": bool(v.get("on", True)),
+                        "strength": float(v.get("strength", 0.75)),
+                        "is_rgthree": True,
+                    }
+
+        return wf_loras
+
+    def _get_comfy_lora_map(self) -> Dict[str, str]:
+        info = self._http_get_json(
+            f"{self.valves.COMFYUI_URL}/object_info/LoraLoader", timeout=10
+        )
+        raw_list = info["LoraLoader"]["input"]["required"]["lora_name"][0]
+        return {item.replace("\\", "/").lower(): item for item in raw_list}
+
+    def _resolve_exact_lora(
+        self, raw_input: str, lora_map: Dict[str, str]
+    ) -> Optional[str]:
+        nk = raw_input.strip().replace("\\", "/").lower()
+        if nk in lora_map:
+            return lora_map[nk]
+        target_fname = Path(nk).name
+        for k, v in lora_map.items():
+            if Path(k).name == target_fname:
+                return v
+        target_stem = Path(nk).stem
+        if target_stem:
+            for k, v in lora_map.items():
+                if Path(k).stem == target_stem:
+                    return v
+        return None
+
+    def _read_safetensors_meta(self, file_path: Path) -> Dict[str, Any]:
+        try:
+            with open(file_path, "rb") as f:
+                header_len = struct.unpack("<Q", f.read(8))[0]
+                if header_len > 10 * 1024 * 1024:
+                    return {}
+                header = json.loads(f.read(header_len).decode("utf-8"))
+                return header.get("__metadata__", {})
+        except Exception:
+            return {}
+
+    def _extract_lora_info(
+        self,
+        raw_name: str,
+        catalog_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        clean_rel = raw_name.replace("\\", "/")
+        nk = clean_rel.lower()
+
+        # 1. Prefer distilled metadata from pairing_catalog.json when available
+        if catalog_map is None:
+            catalog_map = self._load_pairing_catalog()
+
+        cat_entry = catalog_map.get(nk)
+        if not cat_entry and catalog_map:
+            target_fname = Path(nk).name
+            for k, v in catalog_map.items():
+                if Path(k).name == target_fname:
+                    cat_entry = v
+                    break
+
+        if cat_entry and isinstance(cat_entry.get("card"), dict):
+            card = cat_entry["card"]
+            info: Dict[str, Any] = {
+                "lora_name": raw_name,
+                "clean_name": card.get("clean_name") or Path(clean_rel).stem,
+                "stage": card.get("base_model") or "Unknown",
+                "category": card.get("category") or "Concept_Other",
+                "is_nsfw": bool(card.get("is_nsfw", False)),
+                "trigger_words": list(card.get("trigger_words") or []),
+            }
+            if card.get("recommended_weight"):
+                info["recommended_strength"] = card["recommended_weight"]
+            if card.get("summary"):
+                info["notes"] = str(card["summary"])[:200]
+            return info
+
+        # 2. Fall back to folder hierarchy & local sidecar / safetensors header extraction
+        parts = Path(clean_rel).parts
+        stage = parts[0] if len(parts) >= 2 else "root"
+        category = "/".join(parts[1:-1]) if len(parts) >= 3 else "General/Uncategorized"
+
+        lora_path = Path(self.valves.LORA_DIR) / clean_rel
+        stem_path = lora_path.with_suffix("")
+
+        triggers: List[str] = []
+        notes = ""
+        tags: List[str] = []
+        recommended_strength = None
+
+        meta_file = Path(f"{stem_path}.metadata.json")
+        if meta_file.exists():
+            try:
+                data = json.loads(meta_file.read_text(encoding="utf-8"))
+                civitai_block = data.get("civitai") or {}
+                triggers = (
+                    data.get("trainedWords")
+                    or data.get("trigger_words")
+                    or civitai_block.get("trainedWords")
+                    or []
+                )
+                tags = data.get("tags") or []
+
+                raw_tips = data.get("usage_tips")
+                if isinstance(raw_tips, str) and raw_tips.strip():
+                    tips_obj = json.loads(raw_tips)
+                    recommended_strength = tips_obj.get(
+                        "strength_range"
+                    ) or tips_obj.get("strength")
+                elif isinstance(raw_tips, dict):
+                    recommended_strength = raw_tips.get(
+                        "strength_range"
+                    ) or raw_tips.get("strength")
+
+                raw_desc = (
+                    data.get("notes")
+                    or data.get("description")
+                    or civitai_block.get("description")
+                    or data.get("modelDescription")
+                    or ""
+                )
+                if raw_desc:
+                    notes = re.sub(r"<[^>]+>", " ", str(raw_desc))
+                    notes = re.sub(r"\s+", " ", notes).strip()
+            except Exception:
+                pass
+
+        if not triggers:
+            for ext in (".civitai.info", ".json"):
+                info_file = Path(f"{stem_path}{ext}")
+                if info_file.exists():
+                    try:
+                        data = json.loads(info_file.read_text(encoding="utf-8"))
+                        triggers = data.get("trainedWords") or []
+                        if triggers:
+                            break
+                    except Exception:
+                        pass
+
+        if not triggers:
+            txt_file = Path(f"{stem_path}.txt")
+            if txt_file.exists():
+                raw = txt_file.read_text(encoding="utf-8").strip()
+                triggers = [t.strip() for t in raw.split(",") if t.strip()]
+
+        if not triggers and lora_path.exists():
+            st_meta = self._read_safetensors_meta(lora_path)
+            if "modelspec.trigger_phrase" in st_meta:
+                triggers = [st_meta["modelspec.trigger_phrase"]]
+            elif "ss_tag_frequency" in st_meta:
+                try:
+                    freq = json.loads(st_meta["ss_tag_frequency"])
+                    all_tags: Dict[str, int] = {}
+                    for dataset_tags in freq.values():
+                        for tag, count in dataset_tags.items():
+                            all_tags[tag.strip()] = all_tags.get(tag.strip(), 0) + count
+                    triggers = [
+                        k for k, _ in sorted(all_tags.items(), key=lambda x: -x[1])[:8]
+                    ]
+                except Exception:
+                    pass
+
+        info = {
+            "lora_name": raw_name,
+            "stage": stage,
+            "category": category,
+            "trigger_words": triggers if triggers else [],
+        }
+        if recommended_strength is not None:
+            info["recommended_strength"] = recommended_strength
+        if tags:
+            info["tags"] = tags[:8]
+        if notes:
+            info["notes"] = notes[:200]
+        return info
+
+    # -------------------------------------------------------------------------
+    # Helpers for importing and exporting ComfyUI-Lora-Manager recipes.
+    # -------------------------------------------------------------------------
+
+    def _compute_sha256(self, file_path: Path) -> str:
+        try:
+            h = hashlib.sha256()
+            with open(file_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            return h.hexdigest().lower()
+        except Exception:
+            return ""
+
+    def _find_lora_metadata_for_recipe(self, lora_query: str) -> Dict[str, Any]:
+        """
+        Find the matching .safetensors, .metadata.json, or pairing_catalog entry
+        by LoRA path or name, then assemble fields for ComfyUI-Lora-Manager recipes.
+        """
+        lora_root = Path(self.valves.LORA_DIR)
+        norm_query = lora_query.strip().replace("\\", "/")
+        clean_stem = Path(norm_query).stem.lower()
+
+        result: Dict[str, Any] = {
+            "rel_path": norm_query,
+            "file_name": Path(norm_query).stem or norm_query,
+            "hash": "",
+            "base_model": "",
+            "modelVersionId": None,
+            "modelName": Path(norm_query).stem or norm_query,
+            "modelVersionName": "",
+            "trained_words": [],
+        }
+        if not clean_stem:
+            return result
+
+        # Check pairing_catalog.json first for fast metadata lookup
+        catalog_map = self._load_pairing_catalog()
+        cat_hit = catalog_map.get(norm_query.lower())
+        if not cat_hit:
+            for k, v in catalog_map.items():
+                if Path(k).stem.lower() == clean_stem:
+                    cat_hit = v
+                    break
+        if cat_hit:
+            card = cat_hit.get("card") or {}
+            result["rel_path"] = cat_hit.get("rel_path", norm_query)
+            result["file_name"] = Path(result["rel_path"]).stem
+            result["base_model"] = str(card.get("base_model") or "")
+            result["modelName"] = str(card.get("clean_name") or result["file_name"])
+            if isinstance(card.get("trigger_words"), list):
+                result["trained_words"] = list(card["trigger_words"])
+
+        if not lora_root.exists():
+            return result
+
+        matched_file: Optional[Path] = None
+        direct_cand = lora_root / result["rel_path"]
+        if direct_cand.is_file():
+            matched_file = direct_cand
+        elif direct_cand.with_suffix(".safetensors").is_file():
+            matched_file = direct_cand.with_suffix(".safetensors")
+
+        if not matched_file:
+            for p in lora_root.rglob("*.safetensors"):
+                if p.stem.lower() == clean_stem:
+                    matched_file = p
+                    break
+        if not matched_file:
+            for p in lora_root.rglob("*.safetensors"):
+                if clean_stem in p.stem.lower():
+                    matched_file = p
+                    break
+
+        if matched_file:
+            rel_posix = matched_file.relative_to(lora_root).as_posix()
+            result["rel_path"] = rel_posix
+            result["file_name"] = matched_file.stem
+            if not result["modelName"]:
+                result["modelName"] = matched_file.stem
+
+            meta_path = matched_file.with_suffix(".metadata.json")
+            if meta_path.exists():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    result["hash"] = str(meta.get("sha256", "")).strip().lower()
+                    if meta.get("base_model"):
+                        result["base_model"] = str(meta["base_model"]).strip()
+                    result["modelName"] = (
+                        meta.get("model_name") or meta.get("file_name") or result["modelName"]
+                    )
+                    civitai = meta.get("civitai") or {}
+                    if isinstance(civitai, dict):
+                        result["modelVersionId"] = civitai.get("id")
+                        result["modelVersionName"] = str(civitai.get("name", "")).strip()
+                        words = civitai.get("trainedWords") or meta.get("trainedWords") or []
+                        if isinstance(words, list) and words:
+                            result["trained_words"] = words
+                except Exception:
+                    pass
+
+            if not result["hash"] and matched_file.is_file():
+                result["hash"] = self._compute_sha256(matched_file)
+
+        return result
+
+    def _find_lora_by_hash(self, target_hash: str) -> Optional[Dict[str, Any]]:
+        """Prefer an exact local metadata match by SHA-256 when importing a recipe."""
+        target_hash = target_hash.strip().lower()
+        lora_root = Path(self.valves.LORA_DIR)
+        if not target_hash or not lora_root.exists():
+            return None
+
+        for meta_path in lora_root.rglob("*.metadata.json"):
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if str(meta.get("sha256", "")).strip().lower() == target_hash:
+                    st_path = meta_path.with_suffix(".safetensors")
+                    if st_path.exists():
+                        civitai = meta.get("civitai") or {}
+                        words = (
+                            civitai.get("trainedWords")
+                            if isinstance(civitai, dict)
+                            else None
+                        ) or meta.get("trainedWords") or []
+                        return {
+                            "rel_path": st_path.relative_to(lora_root).as_posix(),
+                            "file_name": st_path.stem,
+                            "hash": target_hash,
+                            "trained_words": words if isinstance(words, list) else [],
+                        }
+            except Exception:
+                continue
+        return None
+
+    def _save_downloadable_recipe_file(
+        self, filename: str, content_bytes: bytes, user_id: str
+    ) -> str:
+        """
+        Save the generated .recipe.json to Open WebUI storage and return a download URL.
+        Prefer the built-in Files/Storage API, with a local uploads directory fallback.
+        """
+        file_id = str(uuid.uuid4())
+        stored_filename = f"{file_id}_{filename}"
+
+        if Storage is not None and Files is not None and FileForm is not None:
+            _, file_path = Storage.upload_file(
+                io.BytesIO(content_bytes), stored_filename
+            )
+            Files.insert_new_file(
+                user_id or "system",
+                FileForm(
+                    id=file_id,
+                    filename=filename,
+                    path=file_path,
+                    data={"size": len(content_bytes)},
+                    meta={
+                        "name": filename,
+                        "content_type": "application/json",
+                        "size": len(content_bytes),
+                    },
+                ),
+            )
+            return f"/api/v1/files/{file_id}/content"
+
+        uploads_dir = Path(self.valves.OPEN_WEBUI_UPLOADS_DIR)
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        target = uploads_dir / stored_filename
+        target.write_bytes(content_bytes)
+        return f"/api/v1/files/{file_id}/content"
+
+    def _parse_recipe_bytes(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
+        """
+        Parse recipe files, recipe cards, and standard ComfyUI images.
+        1. .recipe.json or .json files.
+        2. .webp, .png, or .jpg recipe cards with embedded metadata.
+        3. ComfyUI PNG/WebP images, extracting LoRA nodes and the positive prompt when available.
+        """
+        ext = Path(filename).suffix.lower()
+
+        if ext == ".json":
+            data = json.loads(raw_bytes.decode("utf-8-sig"))
+            if isinstance(data, dict):
+                return data
+            raise ValueError("The JSON root must be an object.")
+
+        if ext in {".webp", ".png", ".jpg", ".jpeg"}:
+            if Image is None:
+                raise ValueError("Pillow (PIL) is not installed; image recipe metadata cannot be parsed.")
+
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                # 1. Check PNG text chunks (recipe, parameters, and comments).
+                for key in ("recipe", "parameters", "Comment"):
+                    raw_val = img.info.get(key)
+                    if isinstance(raw_val, str) and raw_val.strip().startswith("{"):
+                        try:
+                            parsed = json.loads(raw_val)
+                            if isinstance(parsed, dict) and "loras" in parsed:
+                                return parsed
+                        except Exception:
+                            pass
+
+                # 2. Check the EXIF UserComment field (0x9286 / 37510).
+                exif = img.getexif()
+                user_comment = exif.get(37510)
+                if not user_comment:
+                    try:
+                        exif_ifd = exif.get_ifd(0x8769)
+                        user_comment = exif_ifd.get(37510) if exif_ifd else None
+                    except Exception:
+                        user_comment = None
+
+                if isinstance(user_comment, bytes):
+                    for prefix in (
+                        b"UNICODE\x00",
+                        b"ASCII\x00\x00\x00",
+                        b"JIS\x00\x00\x00\x00\x00",
+                    ):
+                        if user_comment.startswith(prefix):
+                            user_comment = user_comment[len(prefix) :]
+                            break
+                    for enc in ("utf-8", "utf-16le", "utf-16be", "latin-1"):
+                        try:
+                            decoded = user_comment.decode(enc).strip("\x00").strip()
+                            if decoded.startswith("{"):
+                                parsed = json.loads(decoded)
+                                if isinstance(parsed, dict) and "loras" in parsed:
+                                    return parsed
+                        except Exception:
+                            continue
+                elif isinstance(user_comment, str) and user_comment.strip().startswith("{"):
+                    parsed = json.loads(user_comment.strip())
+                    if isinstance(parsed, dict) and "loras" in parsed:
+                        return parsed
+
+                # 3. Fall back to extracting LoRAs from workflow metadata in a ComfyUI image.
+                raw_prompt_wf = img.info.get("prompt")
+                if isinstance(raw_prompt_wf, str) and raw_prompt_wf.strip().startswith("{"):
+                    wf_graph = json.loads(raw_prompt_wf)
+                    if isinstance(wf_graph, dict):
+                        extracted_loras = []
+                        extracted_prompt = ""
+                        for node in wf_graph.values():
+                            if not isinstance(node, dict):
+                                continue
+                            ctype = node.get("class_type", "")
+                            inputs = node.get("inputs") or {}
+                            if ctype in ("LoraLoader", "LoraLoaderModelOnly"):
+                                lname = str(inputs.get("lora_name", "")).strip()
+                                if lname and lname.lower() != "none":
+                                    extracted_loras.append(
+                                        {
+                                            "name": Path(lname).stem,
+                                            "file_name": Path(lname).stem,
+                                            "strength": float(inputs.get("strength_model", 0.75)),
+                                            "clip_strength": float(
+                                                inputs.get(
+                                                    "strength_clip",
+                                                    inputs.get("strength_model", 0.75),
+                                                )
+                                            ),
+                                        }
+                                    )
+                            else:
+                                for k, v in inputs.items():
+                                    if isinstance(v, dict) and "lora" in v and v.get("on", True):
+                                        lname = str(v.get("lora", "")).strip()
+                                        if lname and lname.lower() != "none":
+                                            extracted_loras.append(
+                                                {
+                                                    "name": Path(lname).stem,
+                                                    "file_name": Path(lname).stem,
+                                                    "strength": float(v.get("strength", 0.75)),
+                                                }
+                                            )
+                            if not extracted_prompt and ctype == "CLIPTextEncode":
+                                txt = inputs.get("text")
+                                if isinstance(txt, str) and txt.strip():
+                                    extracted_prompt = txt.strip()
+                        if extracted_loras:
+                            return {
+                                "title": Path(filename).stem,
+                                "loras": extracted_loras,
+                                "gen_params": {"prompt": extracted_prompt},
+                            }
+
+        raise ValueError(
+            f"No valid ComfyUI-Lora-Manager recipe data was found in `{filename}`."
+        )
+
+    def _collect_attachment_candidates(
+        self,
+        files: Optional[List[Dict[str, Any]]] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Tuple[str, bytes]]:
+        """Extract candidate file bytes from conversation attachments."""
+        candidates: List[Tuple[str, bytes]] = []
+        seen_ids = set()
+        uploads_dir = Path(self.valves.OPEN_WEBUI_UPLOADS_DIR)
+        valid_exts = {".json", ".webp", ".png", ".jpg", ".jpeg"}
+
+        def _try_add_file_item(f_item: Any):
+            if not isinstance(f_item, dict):
+                return
+            inner = f_item.get("file") if isinstance(f_item.get("file"), dict) else f_item
+            f_id = str(inner.get("id") or f_item.get("id") or "").strip()
+            if not f_id:
+                url_str = str(inner.get("url") or f_item.get("url") or "")
+                if "/files/" in url_str:
+                    f_id = url_str.split("/files/")[1].split("/")[0]
+            if not f_id or f_id in seen_ids:
+                return
+            seen_ids.add(f_id)
+
+            f_name = str(
+                inner.get("filename")
+                or inner.get("name")
+                or f_item.get("name")
+                or f_item.get("filename")
+                or ""
+            ).strip()
+
+            # 1. Try to resolve the path through the Open WebUI Files database.
+            if Files is not None:
+                try:
+                    rec = Files.get_file_by_id(f_id)
+                    if rec and rec.path:
+                        p = Path(rec.path)
+                        real_name = rec.filename or f_name or p.name
+                        if p.is_file() and Path(real_name).suffix.lower() in valid_exts:
+                            candidates.append((real_name, p.read_bytes()))
+                            return
+                except Exception:
+                    pass
+
+            # 2. Fall back to the standard Open WebUI uploads directory.
+            if uploads_dir.exists():
+                for match in uploads_dir.glob(f"{f_id}*"):
+                    if match.is_file() and match.suffix.lower() in valid_exts:
+                        real_name = f_name or match.name
+                        candidates.append((real_name, match.read_bytes()))
+                        return
+
+        if isinstance(files, list):
+            for item in files:
+                _try_add_file_item(item)
+
+        if not candidates and isinstance(messages, list):
+            for msg in reversed(messages):
+                if msg.get("role") != "user":
+                    continue
+                msg_files = msg.get("files") or []
+                if isinstance(msg_files, list):
+                    for item in msg_files:
+                        _try_add_file_item(item)
+                if candidates:
+                    break
+
+        return candidates
+
+    def _extract_user_images(
+        self,
+        messages: Optional[List[Dict[str, Any]]] = None,
+        files: Optional[List[Dict[str, Any]]] = None,
+        max_images: int = 2,
+    ) -> List[tuple]:
+        extracted: List[tuple] = []
+        uploads_dir = Path(self.valves.OPEN_WEBUI_UPLOADS_DIR)
+
+        if files and uploads_dir.exists():
+            for f_item in files:
+                if not isinstance(f_item, dict):
+                    continue
+                f_type = str(f_item.get("type", "")).lower()
+                f_name = str(f_item.get("name") or f_item.get("filename") or "")
+                f_id = str(f_item.get("id") or "")
+                if f_type == "image" or Path(f_name).suffix.lower() in {
+                    ".png",
+                    ".jpg",
+                    ".jpeg",
+                    ".webp",
+                }:
+                    if f_id:
+                        matches = list(uploads_dir.glob(f"{f_id}*"))
+                        if matches and matches[0].is_file():
+                            extracted.append((matches[0].name, matches[0].read_bytes()))
+                            if len(extracted) >= max_images:
+                                return extracted
+
+        if messages:
+            for msg in reversed(messages):
+                if msg.get("role") != "user":
+                    continue
+                msg_imgs: List[tuple] = []
+
+                msg_files = msg.get("files") or []
+                if isinstance(msg_files, list) and uploads_dir.exists():
+                    for f_item in msg_files:
+                        if not isinstance(f_item, dict):
+                            continue
+                        f_id = str(f_item.get("id") or "")
+                        if not f_id and "/files/" in str(f_item.get("url", "")):
+                            f_id = str(f_item["url"]).split("/files/")[1].split("/")[0]
+                        if f_id:
+                            matches = list(uploads_dir.glob(f"{f_id}*"))
+                            if matches and matches[0].is_file():
+                                msg_imgs.append(
+                                    (matches[0].name, matches[0].read_bytes())
+                                )
+                if msg_imgs:
+                    return msg_imgs[:max_images]
+
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "image_url":
+                            url = (part.get("image_url") or {}).get("url", "")
+                            if url.startswith("data:image/"):
+                                header, b64_data = url.split(",", 1)
+                                ext = (
+                                    "jpg"
+                                    if "jpeg" in header
+                                    else header.split("/")[1].split(";")[0]
+                                )
+                                msg_imgs.append(
+                                    (
+                                        f"ref_{uuid.uuid4().hex[:8]}.{ext}",
+                                        base64.b64decode(b64_data),
+                                    )
+                                )
+
+                for raw_b64 in msg.get("images") or []:
+                    if isinstance(raw_b64, str) and raw_b64:
+                        b64_clean = (
+                            raw_b64.split(",", 1)[1] if "," in raw_b64 else raw_b64
+                        )
+                        msg_imgs.append(
+                            (
+                                f"ref_{uuid.uuid4().hex[:8]}.png",
+                                base64.b64decode(b64_clean),
+                            )
+                        )
+
+                if msg_imgs:
+                    return msg_imgs[:max_images]
+
+        return extracted
+
+    def _upload_image_to_comfyui(self, filename: str, img_bytes: bytes) -> str:
+        boundary = f"----OWUIBoundary{uuid.uuid4().hex}"
+        body = (
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+                f"Content-Type: application/octet-stream\r\n\r\n"
+            ).encode("utf-8")
+            + img_bytes
+            + (
+                f"\r\n--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="overwrite"\r\n\r\n'
+                f"true\r\n"
+                f"--{boundary}--\r\n"
+            ).encode("utf-8")
+        )
+
+        req = urllib.request.Request(
+            f"{self.valves.COMFYUI_URL}/upload/image",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            return res["name"]
+
+    def _get_ksampler_options(self) -> Dict[str, List[str]]:
+        info = self._http_get_json(
+            f"{self.valves.COMFYUI_URL}/object_info/KSampler", timeout=10
+        )
+        req = info["KSampler"]["input"]["required"]
+        return {
+            "samplers": list(req["sampler_name"][0]),
+            "schedulers": list(req["scheduler"][0]),
+        }
+
+    def _inspect_workflow_samplers(
+        self, workflow: Dict[str, Any], profile: Dict[str, Any]
+    ) -> Dict[str, Dict[str, Any]]:
+        raw_cfg = profile.get("ksampler_nodes")
+        if not raw_cfg:
+            return {}
+        if isinstance(raw_cfg, str):
+            raw_cfg = json.loads(raw_cfg)
+
+        summary: Dict[str, Dict[str, Any]] = {}
+        for stage_name, item in raw_cfg.items():
+            nid = str(item.get("node_id", "") if isinstance(item, dict) else item).strip()
+            desc = str(item.get("desc", "")) if isinstance(item, dict) else ""
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs", {})
+            summary[stage_name] = {
+                "node_id": nid,
+                "desc": desc,
+                "current_params": {
+                    k: inputs[k]
+                    for k in ("steps", "cfg", "sampler_name", "scheduler", "denoise")
+                    if k in inputs
+                },
+            }
+        return summary
+
+    def _apply_sampler_overrides(
+        self,
+        workflow: Dict[str, Any],
+        profile: Dict[str, Any],
+        overrides: Optional[Any],
+        seed: Optional[int],
+    ) -> List[str]:
+        if isinstance(overrides, str):
+            overrides = overrides.strip()
+            overrides = json.loads(overrides) if overrides else None
+
+        raw_cfg = profile.get("ksampler_nodes")
+        if not raw_cfg:
+            if seed is not None:
+                safe_seed = int(seed)
+                for node in workflow.values():
+                    if not isinstance(node, dict):
+                        continue
+                    inputs = node.get("inputs")
+                    if isinstance(inputs, dict):
+                        if "seed" in inputs and isinstance(inputs["seed"], int):
+                            inputs["seed"] = safe_seed
+                        elif "noise_seed" in inputs and isinstance(
+                            inputs["noise_seed"], int
+                        ):
+                            inputs["noise_seed"] = safe_seed
+                return [f"seed={safe_seed}"]
+            return []
+
+        if not overrides and seed is None:
+            return []
+
+        if isinstance(raw_cfg, str):
+            raw_cfg = json.loads(raw_cfg)
+
+        stage_overrides: Dict[str, Dict[str, Any]] = {}
+        if isinstance(overrides, dict) and overrides:
+            valid_opts = self._get_ksampler_options()
+            sampler_lookup = {s.lower(): s for s in valid_opts["samplers"]}
+            scheduler_lookup = {s.lower(): s for s in valid_opts["schedulers"]}
+
+            if any(k in raw_cfg for k in overrides.keys()):
+                stage_overrides = {
+                    k: v for k, v in overrides.items() if isinstance(v, dict)
+                }
+            else:
+                first_stage = next(iter(raw_cfg.keys()))
+                for st in raw_cfg.keys():
+                    stage_overrides[st] = {
+                        k: v
+                        for k, v in overrides.items()
+                        if not (st != first_stage and k == "denoise")
+                    }
+        else:
+            valid_opts = {"samplers": [], "schedulers": []}
+            sampler_lookup = {}
+            scheduler_lookup = {}
+
+        applied_notes: List[str] = []
+        for stage_name, item in raw_cfg.items():
+            nid = str(item.get("node_id", "") if isinstance(item, dict) else item).strip()
+            node = workflow.get(nid)
+            if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
+                continue
+            inputs = node["inputs"]
+
+            if seed is not None:
+                safe_seed = int(seed)
+                if "seed" in inputs:
+                    inputs["seed"] = safe_seed
+                elif "noise_seed" in inputs:
+                    inputs["noise_seed"] = safe_seed
+
+            params = stage_overrides.get(stage_name, {})
+            changes: List[str] = []
+
+            if "steps" in params and "steps" in inputs:
+                val = max(1, min(60, int(params["steps"])))
+                inputs["steps"] = val
+                changes.append(f"steps={val}")
+
+            if "cfg" in params and "cfg" in inputs:
+                val = round(max(0.5, min(20.0, float(params["cfg"]))), 2)
+                inputs["cfg"] = val
+                changes.append(f"cfg={val}")
+
+            if "denoise" in params and "denoise" in inputs:
+                val = round(max(0.0, min(1.0, float(params["denoise"]))), 2)
+                inputs["denoise"] = val
+                changes.append(f"denoise={val}")
+
+            if "sampler_name" in params and "sampler_name" in inputs:
+                raw_s = str(params["sampler_name"]).strip().lower()
+                if raw_s not in sampler_lookup:
+                    raise ValueError(
+                        f"Invalid sampler_name '{params['sampler_name']}'. Valid options: {valid_opts['samplers']}"
+                    )
+                inputs["sampler_name"] = sampler_lookup[raw_s]
+                changes.append(f"sampler={sampler_lookup[raw_s]}")
+
+            if "scheduler" in params and "scheduler" in inputs:
+                raw_sch = str(params["scheduler"]).strip().lower()
+                if raw_sch not in scheduler_lookup:
+                    raise ValueError(
+                        f"Invalid scheduler '{params['scheduler']}'. Valid options: {valid_opts['schedulers']}"
+                    )
+                inputs["scheduler"] = scheduler_lookup[raw_sch]
+                changes.append(f"scheduler={scheduler_lookup[raw_sch]}")
+
+            if seed is not None:
+                changes.append(f"seed={int(seed)}")
+            if changes:
+                applied_notes.append(f"{stage_name} (node {nid}): {', '.join(changes)}")
+
+        return applied_notes
+
+    async def list_local_loras(
+        self,
+        keyword: str = "",
+        stage: str = "",
+        category: str = "",
+        workflow_name: str = "",
+        __user__: Optional[Dict[str, Any]] = None,
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ) -> str:
+        """
+        Step 1: Inspect available workflow profiles, priority LoRAs, and available LoRA candidates.
+        Uses distilled pairing_catalog.json when present (filtering by base model and NSFW settings without requiring physical folder reorganization),
+        or falls back to ComfyUI's raw directory tree when no index is found.
+
+        :param keyword: Optional filter for filenames, clean names, summaries, or categories.
+        :param stage: Optional filter for base model or first-level stage directory.
+        :param category: Optional filter for functional categories.
+        :param workflow_name: Optional workflow profile key.
+        """
+        try:
+            wf_name, profile, available_workflows = self._resolve_workflow_profile(
+                workflow_name, __user__
+            )
+            route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+        except ValueError as e:
+            return str(e)
+
+        if not route_map:
+            return json.dumps(
+                {
+                    "active_workflow": wf_name,
+                    "available_workflows": available_workflows,
+                    "message": "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only.",
+                },
+                ensure_ascii=False,
+            )
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": f"[{wf_name}] Checking priority LoRAs and loading LoRA index...",
+                        "done": False,
+                    },
+                }
+            )
+        try:
+            lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
+        except Exception as e:
+            return f"Could not retrieve the LoRA list from ComfyUI: {e}"
+
+        catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
+
+        wf_loras: Dict[str, Dict[str, Any]] = {}
+        wf_path = Path(str(profile.get("workflow_path", "")))
+        if wf_path.exists():
+            try:
+                wf_json = json.loads(wf_path.read_text(encoding="utf-8"))
+                wf_loras = self._inspect_workflow_loras(wf_json, route_map)
+            except Exception:
+                pass
+
+        priority_list: List[Dict[str, Any]] = []
+        for nk, wf_item in wf_loras.items():
+            canonical_name = lora_map.get(nk, wf_item["raw_lora"])
+            meta = await asyncio.to_thread(
+                self._extract_lora_info, canonical_name, catalog_map
+            )
+            if wf_item["is_on"]:
+                meta["workflow_status"] = "ACTIVE_IN_WORKFLOW"
+                meta["workflow_strength"] = wf_item["strength"]
+                meta["usage_instruction"] = (
+                    "Enabled by default in this workflow. Include its trigger_words in the prompt; do not add it again to selected_loras."
+                )
+            else:
+                meta["workflow_status"] = "DISABLED_PRESET_IN_WORKFLOW"
+                meta["preset_strength"] = wf_item["strength"]
+                meta["usage_instruction"] = (
+                    "Priority candidate in this workflow (currently disabled). If relevant, add it to selected_loras; the tool will enable it and preserve its configured strength."
+                )
+            priority_list.append(meta)
+
+        kw = keyword.strip().lower()
+        stage_kw = stage.strip().lower()
+        cat_kw = category.strip().lower()
+
+        supported_stages = {
+            cfg["folder"]: (cfg["desc"] or f"Mapped to workflow node {cfg['node_id']}")
+            for cfg in route_map.values()
+        }
+
+        # ---------------------------------------------------------------------
+        # Mode A: Indexed catalog mode (pairing_catalog.json available)
+        # ---------------------------------------------------------------------
+        if catalog_map:
+            grouped_catalog: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+            other_count = 0
+
+            for norm_key, entry in sorted(catalog_map.items()):
+                if norm_key in wf_loras:
+                    continue
+                # Only list LoRAs that actually exist in ComfyUI's LoraLoader list
+                if norm_key not in lora_map:
+                    continue
+
+                card = entry.get("card") or {}
+                is_nsfw = bool(card.get("is_nsfw", False))
+                if not self.valves.ENABLE_NSFW_LORAS and is_nsfw:
+                    continue
+
+                route_cfg = self._resolve_route_for_lora(norm_key, route_map, card)
+                if not route_cfg:
+                    continue
+
+                base_model = str(card.get("base_model") or "Unknown")
+                cat_name = str(card.get("category") or "Concept_Other")
+                clean_name = str(card.get("clean_name") or Path(norm_key).stem)
+                summary = str(card.get("summary") or "")
+                weight = str(card.get("recommended_weight") or "0.8")
+                triggers = card.get("trigger_words") or []
+                real_rel_path = lora_map[norm_key]
+
+                if stage_kw and stage_kw not in base_model.lower() and stage_kw not in norm_key:
+                    continue
+                if cat_kw and cat_kw not in cat_name.lower():
+                    continue
+                if kw:
+                    searchable = f"{norm_key} {clean_name} {cat_name} {summary} {' '.join(map(str, triggers))}".lower()
+                    if kw not in searchable:
+                        continue
+
+                display_cat = f"NSFW/{cat_name}" if is_nsfw else cat_name
+                grouped_catalog.setdefault(base_model, {}).setdefault(display_cat, []).append(
+                    {
+                        "lora_name": real_rel_path,
+                        "name": clean_name,
+                        "weight": weight,
+                        "summary": summary,
+                    }
+                )
+                other_count += 1
+
+            if __event_emitter__:
+                await __event_emitter__(
+                    {
+                        "type": "status",
+                        "data": {
+                            "description": f"[{wf_name}] Index loaded ({len(priority_list)} priority LoRAs, {other_count} indexed candidates).",
+                            "done": True,
+                        },
+                    }
+                )
+
+            payload: Dict[str, Any] = {
+                "mode": "indexed_catalog",
+                "active_workflow": wf_name,
+                "available_workflows": available_workflows,
+                "supported_stages": supported_stages,
+                "nsfw_enabled": bool(self.valves.ENABLE_NSFW_LORAS),
+                "priority_workflow_loras": priority_list,
+                "other_available_count": other_count,
+                "other_available_loras": grouped_catalog,
+                "next_step": (
+                    "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary`. "
+                    "2) You may optionally call `get_lora_details(lora_names=[...])` to inspect exact trigger words, or pass `selected_loras` directly to `generate_image_with_loras` "
+                    "(missing trigger words and recommended weights from the index are injected automatically)."
+                ),
+            }
+        # ---------------------------------------------------------------------
+        # Mode B: Fallback raw directory tree mode (no pairing_catalog.json)
+        # ---------------------------------------------------------------------
+        else:
+            grouped_tree: Dict[str, Dict[str, List[str]]] = {}
+            other_count = 0
+
+            for norm_key, raw_name in sorted(lora_map.items()):
+                if norm_key in wf_loras:
+                    continue
+
+                route_cfg = self._resolve_route_for_lora(norm_key, route_map, None)
+                if not route_cfg:
+                    continue
+
+                norm_parts = Path(norm_key).parts
+                top_folder_lower = norm_parts[0] if len(norm_parts) >= 2 else "root"
+                item_category = (
+                    "/".join(norm_parts[1:-1]) if len(norm_parts) >= 3 else "General/Uncategorized"
+                )
+
+                if stage_kw and stage_kw not in top_folder_lower:
+                    continue
+                if cat_kw and cat_kw not in item_category.lower():
+                    continue
+                if kw and kw not in norm_key:
+                    continue
+
+                orig_parts = Path(raw_name.replace("\\", "/")).parts
+                disp_stage = orig_parts[0] if len(orig_parts) >= 2 else "root"
+                disp_cat = (
+                    "/".join(orig_parts[1:-1]) if len(orig_parts) >= 3 else "General/Uncategorized"
+                )
+
+                grouped_tree.setdefault(disp_stage, {}).setdefault(disp_cat, []).append(
+                    raw_name
+                )
+                other_count += 1
+
+            if __event_emitter__:
+                await __event_emitter__(
+                    {
+                        "type": "status",
+                        "data": {
+                            "description": f"[{wf_name}] Fallback scan complete ({len(priority_list)} priority LoRAs, {other_count} directory entries).",
+                            "done": True,
+                        },
+                    }
+                )
+
+            payload = {
+                "mode": "fallback_raw_list",
+                "note": "pairing_catalog.json was not found; showing raw ComfyUI directory entries. Run LoRA_Organizer to unlock distilled summaries, NSFW filtering, and automatic trigger word injection.",
+                "active_workflow": wf_name,
+                "available_workflows": available_workflows,
+                "supported_stages": supported_stages,
+                "priority_workflow_loras": priority_list,
+                "other_available_count": other_count,
+                "other_available_directory_tree": grouped_tree,
+                "next_step": (
+                    "1) If using only priority_workflow_loras, whose trigger words are included, call generate_image_with_loras directly. "
+                    "2) Before using additional LoRAs from other_available_directory_tree, call get_lora_details(lora_names=[...]) to retrieve their trigger words and recommended strengths. "
+                    "3) Pass the same workflow_name to generate_image_with_loras."
+                ),
+            }
+
+        sampler_info = {}
+        if wf_path.exists():
+            try:
+                wf_json_tmp = json.loads(wf_path.read_text(encoding="utf-8"))
+                sampler_info["workflow_samplers"] = self._inspect_workflow_samplers(
+                    wf_json_tmp, profile
+                )
+                sampler_info["valid_sampler_options"] = await asyncio.to_thread(
+                    self._get_ksampler_options
+                )
+            except Exception:
+                pass
+        payload["sampler_tuning_info"] = sampler_info
+
+        return json.dumps(payload, ensure_ascii=False)
+
+    async def get_lora_details(
+        self,
+        lora_names: List[str],
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ) -> str:
+        """
+        Step 2: Read detailed metadata (trigger words, recommended strengths, and distilled summaries)
+        for selected LoRAs.
+        :param lora_names: Paths or names of selected LoRAs.
+        """
+        if not lora_names:
+            return "Pass at least one lora_name to look up."
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": f"Reading metadata for {len(lora_names)} selected LoRAs...",
+                        "done": False,
+                    },
+                }
+            )
+
+        try:
+            lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
+        except Exception as e:
+            return f"Could not retrieve the LoRA list from ComfyUI: {e}"
+
+        catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
+        details: List[Dict[str, Any]] = []
+        seen = set()
+
+        for req in lora_names:
+            exact = self._resolve_exact_lora(req, lora_map)
+            if not exact:
+                details.append({"requested": req, "error": "LoRA not found in the configured directory."})
+                continue
+
+            nk = exact.replace("\\", "/").lower()
+            if nk not in seen:
+                seen.add(nk)
+                info = await asyncio.to_thread(
+                    self._extract_lora_info, exact, catalog_map
+                )
+                details.append(info)
+
+                if nk.endswith(".safetensors") and not nk.endswith("_face.safetensors"):
+                    paired_face = nk.replace(".safetensors", "_face.safetensors")
+                    if paired_face in lora_map and paired_face not in seen:
+                        seen.add(paired_face)
+                        face_info = await asyncio.to_thread(
+                            self._extract_lora_info, lora_map[paired_face], catalog_map
+                        )
+                        face_info["auto_paired_note"] = (
+                            "This companion face LoRA is mounted automatically during generation. Include its trigger_words in the prompt."
+                        )
+                        details.append(face_info)
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": "Selected LoRA metadata lookup complete.",
+                        "done": True,
+                    },
+                }
+            )
+
+        payload = {
+            "next_step": "Work all trigger_words from active LoRAs, including workflow and selected LoRAs, naturally into the English prompt, then call `generate_image_with_loras`.",
+            "selected_loras_metadata": details,
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    async def export_lora_recipe(
+        self,
+        title: str = "",
+        loras_json: str = "",
+        prompt: str = "",
+        negative_prompt: str = "",
+        steps: int = 28,
+        sampler: str = "euler",
+        scheduler: str = "normal",
+        cfg_scale: float = 5.0,
+        seed: int = -1,
+        width: int = 832,
+        height: int = 1216,
+        base_model: str = "",
+        __user__: Optional[Dict[str, Any]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ) -> str:
+        """
+        Export the selected LoRA combination and strengths as a downloadable .recipe.json file for ComfyUI-Lora-Manager.
+        Leave loras_json blank to inherit the LoRAs, strengths, and generation settings from the latest successful image in this chat.
+
+        :param title: Short, descriptive recipe title.
+        :param loras_json: JSON array of objects containing lora_name (or name) and strength. Leave blank to use the latest generation snapshot.
+        :param prompt: Positive prompt. Leave blank to inherit the latest prompt.
+        :param negative_prompt: Optional negative prompt.
+        :param steps: Sampling steps.
+        :param sampler: Sampler name.
+        :param scheduler: Scheduler name.
+        :param cfg_scale: CFG scale.
+        :param seed: Random seed.
+        :param width: Image width.
+        :param height: Image height.
+        :param base_model: Base model architecture, inferred from local metadata when omitted.
+        """
+        snap = self._last_generation_snapshot or {}
+        raw_loras: List[Dict[str, Any]] = []
+
+        if loras_json and str(loras_json).strip():
+            try:
+                parsed = (
+                    json.loads(loras_json)
+                    if isinstance(loras_json, str)
+                    else loras_json
+                )
+                if not isinstance(parsed, list):
+                    return "Export failed: loras_json must be a JSON array."
+                raw_loras = parsed
+            except Exception as e:
+                return f"Export failed: could not parse loras_json ({e})."
+        elif snap.get("applied_loras"):
+            raw_loras = list(snap["applied_loras"])
+
+        if not raw_loras:
+            return "Export failed: no LoRA list was provided and this chat has no recent generation snapshot to inherit."
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": "Matching local LoRA hashes and metadata, then creating the recipe file...",
+                        "done": False,
+                    },
+                }
+            )
+
+        recipe_loras: List[Dict[str, Any]] = []
+        inferred_base_model = base_model.strip()
+
+        for item in raw_loras:
+            if not isinstance(item, dict):
+                continue
+            raw_name = str(
+                item.get("lora_name")
+                or item.get("name")
+                or item.get("file_name")
+                or ""
+            ).strip()
+            if not raw_name:
+                continue
+
+            strength = float(item.get("strength", item.get("model_strength", 0.75)))
+            meta = await asyncio.to_thread(
+                self._find_lora_metadata_for_recipe, raw_name
+            )
+
+            if not inferred_base_model and meta.get("base_model"):
+                inferred_base_model = meta["base_model"]
+
+            recipe_loras.append(
+                {
+                    "name": meta["modelName"] or meta["file_name"],
+                    "file_name": meta["file_name"],
+                    "hash": meta["hash"],
+                    "strength": round(strength, 4),
+                    "modelVersionId": meta["modelVersionId"],
+                    "modelName": meta["modelName"],
+                    "modelVersionName": meta["modelVersionName"],
+                    "isDeleted": False,
+                    "exclude": False,
+                }
+            )
+
+        if not recipe_loras:
+            return "Export failed: no valid LoRA entries could be parsed."
+
+        final_prompt = prompt.strip() or str(snap.get("prompt", ""))
+        final_w = int(width) if width != 832 or not snap.get("width") else int(snap["width"])
+        final_h = int(height) if height != 1216 or not snap.get("height") else int(snap["height"])
+        final_seed = int(seed) if seed != -1 else int(snap.get("seed") or -1)
+        final_steps = int(steps)
+        final_cfg = float(cfg_scale)
+        final_sampler = sampler
+        final_scheduler = scheduler
+
+        # Apply sampler overrides from the generation snapshot when no explicit values were supplied.
+        snap_overrides = snap.get("sampler_overrides")
+        if isinstance(snap_overrides, dict) and snap_overrides:
+            first_cfg = (
+                next(iter(snap_overrides.values()))
+                if any(isinstance(v, dict) for v in snap_overrides.values())
+                else snap_overrides
+            )
+            if isinstance(first_cfg, dict):
+                if steps == 28 and "steps" in first_cfg:
+                    final_steps = int(first_cfg["steps"])
+                if cfg_scale == 5.0 and "cfg" in first_cfg:
+                    final_cfg = float(first_cfg["cfg"])
+                if sampler == "euler" and "sampler_name" in first_cfg:
+                    final_sampler = str(first_cfg["sampler_name"])
+                if scheduler == "normal" and "scheduler" in first_cfg:
+                    final_scheduler = str(first_cfg["scheduler"])
+
+        final_title = (
+            title.strip()
+            or f"LoRA_Recipe_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        )
+        safe_title = (
+            "".join(c if c.isalnum() or c in "-_" else "_" for c in final_title).strip(
+                "_"
+            )
+            or "exported_recipe"
+        )
+        recipe_id = str(uuid.uuid4())
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+        recipe_payload = {
+            "id": recipe_id,
+            "title": final_title,
+            "folder": "",
+            "base_model": inferred_base_model,
+            "loras": recipe_loras,
+            "gen_params": {
+                "prompt": final_prompt,
+                "negative_prompt": negative_prompt,
+                "steps": final_steps,
+                "sampler": final_sampler,
+                "scheduler": final_scheduler,
+                "cfg_scale": final_cfg,
+                "seed": final_seed,
+                "size": f"{final_w}x{final_h}",
+            },
+            "tags": [],
+            "source_path": "",
+            "created_date": now_iso,
+            "modified": time.time(),
+        }
+
+        json_bytes = json.dumps(recipe_payload, ensure_ascii=False, indent=2).encode(
+            "utf-8"
+        )
+        filename = f"{safe_title}.recipe.json"
+
+        # 1. Also save to the configured ComfyUI-Lora-Manager recipes directory, when set.
+        local_saved_msg = ""
+        export_dir_str = (self.valves.RECIPE_EXPORT_DIR or "").strip()
+        if export_dir_str:
+            export_dir = Path(export_dir_str)
+            if export_dir.exists() and export_dir.is_dir():
+                local_target = export_dir / f"{recipe_id}.recipe.json"
+                await asyncio.to_thread(local_target.write_bytes, json_bytes)
+                local_saved_msg = f"\n- Also saved to the configured ComfyUI-Lora-Manager directory: `{local_target}`"
+
+        # 2. Register the recipe with Open WebUI and attach only the newly generated file.
+        user_id = (__user__ or {}).get("id", "system")
+        download_url = await asyncio.to_thread(
+            self._save_downloadable_recipe_file, filename, json_bytes, user_id
+        )
+
+        recipe_file_obj = {
+            "type": "file",
+            "url": download_url,
+            "name": filename,
+        }
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "files",
+                    "data": {"files": [recipe_file_obj]},
+                }
+            )
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": f"Recipe file {filename} is ready.",
+                        "done": True,
+                    },
+                }
+            )
+
+        lines = [
+            f"Created ComfyUI-Lora-Manager recipe: **[{filename}]({download_url})**{local_saved_msg}",
+            "Included LoRAs:",
+        ]
+        for l_item in recipe_loras:
+            hash_tip = (
+                f"SHA256: `{l_item['hash'][:10]}...`"
+                if l_item["hash"]
+                else "No local SHA-256 was found; import will match by filename."
+            )
+            lines.append(
+                f"- `{l_item['file_name']}` | strength: `{l_item['strength']}` ({hash_tip})"
+            )
+
+        return "\n".join(lines)
+
+    async def read_lora_recipe(
+        self,
+        workflow_name: str = "",
+        recipe_json_text: str = "",
+        __user__: Optional[Dict[str, Any]] = None,
+        __files__: Optional[List[Dict[str, Any]]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ) -> str:
+        """
+        Parse an attached ComfyUI-Lora-Manager .recipe.json, .json file, or .webp/.png recipe card.
+        Returns matching LoRA paths, strengths, trigger words, and the original prompt for image generation.
+
+        :param workflow_name: Optional workflow profile key used to validate LoRA node routing.
+        :param recipe_json_text: Optional recipe JSON pasted into the message instead of attached as a file.
+        """
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": "Parsing the recipe file and matching local LoRAs...",
+                        "done": False,
+                    },
+                }
+            )
+
+        recipe_data: Optional[Dict[str, Any]] = None
+        source_filename = "inline_recipe.json"
+
+        # 1. Read conversation attachments first.
+        candidates = await asyncio.to_thread(
+            self._collect_attachment_candidates, __files__, __messages__
+        )
+        parse_errors: List[str] = []
+        for fname, raw_bytes in candidates:
+            try:
+                parsed = await asyncio.to_thread(
+                    self._parse_recipe_bytes, fname, raw_bytes
+                )
+                if isinstance(parsed, dict) and parsed.get("loras"):
+                    recipe_data = parsed
+                    source_filename = fname
+                    break
+            except Exception as e:
+                parse_errors.append(f"{fname}: {e}")
+
+        # 2. Fall back to JSON text pasted into the message.
+        if recipe_data is None and recipe_json_text and recipe_json_text.strip():
+            try:
+                parsed = json.loads(recipe_json_text.strip())
+                if isinstance(parsed, dict) and parsed.get("loras"):
+                    recipe_data = parsed
+            except Exception as e:
+                parse_errors.append(f"recipe_json_text: {e}")
+
+        if recipe_data is None:
+            if __event_emitter__:
+                await __event_emitter__(
+                    {
+                        "type": "status",
+                        "data": {"description": "No valid recipe file was found.", "done": True},
+                    }
+                )
+            detail = f" (details: {'; '.join(parse_errors)})" if parse_errors else ""
+            return f"No valid ComfyUI-Lora-Manager recipe attachment was found. Supported formats: `.recipe.json`, `.json`, or `.webp`/`.png` images with embedded metadata.{detail}"
+
+        # Get the current workflow routing and ComfyUI LoRA list to normalize paths.
+        route_map: Dict[str, Dict[str, str]] = {}
+        wf_name = ""
+        try:
+            wf_name, profile, _ = self._resolve_workflow_profile(
+                workflow_name, __user__
+            )
+            route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+        except Exception:
+            pass
+
+        lora_map: Dict[str, str] = {}
+        try:
+            lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
+        except Exception:
+            pass
+
+        catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
+
+        raw_loras = recipe_data.get("loras") or []
+        selected_loras_for_gen: List[Dict[str, Any]] = []
+        detailed_items: List[Dict[str, Any]] = []
+        all_triggers: List[str] = []
+        unmatched_items: List[str] = []
+
+        for entry in raw_loras:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("exclude") or entry.get("isDeleted"):
+                continue
+
+            lora_hash = str(entry.get("hash", "")).strip()
+            file_name = str(
+                entry.get("file_name") or entry.get("name") or ""
+            ).strip()
+            strength = float(entry.get("strength", entry.get("model_strength", 0.75)))
+
+            # 1) Match the local file by SHA-256; 2) fall back to filename/catalog matching.
+            local_match = (
+                await asyncio.to_thread(self._find_lora_by_hash, lora_hash)
+                if lora_hash
+                else None
+            )
+            if not local_match and file_name:
+                meta = await asyncio.to_thread(
+                    self._find_lora_metadata_for_recipe, file_name
+                )
+                if meta.get("rel_path") and meta["rel_path"] != file_name:
+                    local_match = meta
+
+            cand_path = local_match["rel_path"] if local_match else file_name
+            canonical_path = (
+                self._resolve_exact_lora(cand_path, lora_map)
+                if lora_map and cand_path
+                else None
+            ) or (
+                self._resolve_exact_lora(file_name, lora_map)
+                if lora_map and file_name
+                else None
+            )
+
+            final_lora_path = canonical_path or cand_path
+            triggers = (
+                list(local_match.get("trained_words", []))
+                if local_match
+                else []
+            )
+            if not triggers and final_lora_path:
+                extra_info = await asyncio.to_thread(
+                    self._extract_lora_info, final_lora_path, catalog_map
+                )
+                triggers = extra_info.get("trigger_words", [])
+
+            all_triggers.extend(triggers)
+
+            # Validate the loader node in the current workflow.
+            nk_final = final_lora_path.replace("\\", "/").lower()
+            card_entry = catalog_map.get(nk_final, {}).get("card")
+            route_cfg = self._resolve_route_for_lora(nk_final, route_map, card_entry)
+
+            if not canonical_path and lora_map:
+                unmatched_items.append(file_name or lora_hash)
+
+            selected_loras_for_gen.append(
+                {
+                    "lora_name": final_lora_path,
+                    "strength": round(strength, 4),
+                }
+            )
+            detailed_items.append(
+                {
+                    "lora_name": final_lora_path,
+                    "strength": round(strength, 4),
+                    "matched_in_comfyui": bool(canonical_path) if lora_map else True,
+                    "target_stage": route_cfg["folder"] if route_cfg else "Unmapped",
+                    "target_node_id": route_cfg["node_id"] if route_cfg else None,
+                    "trigger_words": triggers,
+                }
+            )
+
+        gen_params = recipe_data.get("gen_params") or {}
+        size_str = str(gen_params.get("size", "")).lower()
+        parsed_w, parsed_h = 832, 1216
+        if "x" in size_str:
+            try:
+                w_part, h_part = size_str.split("x", 1)
+                parsed_w, parsed_h = int(w_part.strip()), int(h_part.strip())
+            except Exception:
+                pass
+
+        result_payload: Dict[str, Any] = {
+            "source_file": source_filename,
+            "recipe_title": recipe_data.get("title", source_filename),
+            "base_model": recipe_data.get("base_model", ""),
+            "active_workflow": wf_name,
+            "selected_loras_for_generate_image": selected_loras_for_gen,
+            "detailed_loras": detailed_items,
+            "all_trigger_words": list(dict.fromkeys(all_triggers)),
+            "recipe_gen_params": {
+                "prompt": gen_params.get("prompt", ""),
+                "negative_prompt": gen_params.get("negative_prompt", ""),
+                "width": parsed_w,
+                "height": parsed_h,
+                "steps": gen_params.get("steps"),
+                "sampler": gen_params.get("sampler"),
+                "scheduler": gen_params.get("scheduler"),
+                "cfg_scale": gen_params.get("cfg_scale"),
+                "seed": gen_params.get("seed"),
+            },
+            "next_step": (
+                "Call `generate_image_with_loras` and pass `selected_loras_for_generate_image` unchanged as `selected_loras` "
+                "(preserve each exact strength unless the user asks to change it). Include `all_trigger_words` in the English prompt."
+            ),
+        }
+        if unmatched_items:
+            result_payload["warning_unmatched_loras"] = unmatched_items
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": f"Recipe parsing complete: {len(selected_loras_for_gen)} LoRAs found.",
+                        "done": True,
+                    },
+                }
+            )
+
+        return json.dumps(result_payload, ensure_ascii=False)
+
+    async def generate_image_with_loras(
+        self,
+        prompt: str,
+        width: int = 832,
+        height: int = 1216,
+        count: int = 1,
+        selected_loras: List[Any] = [],
+        workflow_name: str = "",
+        allow_regenerate: bool = False,
+        seed: Optional[int] = None,
+        sampler_overrides: Optional[Dict[str, Any]] = None,
+        __user__: Optional[Dict[str, Any]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+        __files__: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """
+        Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
+        Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
+        :param prompt: Complete English image prompt, including trigger words for all active LoRAs.
+        :param width: Base image width in pixels; must be a multiple of 16.
+        :param height: Base image height in pixels; must be a multiple of 16.
+        :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
+        :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
+        :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
+        :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
+        :param seed: Optional fixed seed. When count is greater than one, each image uses seed + its index.
+        :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
+        """
+        if self._is_generating:
+            return (
+                "TASK_STATE: BUSY. Image generation is currently running. "
+                "Do NOT call any tools. Reply in the user's language with a brief request to wait."
+            )
+
+        try:
+            wf_name, profile, _ = self._resolve_workflow_profile(
+                workflow_name, __user__
+            )
+            route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+        except ValueError as e:
+            return str(e)
+
+        turn_key = None
+        if __messages__:
+            user_msgs = [
+                m.get("content", "") for m in __messages__ if m.get("role") == "user"
+            ]
+            if user_msgs:
+                turn_key = (len(user_msgs), str(user_msgs[-1]))
+
+        if turn_key != self._current_turn_key or (
+            turn_key is None and time.time() - self._last_finish_ts > 120
+        ):
+            self._current_turn_key = turn_key
+            self._turn_gen_count = 0
+
+        loras_sig = json.dumps(selected_loras or [], sort_keys=True, ensure_ascii=False)
+        req_sig = (turn_key, wf_name, prompt.strip(), loras_sig)
+
+        if not allow_regenerate:
+            if req_sig == self._last_served_sig and (
+                turn_key is not None or time.time() - self._last_finish_ts < 20
+            ):
+                self._consecutive_blocks += 1
+                return (
+                    f"TASK_STATE: 100% COMPLETED (Blocked duplicate attempt #{self._consecutive_blocks}). "
+                    "An image with THIS exact prompt and LoRA set has ALREADY been generated in this turn. "
+                    "If you still need to generate a DIFFERENT LoRA set or prompt for the user, change selected_loras/prompt; "
+                    "otherwise reply briefly in the user's language now with ZERO tool calls."
+                )
+            if self._turn_gen_count >= 5:
+                return (
+                    "TASK_STATE: LIMIT REACHED. Maximum 5 sequential generations per user message reached. "
+                    "Stop calling any tools and reply directly to the user in the user's language."
+                )
+
+        self._consecutive_blocks = 0
+        self._is_generating = True
+
+        try:
+            wf_path = Path(str(profile.get("workflow_path", "")))
+            if not wf_path.exists():
+                return f"The JSON file for workflow [{wf_name}] does not exist: {wf_path}"
+
+            base_workflow = json.loads(wf_path.read_text(encoding="utf-8"))
+            catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
+
+            # 1. Inspect existing workflow LoRA slots and apply the selected LoRAs.
+            wf_loras = (
+                self._inspect_workflow_loras(base_workflow, route_map)
+                if route_map
+                else {}
+            )
+            lora_summary: List[str] = []
+            handled_wf_keys = set()
+            snapshot_loras_map: Dict[str, Dict[str, Any]] = {}
+            active_lora_keys_for_triggers: List[str] = []
+
+            active_wf_notes: Dict[str, str] = {}
+            for nk, wf_item in wf_loras.items():
+                if wf_item["is_on"]:
+                    parts = Path(nk).parts
+                    folder_label = parts[0] if len(parts) >= 2 else "Active"
+                    active_wf_notes[nk] = (
+                        f"[{folder_label}-active] {wf_item['raw_lora']} ({wf_item['strength']})"
+                    )
+                    snapshot_loras_map[nk] = {
+                        "lora_name": wf_item["raw_lora"],
+                        "strength": wf_item["strength"],
+                    }
+                    active_lora_keys_for_triggers.append(wf_item["raw_lora"])
+
+            if selected_loras and route_map:
+                try:
+                    lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
+                except Exception as e:
+                    return f"Could not connect to ComfyUI to validate the LoRA list: {e}"
+
+                expanded_requests: List[Dict[str, Any]] = []
+                resolved_keys = set()
+
+                for item in selected_loras:
+                    if isinstance(item, str):
+                        raw_req = item.strip()
+                        has_explicit_strength = False
+                        raw_strength = None
+                    elif isinstance(item, dict):
+                        raw_req = str(item.get("lora_name") or item.get("name") or "").strip()
+                        has_explicit_strength = (
+                            "strength" in item and item["strength"] is not None
+                        )
+                        raw_strength = item.get("strength")
+                    else:
+                        continue
+
+                    if not raw_req:
+                        continue
+                    exact = self._resolve_exact_lora(raw_req, lora_map)
+                    if not exact:
+                        continue
+                    nk = exact.replace("\\", "/").lower()
+                    if nk not in resolved_keys:
+                        card_entry = catalog_map.get(nk, {}).get("card") or {}
+                        default_str = self._parse_recommended_weight(
+                            card_entry.get("recommended_weight"), default=0.75
+                        )
+                        expanded_requests.append(
+                            {
+                                "exact_name": exact,
+                                "norm_key": nk,
+                                "strength": (
+                                    float(raw_strength)
+                                    if has_explicit_strength
+                                    else default_str
+                                ),
+                                "explicit_strength": has_explicit_strength,
+                            }
+                        )
+                        resolved_keys.add(nk)
+
+                for req_item in list(expanded_requests):
+                    nk = req_item["norm_key"]
+                    if nk.endswith(".safetensors") and not nk.endswith(
+                        "_face.safetensors"
+                    ):
+                        paired_face = nk.replace(".safetensors", "_face.safetensors")
+                        if paired_face in lora_map and paired_face not in resolved_keys:
+                            face_card = catalog_map.get(paired_face, {}).get("card") or {}
+                            face_str = self._parse_recommended_weight(
+                                face_card.get("recommended_weight"), default=0.75
+                            )
+                            expanded_requests.append(
+                                {
+                                    "exact_name": lora_map[paired_face],
+                                    "norm_key": paired_face,
+                                    "strength": face_str,
+                                    "explicit_strength": False,
+                                }
+                            )
+                            resolved_keys.add(paired_face)
+
+                node_counters: Dict[str, int] = {}
+
+                for req_item in expanded_requests:
+                    exact_name = req_item["exact_name"]
+                    norm_key = req_item["norm_key"]
+                    req_strength = req_item["strength"]
+                    explicit_strength = req_item["explicit_strength"]
+                    card_entry = catalog_map.get(norm_key, {}).get("card")
+
+                    if norm_key in wf_loras:
+                        if norm_key in handled_wf_keys:
+                            continue
+                        handled_wf_keys.add(norm_key)
+
+                        wf_item = wf_loras[norm_key]
+                        target_node = base_workflow.get(wf_item["node_id"])
+                        if not target_node:
+                            continue
+                        inputs = target_node.setdefault("inputs", {})
+                        parts = Path(norm_key).parts
+                        folder_label = parts[0] if len(parts) >= 2 else "Preset"
+
+                        if wf_item["is_rgthree"]:
+                            slot = inputs[wf_item["slot_key"]]
+                            slot["on"] = True
+                            if explicit_strength:
+                                slot["strength"] = req_strength
+                            final_str = slot.get("strength", req_strength)
+                        else:
+                            final_str = (
+                                req_strength
+                                if explicit_strength
+                                else wf_item["strength"]
+                            )
+                            if "strength_model" in inputs:
+                                inputs["strength_model"] = final_str
+                            if "strength_clip" in inputs:
+                                inputs["strength_clip"] = final_str
+
+                        snapshot_loras_map[norm_key] = {
+                            "lora_name": exact_name,
+                            "strength": final_str,
+                        }
+                        if exact_name not in active_lora_keys_for_triggers:
+                            active_lora_keys_for_triggers.append(exact_name)
+
+                        if wf_item["is_on"]:
+                            active_wf_notes[norm_key] = (
+                                f"[{folder_label}-active] {exact_name} ({final_str})"
+                            )
+                        else:
+                            lora_summary.append(
+                                f"[{folder_label}-preset] {exact_name} ({final_str})"
+                            )
+                        continue
+
+                    route_cfg = self._resolve_route_for_lora(
+                        norm_key, route_map, card_entry
+                    )
+                    if not route_cfg:
+                        continue
+
+                    target_node_id = route_cfg["node_id"]
+                    target_node = base_workflow.get(target_node_id)
+                    if not target_node:
+                        return f"LoRA node ID {target_node_id} is missing from workflow [{wf_name}]."
+
+                    inputs = target_node.setdefault("inputs", {})
+                    class_type = target_node.get("class_type", "")
+
+                    if class_type in ("LoraLoader", "LoraLoaderModelOnly"):
+                        inputs["lora_name"] = exact_name
+                        if "strength_model" in inputs:
+                            inputs["strength_model"] = req_strength
+                        if "strength_clip" in inputs:
+                            inputs["strength_clip"] = req_strength
+                        lora_summary.append(
+                            f"[{route_cfg['folder']}] {exact_name} ({req_strength})"
+                        )
+                    else:
+                        cnt = node_counters.get(target_node_id, 1)
+                        while f"lora_{cnt}" in inputs:
+                            cnt += 1
+                        inputs[f"lora_{cnt}"] = {
+                            "on": True,
+                            "lora": exact_name,
+                            "strength": req_strength,
+                        }
+                        node_counters[target_node_id] = cnt + 1
+                        lora_summary.append(
+                            f"[{route_cfg['folder']}] {exact_name} ({req_strength})"
+                        )
+
+                    snapshot_loras_map[norm_key] = {
+                        "lora_name": exact_name,
+                        "strength": req_strength,
+                    }
+                    if exact_name not in active_lora_keys_for_triggers:
+                        active_lora_keys_for_triggers.append(exact_name)
+
+            # 1.2 Auto-inject missing trigger words from pairing_catalog.json / local metadata
+            final_prompt = prompt.strip()
+            prompt_lower = final_prompt.lower()
+            injected_triggers: List[str] = []
+
+            for active_lora_name in active_lora_keys_for_triggers:
+                l_info = await asyncio.to_thread(
+                    self._extract_lora_info, active_lora_name, catalog_map
+                )
+                for tw in l_info.get("trigger_words") or []:
+                    tw_clean = str(tw).strip()
+                    if tw_clean and tw_clean.lower() not in prompt_lower:
+                        injected_triggers.append(tw_clean)
+                        prompt_lower += f" {tw_clean.lower()}"
+
+            if injected_triggers:
+                prefix = ", ".join(injected_triggers)
+                final_prompt = f"{prefix}, {final_prompt}" if final_prompt else prefix
+
+            # 1.5 Set the positive prompt on configured nodes.
+            pos_node_cfg = str(profile.get("positive_node_id", "")).strip()
+            pos_ids = [x.strip() for x in pos_node_cfg.split(",") if x.strip()]
+            if not pos_ids:
+                return f"Workflow [{wf_name}] has no positive_node_id configured."
+
+            pos_key = str(profile.get("positive_input_key", "text")).strip()
+            for pid in pos_ids:
+                pos_node = base_workflow.get(pid)
+                if not pos_node or not isinstance(pos_node.get("inputs"), dict):
+                    return f"Positive prompt node ID {pid} is missing from workflow [{wf_name}]."
+                if pos_key not in pos_node["inputs"]:
+                    avail_keys = list(pos_node["inputs"].keys())
+                    return (
+                        f"Input field '{pos_key}' is missing from node {pid} in workflow [{wf_name}]. "
+                        f"Available fields: {avail_keys}"
+                    )
+                pos_node["inputs"][pos_key] = final_prompt
+
+            # 1.8 Set the initial latent dimensions and force batch_size to 1 to limit peak memory use.
+            safe_w = max(512, (int(width) // 16) * 16)
+            safe_h = max(512, (int(height) // 16) * 16)
+            safe_count = max(1, min(4, int(count)))
+            latent_cfg = str(profile.get("latent_node_id", "")).strip()
+            latent_ids = [x.strip() for x in latent_cfg.split(",") if x.strip()]
+
+            if latent_ids:
+                for lid in latent_ids:
+                    latent_node = base_workflow.get(lid)
+                    if latent_node and isinstance(latent_node.get("inputs"), dict):
+                        if "width" in latent_node["inputs"]:
+                            latent_node["inputs"]["width"] = safe_w
+                        if "height" in latent_node["inputs"]:
+                            latent_node["inputs"]["height"] = safe_h
+                        if "batch_size" in latent_node["inputs"]:
+                            latent_node["inputs"]["batch_size"] = 1
+            else:
+                for node in base_workflow.values():
+                    if not isinstance(node, dict):
+                        continue
+                    if node.get("class_type") in {
+                        "EmptyLatentImage",
+                        "EmptySD3LatentImage",
+                        "FluxEmptyLatent",
+                    }:
+                        inputs = node.get("inputs", {})
+                        if isinstance(inputs.get("width"), (int, float)) and isinstance(
+                            inputs.get("height"), (int, float)
+                        ):
+                            inputs["width"] = safe_w
+                            inputs["height"] = safe_h
+                        if "batch_size" in inputs:
+                            inputs["batch_size"] = 1
+
+            all_applied_loras = list(active_wf_notes.values()) + lora_summary
+
+            # Check whether the workflow defines a reference image node (load_image_node_id).
+            ref_node_cfg = str(profile.get("load_image_node_id", "")).strip()
+            ref_node_ids = [x.strip() for x in ref_node_cfg.split(",") if x.strip()]
+
+            if ref_node_ids:
+                user_imgs = self._extract_user_images(
+                    __messages__, __files__, max_images=len(ref_node_ids)
+                )
+                if not user_imgs:
+                    return f"Workflow [{wf_name}] requires a reference image. Upload an image in the chat and try again."
+
+                for idx, nid in enumerate(ref_node_ids):
+                    if idx >= len(user_imgs):
+                        break
+                    load_node = base_workflow.get(nid)
+                    if not load_node or "image" not in load_node.get("inputs", {}):
+                        return f"No valid LoadImage node ID {nid} was found in workflow [{wf_name}]."
+                    fname, img_bytes = user_imgs[idx]
+                    comfy_input_name = await asyncio.to_thread(
+                        self._upload_image_to_comfyui, fname, img_bytes
+                    )
+                    load_node["inputs"]["image"] = comfy_input_name
+
+            # 3. Queue each ComfyUI job serially and collect its generated images.
+            all_native_files: List[Dict[str, str]] = []
+            all_saved_paths: List[str] = []
+            all_node_notes: List[str] = []
+            sampler_notes: List[str] = []
+            last_used_seed: Optional[int] = seed
+            total_start_ts = time.time()
+
+            whitelist_cfg = str(profile.get("output_node_whitelist", "")).strip()
+            whitelist = [x.strip() for x in whitelist_cfg.split(",") if x.strip()]
+            out_root = Path(self.valves.OUTPUT_DIR)
+            cache_dir = Path(self.valves.GENERATED_IMAGE_CACHE_DIR)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+
+            for run_idx in range(safe_count):
+                iter_workflow = copy.deepcopy(base_workflow)
+                if seed is not None:
+                    iter_seed: Optional[int] = int(seed) + run_idx
+                elif safe_count > 1:
+                    iter_seed = random.randint(1, 10**14)
+                else:
+                    iter_seed = None
+
+                if iter_seed is not None:
+                    last_used_seed = iter_seed
+
+                try:
+                    iter_sampler_notes = await asyncio.to_thread(
+                        self._apply_sampler_overrides,
+                        iter_workflow,
+                        profile,
+                        sampler_overrides,
+                        iter_seed,
+                    )
+                    if run_idx == 0:
+                        sampler_notes = iter_sampler_notes
+                except Exception as e:
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {"type": "files", "data": {"files": all_native_files}}
+                        )
+                    return f"Could not parse or validate sampler settings: {e}"
+
+                progress_prefix = (
+                    f"[{wf_name}] image {run_idx + 1}/{safe_count}"
+                    if safe_count > 1
+                    else f"[{wf_name}]"
+                )
+
+                if __event_emitter__:
+                    await __event_emitter__(
+                        {
+                            "type": "status",
+                            "data": {
+                                "description": f"{progress_prefix} submitted to ComfyUI ({safe_w}x{safe_h}, serial queue); generating...",
+                                "done": False,
+                            },
+                        }
+                    )
+
+                submit_ts = time.time()
+                try:
+                    res = await asyncio.to_thread(
+                        self._http_post_json,
+                        f"{self.valves.COMFYUI_URL}/prompt",
+                        {"prompt": iter_workflow},
+                        15,
+                    )
+                    prompt_id = res["prompt_id"]
+                except urllib.error.HTTPError as e:
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {"type": "files", "data": {"files": all_native_files}}
+                        )
+                    err_detail = e.read().decode("utf-8", errors="ignore")
+                    return f"ComfyUI rejected the job ({e.code}): {err_detail[:400]}"
+                except Exception as e:
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {"type": "files", "data": {"files": all_native_files}}
+                        )
+                    return f"Could not submit the ComfyUI job: {e}"
+
+                iter_completed = False
+                for step in range(600):
+                    await asyncio.sleep(2)
+                    elapsed = int(time.time() - submit_ts)
+                    if __event_emitter__ and step % 5 == 0:
+                        await __event_emitter__(
+                            {
+                                "type": "status",
+                                "data": {
+                                    "description": f"{progress_prefix} rendering in ComfyUI ({elapsed}s elapsed)...",
+                                    "done": False,
+                                },
+                            }
+                        )
+
+                    try:
+                        history = await asyncio.to_thread(
+                            self._http_get_json,
+                            f"{self.valves.COMFYUI_URL}/history/{prompt_id}",
+                            10,
+                        )
+                    except Exception:
+                        continue
+
+                    if prompt_id in history:
+                        record = history[prompt_id]
+                        if record.get("status", {}).get("status_str") == "error":
+                            if all_native_files and __event_emitter__:
+                                await __event_emitter__(
+                                    {
+                                        "type": "files",
+                                        "data": {"files": all_native_files},
+                                    }
+                                )
+                            if __event_emitter__:
+                                await __event_emitter__(
+                                    {
+                                        "type": "status",
+                                        "data": {
+                                            "description": f"{progress_prefix} ComfyUI reported an execution error.",
+                                            "done": True,
+                                        },
+                                    }
+                                )
+                            return f"ComfyUI workflow execution failed. Kept {len(all_native_files)} previously generated image(s): {record.get('status')}"
+
+                        outputs = record.get("outputs", {})
+                        target_node_ids = (
+                            whitelist if whitelist else list(outputs.keys())
+                        )
+
+                        collected_imgs: List[Dict[str, Any]] = []
+                        seen_keys = set()
+
+                        for node_id in target_node_ids:
+                            out = outputs.get(node_id)
+                            if not isinstance(out, dict):
+                                continue
+                            for val in out.values():
+                                if not isinstance(val, list):
+                                    continue
+                                for item in val:
+                                    if not (
+                                        isinstance(item, dict) and "filename" in item
+                                    ):
+                                        continue
+                                    img_type = item.get("type", "output")
+                                    sub = (
+                                        item.get("subfolder", "")
+                                        .replace("\\", "/")
+                                        .strip("/")
+                                    )
+                                    dedup_key = (
+                                        node_id,
+                                        sub,
+                                        item["filename"],
+                                        img_type,
+                                    )
+                                    if dedup_key in seen_keys:
+                                        continue
+                                    seen_keys.add(dedup_key)
+
+                                    source_file: Optional[Path] = None
+                                    if img_type == "output" and out_root.exists():
+                                        cand = (
+                                            out_root / sub / item["filename"]
+                                            if sub
+                                            else out_root / item["filename"]
+                                        )
+                                        if cand.exists():
+                                            source_file = cand
+
+                                    collected_imgs.append(
+                                        {
+                                            "node_id": node_id,
+                                            "filename": item["filename"],
+                                            "subfolder": sub,
+                                            "type": img_type,
+                                            "source_file": source_file,
+                                        }
+                                    )
+
+                        if not collected_imgs and not whitelist and out_root.exists():
+                            recent = sorted(
+                                [
+                                    p
+                                    for p in out_root.rglob("*")
+                                    if p.is_file()
+                                    and p.suffix.lower()
+                                    in {".png", ".jpg", ".jpeg", ".webp"}
+                                    and p.stat().st_mtime >= submit_ts - 2
+                                ],
+                                key=lambda p: p.stat().st_mtime,
+                            )
+                            for p in recent:
+                                rel_sub = str(p.parent.relative_to(out_root)).replace(
+                                    "\\", "/"
+                                )
+                                if rel_sub == ".":
+                                    rel_sub = ""
+                                collected_imgs.append(
+                                    {
+                                        "node_id": "scan",
+                                        "filename": p.name,
+                                        "subfolder": rel_sub,
+                                        "type": "output",
+                                        "source_file": p,
+                                    }
+                                )
+
+                        if not collected_imgs:
+                            if all_native_files and __event_emitter__:
+                                await __event_emitter__(
+                                    {
+                                        "type": "files",
+                                        "data": {"files": all_native_files},
+                                    }
+                                )
+                            if __event_emitter__:
+                                await __event_emitter__(
+                                    {
+                                        "type": "status",
+                                        "data": {
+                                            "description": f"{progress_prefix} completed, but the output node allowlist produced no images.",
+                                            "done": True,
+                                        },
+                                    }
+                                )
+                            return f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]."
+
+                        batch_id = f"{int(time.time() * 1000) % 65536:04x}_{run_idx + 1}"
+                        for idx, entry in enumerate(collected_imgs, start=1):
+                            fname = entry["filename"]
+                            sub = entry["subfolder"]
+                            img_type = entry["type"]
+                            src_file: Optional[Path] = entry["source_file"]
+
+                            ext = Path(fname).suffix or ".png"
+                            local_name = f"{batch_id}_{idx}{ext}"
+                            local_file = cache_dir / local_name
+
+                            def _fetch_to_local(
+                                _src: Optional[Path] = src_file,
+                                _fname: str = fname,
+                                _sub: str = sub,
+                                _itype: str = img_type,
+                                _dst: Path = local_file,
+                            ):
+                                if _src and _src.exists():
+                                    _dst.write_bytes(_src.read_bytes())
+                                    return
+                                q = urllib.parse.urlencode(
+                                    {
+                                        "filename": _fname,
+                                        "subfolder": _sub,
+                                        "type": _itype,
+                                    }
+                                )
+                                view_url = f"{self.valves.COMFYUI_URL}/view?{q}"
+                                with urllib.request.urlopen(view_url, timeout=30) as r:
+                                    _dst.write_bytes(r.read())
+
+                            try:
+                                await asyncio.to_thread(_fetch_to_local)
+                            except Exception:
+                                continue
+
+                            all_native_files.append(
+                                {
+                                    "type": "image",
+                                    "url": f"/cache/image/generations/{local_name}",
+                                }
+                            )
+                            all_saved_paths.append(str(local_file))
+                            tag_label = "Save" if img_type == "output" else "Preview"
+                            note_str = f"Node {entry['node_id']} ({tag_label})"
+                            if note_str not in all_node_notes:
+                                all_node_notes.append(note_str)
+
+                        iter_completed = True
+                        break
+
+                if not iter_completed:
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {
+                                "type": "files",
+                                "data": {"files": all_native_files},
+                            }
+                        )
+                    if __event_emitter__:
+                        await __event_emitter__(
+                            {
+                                "type": "status",
+                                "data": {
+                                    "description": f"{progress_prefix} timed out while waiting for ComfyUI.",
+                                    "done": True,
+                                },
+                            }
+                        )
+                    return f"Timed out while waiting for ComfyUI. Kept {len(all_native_files)} successfully generated image(s)."
+
+            # 4. Send the images from this call once all serial jobs finish.
+            if all_native_files:
+                total_elapsed = int(time.time() - total_start_ts)
+                self._last_served_sig = req_sig
+                self._turn_gen_count += 1
+                self._last_finish_ts = time.time()
+
+                # Cache this generation snapshot for a later export_lora_recipe call.
+                self._last_generation_snapshot = {
+                    "workflow_name": wf_name,
+                    "prompt": final_prompt,
+                    "width": safe_w,
+                    "height": safe_h,
+                    "seed": last_used_seed,
+                    "sampler_overrides": sampler_overrides,
+                    "applied_loras": list(snapshot_loras_map.values()),
+                }
+
+                lora_text = (
+                    ", ".join(all_applied_loras)
+                    if all_applied_loras
+                    else "None (no additional LoRAs loaded)"
+                )
+                sampler_text = (
+                    "; ".join(sampler_notes)
+                    if sampler_notes
+                    else "Default workflow sampler settings"
+                )
+                trigger_note = (
+                    f", Auto-injected triggers: {', '.join(injected_triggers)}"
+                    if injected_triggers
+                    else ""
+                )
+
+                if __event_emitter__:
+                    await __event_emitter__(
+                        {
+                            "type": "files",
+                            "data": {"files": all_native_files},
+                        }
+                    )
+                    await __event_emitter__(
+                        {
+                            "type": "status",
+                            "data": {
+                                "description": f"[{wf_name}] Serial generation complete: {len(all_native_files)} image(s) in {total_elapsed}s.",
+                                "done": True,
+                            },
+                        }
+                    )
+
+                return (
+                    f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
+                    f"(workflow: {wf_name}, count: {safe_count}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, pipeline: {' -> '.join(all_node_notes)}, "
+                    f"LoRAs: {lora_text}{trigger_note}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
+                    f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
+                    f"otherwise do NOT call any more tools and reply directly to the user in the user's language to confirm completion."
+                )
+
+            return f"The job ended without saving any output images (workflow: {wf_name})."
+        finally:
+            self._is_generating = False

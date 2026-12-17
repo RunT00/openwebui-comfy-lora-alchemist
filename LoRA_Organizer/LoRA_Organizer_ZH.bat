@@ -1,0 +1,176 @@
+@echo off
+title LoRA 智能分类与元数据蒸馏助手
+cd /d "%~dp0"
+set "PYTHONIOENCODING=gbk:replace"
+set "PYTHONDONTWRITEBYTECODE=1"
+set "TOOL_LANG=zh"
+
+set "WORKSPACE_DIR=%~dp0workspace"
+if not exist "%WORKSPACE_DIR%" mkdir "%WORKSPACE_DIR%"
+set "CONFIG_FILE=%WORKSPACE_DIR%\user_config.bat"
+set "PYTHON_EXE="
+
+where python >nul 2>nul
+if %errorlevel%==0 (
+    set "PYTHON_EXE=python"
+    goto :check_config
+)
+
+for %%P in (
+    "python_embeded\python.exe"
+    "..\python_embeded\python.exe"
+    "..\..\python_embeded\python.exe"
+    "..\..\..\python_embeded\python.exe"
+) do (
+    if exist %%P (
+        set "PYTHON_EXE=%%~fP"
+        goto :check_config
+    )
+)
+
+echo [错误] 未在系统中检测到 Python 环境！
+echo 请先安装 Python 3.10+，或将本工具文件夹放入 ComfyUI 目录下使用。
+pause
+exit /b 1
+
+:check_config
+if exist "%CONFIG_FILE%" (
+    call "%CONFIG_FILE%"
+    if defined LORA_DIR goto :main_menu
+)
+
+:setup_wizard
+cls
+echo ============================================================
+echo   首次使用向导（配置会自动保存至 workspace\user_config.bat）
+echo ============================================================
+echo.
+set "INPUT_DIR="
+set /p "INPUT_DIR=请粘贴或拖入你的 ComfyUI [loras] 文件夹路径，然后按回车: "
+if not defined INPUT_DIR goto :setup_wizard
+
+set "LORA_DIR=%INPUT_DIR:"=%"
+if not defined LORA_DIR goto :setup_wizard
+if "%LORA_DIR:~-1%"=="\" if not "%LORA_DIR:~-2%"==":\" set "LORA_DIR=%LORA_DIR:~0,-1%"
+if not defined LORA_DIR goto :setup_wizard
+
+set "CHECK_DIR=%LORA_DIR%"
+if not "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR%\"
+if not exist "%CHECK_DIR%." (
+    echo.
+    echo [错误] 找不到该文件夹: "%LORA_DIR%"
+    pause
+    goto :setup_wizard
+)
+
+echo.
+set "INPUT_URL="
+set /p "INPUT_URL=请输入本地模型 API 地址 (直接回车默认 http://127.0.0.1:11434/v1): "
+set "LLM_URL="
+if defined INPUT_URL set "LLM_URL=%INPUT_URL:"=%"
+if not defined LLM_URL set "LLM_URL=http://127.0.0.1:11434/v1"
+
+echo.
+set "INPUT_MODEL="
+set /p "INPUT_MODEL=请输入本地模型名称 (直接回车默认 qwen4-35b-a3b): "
+set "LLM_MODEL="
+if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL:"=%"
+if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
+
+(
+    echo @echo off
+    echo set "LORA_DIR=%LORA_DIR%"
+    echo set "LLM_URL=%LLM_URL%"
+    echo set "LLM_MODEL=%LLM_MODEL%"
+) > "%CONFIG_FILE%"
+
+echo.
+echo [成功] 配置已保存至 %CONFIG_FILE%！
+timeout /t 1 >nul
+
+:main_menu
+set "CLI_LORA_DIR=%LORA_DIR%"
+if "%CLI_LORA_DIR:~-1%"=="\" set "CLI_LORA_DIR=%CLI_LORA_DIR%."
+cls
+echo ============================================================
+echo   LoRA 智能元数据蒸馏与目录整理助手
+echo ============================================================
+echo   当前 LoRA 目录 : %LORA_DIR%
+echo   本地模型接口   : %LLM_URL% (%LLM_MODEL%)
+echo   Python 解释器  : %PYTHON_EXE%
+echo ------------------------------------------------------------
+echo   [1] 生成 / 更新 LoRA 搭配索引 (默认模式：不改动任何文件夹，推荐)
+echo   [2] [可选] 预览文件夹自动归类方案 (仅查看规划，不移动文件)
+echo   [3] [可选] 执行物理移动，按分类重新整理文件夹
+echo   [4] 一键撤销上一次文件移动 (还原目录结构)
+echo   [5] 修改 LoRA 目录或本地模型配置
+echo   [0] 退出
+echo ============================================================
+echo.
+set "CHOICE="
+set /p "CHOICE=请输入数字编号并按回车 [0-5]: "
+
+if "%CHOICE%"=="1" goto :step_index_only
+if "%CHOICE%"=="2" goto :step_preview_organize
+if "%CHOICE%"=="3" goto :step_apply_organize
+if "%CHOICE%"=="4" goto :step_undo
+if "%CHOICE%"=="5" goto :setup_wizard
+if "%CHOICE%"=="0" exit /b 0
+goto :main_menu
+
+:step_index_only
+cls
+echo 正在扫描 LoRA 元数据并生成精简索引，并同步写入 LoRA 根目录镜像...
+echo （当前模式不会移动或修改你的任何 LoRA 文件，支持随时按 Ctrl+C 断点续跑）
+echo.
+"%PYTHON_EXE%" src\cli.py index --dir "%CLI_LORA_DIR%" --url "%LLM_URL%" --model "%LLM_MODEL%" --lang %TOOL_LANG%
+if %errorlevel% neq 0 (
+    echo.
+    echo [异常] 索引过程出错，请检查上方报错信息或确认本地模型服务是否已启动。
+    pause
+    goto :main_menu
+)
+echo.
+echo [完成] 原 LoRA 文件及目录结构均已保留。
+echo [Open WebUI] 镜像索引目标：%LORA_DIR%\.pairing_catalog.json
+echo 请检查上方 CLI 输出确认同步状态；同步成功后将此目录挂载到 /loras。
+echo 无需挂载 LoRA_Organizer/workspace。
+echo 镜像索引同步成功后，即可在 Open WebUI 生图工具中使用 LoRA。
+pause
+goto :main_menu
+
+:step_preview_organize
+cls
+echo 正在根据现有索引生成文件夹归类预览（不会改动任何实际文件）...
+echo ------------------------------------------------------------
+"%PYTHON_EXE%" src\cli.py organize --dir "%CLI_LORA_DIR%"
+echo ------------------------------------------------------------
+echo.
+echo 预览完成！如果希望按上述结构整理硬盘上的文件，返回主菜单按 [3] 即可执行。
+pause
+goto :main_menu
+
+:step_apply_organize
+cls
+echo [警告] 此操作将创建分类文件夹，并物理移动 LoRA 及同名前缀的配套文件。
+echo （如你习惯保持原有文件夹结构，请按 N 取消，直接退出即可，不影响搭配工具使用）
+echo （执行后会自动保存回滚日志，随时可通过菜单 [4] 一键还原）
+echo.
+set "CONFIRM="
+set /p "CONFIRM=确认执行移动请输入 Y 并回车 (其他键取消): "
+if /i not "%CONFIRM%"=="Y" goto :main_menu
+
+echo.
+"%PYTHON_EXE%" src\cli.py organize --dir "%CLI_LORA_DIR%" --apply
+echo.
+pause
+goto :main_menu
+
+:step_undo
+cls
+echo 正在根据回滚日志还原上一次移动的所有文件...
+echo.
+"%PYTHON_EXE%" src\cli.py undo --dir "%CLI_LORA_DIR%"
+echo.
+pause
+goto :main_menu

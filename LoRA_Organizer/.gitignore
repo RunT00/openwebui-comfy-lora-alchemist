@@ -1,0 +1,16 @@
+# Local user configuration and generated indexes or rollback logs
+workspace/
+.env
+.env.*
+.pairing_catalog.json
+pairing_catalog.json
+move_manifest.json
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+
+# Python bytecode and caches
+__pycache__/
+*.pyc
+*.py[cod]
