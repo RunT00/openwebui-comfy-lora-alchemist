@@ -162,7 +162,7 @@ services:
 
 ### 第四步：填写 `WORKFLOW_PROFILES`（必须做）
 
-> **AI 自动生成配置**：如果你不想自己找节点、改 JSON，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`AGENTS.md`](AGENTS.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
+> **AI 自动生成配置**：如果你不想自己找节点、改 JSON，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
 
 刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认是 `{}`，**必须填入你自己的工作流配置才能生图**。
 

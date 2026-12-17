@@ -15,7 +15,7 @@
 ## 使用提示
 
 - 在 Open WebUI 中通过 **工作空间 → 工具 → `+`（新建工具）** 导入，粘贴完整代码并保存，然后点击**齿轮图标（设置 / Valves）**配置参数。
-- 生图前请先在 ComfyUI 导出 **API 格式**工作流，放入 `/workflows` 目录，并在 `comfyui_image_generator.py` 中填写 `WORKFLOW_PROFILES`（参见 [`AGENTS.md`](../AGENTS.md) 或根目录 README）。
+- 生图前请先在 ComfyUI 导出 **API 格式**工作流，放入 `/workflows` 目录，并在 `comfyui_image_generator.py` 中填写 `WORKFLOW_PROFILES`（参见 [`docs/workflow_profile_generator.md`](../docs/workflow_profile_generator.md) 或根目录 README）。
 - Docker 部署 Open WebUI 时，容器目录挂载需保持为 `/loras`、`/workflows` 与 `/outputs`，访问宿主机服务请使用 `http://host.docker.internal:<port>`。
 
 [← 返回根目录 README](../README_ZH.md)

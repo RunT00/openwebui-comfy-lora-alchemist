@@ -15,7 +15,7 @@ This directory contains Open WebUI **Tool** plugins (`Tools` class) imported int
 ## Usage Tips
 
 - Import in Open WebUI via **Workspace → Tools → `+` (Create Tool)**, paste the full file, save, and click the **gear icon (Settings / Valves)** to configure parameters.
-- Before generating images, export your ComfyUI workflow in **API format**, place it under `/workflows`, and populate `WORKFLOW_PROFILES` in `comfyui_image_generator.py` (see [`AGENTS.md`](../AGENTS.md) or the root README).
+- Before generating images, export your ComfyUI workflow in **API format**, place it under `/workflows`, and populate `WORKFLOW_PROFILES` in `comfyui_image_generator.py` (see [`docs/workflow_profile_generator.md`](../docs/workflow_profile_generator.md) or the root README).
 - When running Open WebUI in Docker, keep the container volume mounts at `/loras`, `/workflows`, and `/outputs`, and use `http://host.docker.internal:<port>` for host services.
 
 [← Back to root README](../README.md)

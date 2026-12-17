@@ -162,7 +162,7 @@ The filter checks `num_ctx` in the active request and model settings. If your Op
 
 ### Step 4: Configure `WORKFLOW_PROFILES` (Must-do)
 
-> **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`AGENTS.md`](AGENTS.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` JSON for you.
+> **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` JSON for you.
 
 When you first import `comfyui_image_generator.py`, `WORKFLOW_PROFILES` in its Settings defaults to `{}`. **You must add at least one workflow profile before generating images.**
 
