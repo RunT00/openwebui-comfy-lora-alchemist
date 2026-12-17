@@ -5,6 +5,7 @@ Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
 License: MIT
 """
 
+import copy
 import hashlib
 import html
 import json
@@ -63,6 +64,24 @@ BASE_MODEL_ALIASES = {
     "flux.1-dev": "Flux.1-D",
     "flux.1-s": "Flux.1-S",
     "sdxl 1.0": "SDXL",
+    "zib": "ZImageBase",
+    "zimagebase": "ZImageBase",
+    "zimage_base": "ZImageBase",
+    "zimage-base": "ZImageBase",
+    "zimage base": "ZImageBase",
+    "z_image_base": "ZImageBase",
+    "z-image-base": "ZImageBase",
+    "z-image base": "ZImageBase",
+    "z image base": "ZImageBase",
+    "zit": "ZImageTurbo",
+    "zimageturbo": "ZImageTurbo",
+    "zimage_turbo": "ZImageTurbo",
+    "zimage-turbo": "ZImageTurbo",
+    "zimage turbo": "ZImageTurbo",
+    "z_image_turbo": "ZImageTurbo",
+    "z-image-turbo": "ZImageTurbo",
+    "z-image turbo": "ZImageTurbo",
+    "z image turbo": "ZImageTurbo",
 }
 
 NON_BASE_MODEL_FOLDERS = {
@@ -132,12 +151,10 @@ def normalize_base_model(
     hint_upper = top_folder_hint.strip().upper()
     stem_upper = file_stem.upper()
 
-    if hint_upper in {"ZIB", "ZIT"}:
-        return hint_upper
-    if "ZIB" in stem_upper and "Z-IMAGE" in llm_base.upper():
-        return "ZIB"
-    if "ZIT" in stem_upper and "Z-IMAGE" in llm_base.upper():
-        return "ZIT"
+    if hint_upper == "ZIB":
+        return "ZImageBase"
+    if hint_upper == "ZIT":
+        return "ZImageTurbo"
 
     excluded = set(NON_BASE_MODEL_FOLDERS)
     if extra_excluded_folders:
@@ -148,11 +165,20 @@ def normalize_base_model(
         if not candidate:
             continue
         cleaned = candidate.strip()
-        if cleaned.lower() in {"unknown", "other", "none", ""}:
+        cleaned_lower = cleaned.lower()
+        if cleaned_lower in {"unknown", "other", "none", ""}:
             continue
-        alias_hit = BASE_MODEL_ALIASES.get(cleaned.lower())
+        alias_hit = BASE_MODEL_ALIASES.get(cleaned_lower)
         if alias_hit:
             return alias_hit
+        if re.search(r"z[-_\s]?image", cleaned_lower):
+            if "ZIB" in stem_upper:
+                return "ZImageBase"
+            if "ZIT" in stem_upper:
+                return "ZImageTurbo"
+            hint_alias = BASE_MODEL_ALIASES.get(top_folder_hint.strip().lower())
+            if hint_alias in {"ZImageBase", "ZImageTurbo"}:
+                return hint_alias
         normalized = re.sub(r"[\s\-]+", "_", cleaned)
         return BASE_MODEL_ALIASES.get(normalized.lower(), normalized)
 
@@ -422,7 +448,7 @@ def distill_with_local_llm(
             '- "clean_name": Clean, concise English name without version numbers or clutter\n'
             '- "category": One of the exact category keys above\n'
             '- "is_nsfw": Boolean (true/false), true if adult/NSFW content, otherwise false\n'
-            '- "base_model": Standardized base model name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZIB, ZIT, Flux.1-D, SDXL)\n'
+            '- "base_model": Standardized base model name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
             '- "trigger_words": List of core trigger words (max 8 items, or empty list [])\n'
             '- "recommended_weight": Recommended strength string (e.g., "0.8")\n'
             '- "summary": Concise English summary (under 25 words) describing visual effects and use cases'
@@ -438,7 +464,7 @@ def distill_with_local_llm(
             '- "clean_name": A clear, concise name without version numbers or clutter\n'
             '- "category": One of the exact category keys above\n'
             '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
-            '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZIB, ZIT, Flux.1-D, SDXL)\n'
+            '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL)\n'
             '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
             '- "recommended_weight": Recommended strength as a string (for example "0.8")\n'
             '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words'
@@ -521,6 +547,76 @@ def distill_with_local_llm(
         }
 
 
+def _normalize_sha256(value: Any) -> str:
+    """Return an uppercase 64-char hex SHA-256 string if valid, otherwise ''."""
+    if isinstance(value, str):
+        cleaned = value.strip().upper()
+        if len(cleaned) == 64 and all(c in "0123456789ABCDEF" for c in cleaned):
+            return cleaned
+    return ""
+
+
+def _find_moved_entry_key(
+    unclaimed_old: dict[str, dict[str, Any]],
+    sha256: str,
+    size: int,
+    mtime: float,
+    filename: str,
+) -> str | None:
+    """Match an unclaimed old catalog entry for a moved or renamed file."""
+    hash_candidates = [
+        old_k
+        for old_k, old_v in unclaimed_old.items()
+        if _normalize_sha256(old_v.get("sha256")) == sha256 and old_v.get("size") == size
+    ]
+    if hash_candidates:
+        same_name = [old_k for old_k in hash_candidates if Path(old_k).name == filename]
+        return same_name[0] if same_name else hash_candidates[0]
+
+    # Fallback for legacy entries without sha256: accept only a unique match.
+    no_hash_unclaimed = [
+        (old_k, old_v)
+        for old_k, old_v in unclaimed_old.items()
+        if not _normalize_sha256(old_v.get("sha256"))
+    ]
+    name_size_mtime_matches = [
+        old_k
+        for old_k, old_v in no_hash_unclaimed
+        if Path(old_k).name == filename
+        and old_v.get("size") == size
+        and old_v.get("mtime") == mtime
+    ]
+    if len(name_size_mtime_matches) == 1:
+        return name_size_mtime_matches[0]
+    if len(name_size_mtime_matches) == 0:
+        size_mtime_matches = [
+            old_k
+            for old_k, old_v in no_hash_unclaimed
+            if old_v.get("size") == size and old_v.get("mtime") == mtime
+        ]
+        if len(size_mtime_matches) == 1:
+            return size_mtime_matches[0]
+    return None
+
+
+def _find_duplicate_entry(
+    claimed_entries: dict[str, dict[str, Any]],
+    sha256: str,
+    size: int,
+    target_lang: str,
+) -> tuple[str, dict[str, Any]] | None:
+    """Find an already-claimed entry with identical (sha256, size) for duplicate reuse."""
+    for src_rel, src_entry in claimed_entries.items():
+        if (
+            src_entry.get("lang", "zh") == target_lang
+            and isinstance(src_entry.get("card"), dict)
+            and _normalize_sha256(src_entry.get("sha256")) == sha256
+            and src_entry.get("size") == size
+        ):
+            return src_rel, src_entry
+    return None
+
+
 def build_pairing_catalog(
     lora_dir: str | Path,
     catalog_path: str | Path = WORKSPACE_DIR / "pairing_catalog.json",
@@ -554,35 +650,117 @@ def build_pairing_catalog(
     old_catalog: dict[str, Any] = {}
     if cat_file.exists():
         try:
-            old_catalog = json.loads(cat_file.read_text(encoding="utf-8"))
+            loaded_catalog = json.loads(cat_file.read_text(encoding="utf-8"))
+            if isinstance(loaded_catalog, dict):
+                old_catalog = loaded_catalog
         except Exception:
             old_catalog = {}
 
+    pending_old: dict[str, Any] = dict(old_catalog)
     new_catalog: dict[str, Any] = {}
-    sf_files = sorted(root.rglob("*.safetensors"))
+    claimed_old_keys: set[str] = set()
+    scanned_files: list[tuple[Path, str, os.stat_result]] = [
+        (sf_path, sf_path.relative_to(root).as_posix(), sf_path.stat())
+        for sf_path in sorted(root.rglob("*.safetensors"))
+    ]
+    unmatched_files: list[tuple[Path, str, os.stat_result]] = []
+    save_ops = 0
     processed_count = 0
 
-    for sf_path in sf_files:
-        rel_path = sf_path.relative_to(root).as_posix()
-        stat = sf_path.stat()
+    def maybe_checkpoint() -> None:
+        if save_ops % 5 == 0:
+            save_catalog_files({**pending_old, **new_catalog})
 
-        # Skip only when the file is unchanged and the cached language matches the selected language.
+    # Pass 1: Exact path hit for unchanged files; backfill missing sha256 once.
+    for sf_path, rel_path, stat in scanned_files:
         cached = old_catalog.get(rel_path)
         if (
-            cached
+            isinstance(cached, dict)
             and cached.get("size") == stat.st_size
             and cached.get("mtime") == stat.st_mtime
             and cached.get("lang", "zh") == target_lang
             and isinstance(cached.get("card"), dict)
         ):
-            new_catalog[rel_path] = cached
+            entry = copy.deepcopy(cached)
+            entry["rel_path"] = rel_path
+            claimed_old_keys.add(rel_path)
+
+            existing_sha = _normalize_sha256(entry.get("sha256"))
+            if not existing_sha:
+                print(f"[Hashing] {rel_path}")
+                existing_sha = compute_sha256(sf_path)
+                entry["sha256"] = existing_sha
+                new_catalog[rel_path] = entry
+                pending_old.pop(rel_path, None)
+                save_ops += 1
+                maybe_checkpoint()
+            else:
+                entry["sha256"] = existing_sha
+                new_catalog[rel_path] = entry
+                pending_old.pop(rel_path, None)
+            continue
+
+        unmatched_files.append((sf_path, rel_path, stat))
+
+    # Build unclaimed old entries pool (same lang and valid card only).
+    unclaimed_old: dict[str, dict[str, Any]] = {
+        old_k: old_v
+        for old_k, old_v in old_catalog.items()
+        if old_k not in claimed_old_keys
+        and isinstance(old_v, dict)
+        and old_v.get("lang", "zh") == target_lang
+        and isinstance(old_v.get("card"), dict)
+    }
+
+    # Pass 2 & Pass 3: Track moves/renames/duplicates first, then distill truly new or changed files.
+    for sf_path, rel_path, stat in unmatched_files:
+        sha256 = compute_sha256(sf_path)
+        filename = sf_path.name
+
+        matched_old_key = _find_moved_entry_key(
+            unclaimed_old=unclaimed_old,
+            sha256=sha256,
+            size=stat.st_size,
+            mtime=stat.st_mtime,
+            filename=filename,
+        )
+        if matched_old_key is not None:
+            old_entry = unclaimed_old.pop(matched_old_key)
+            pending_old.pop(matched_old_key, None)
+            reused_entry = copy.deepcopy(old_entry)
+            reused_entry["rel_path"] = rel_path
+            reused_entry["size"] = stat.st_size
+            reused_entry["mtime"] = stat.st_mtime
+            reused_entry["sha256"] = sha256
+            new_catalog[rel_path] = reused_entry
+            print(f"[Moved] {matched_old_key} -> {rel_path} (reused cached card)")
+            save_ops += 1
+            maybe_checkpoint()
+            continue
+
+        dup_hit = _find_duplicate_entry(
+            claimed_entries=new_catalog,
+            sha256=sha256,
+            size=stat.st_size,
+            target_lang=target_lang,
+        )
+        if dup_hit is not None:
+            src_rel, src_entry = dup_hit
+            dup_entry = copy.deepcopy(src_entry)
+            dup_entry["rel_path"] = rel_path
+            dup_entry["size"] = stat.st_size
+            dup_entry["mtime"] = stat.st_mtime
+            dup_entry["sha256"] = sha256
+            new_catalog[rel_path] = dup_entry
+            print(f"[Duplicate Reused] {src_rel} -> {rel_path} (reused cached card)")
+            save_ops += 1
+            maybe_checkpoint()
             continue
 
         print(f"[Distilling ({target_lang})] {rel_path}")
 
         raw_meta = read_existing_sidecar(sf_path)
         if raw_meta is None:
-            sha256 = compute_sha256(sf_path)
             raw_meta = fetch_civitai_by_hash(sha256, api_key=civitai_key)
             time.sleep(api_delay)
         if raw_meta is None:
@@ -603,15 +781,16 @@ def build_pairing_catalog(
             "rel_path": rel_path,
             "size": stat.st_size,
             "mtime": stat.st_mtime,
+            "sha256": sha256,
             "lang": target_lang,
             "meta_source": raw_meta.get("source", "unknown"),
             "card": card,
         }
         processed_count += 1
+        save_ops += 1
+        maybe_checkpoint()
 
-        if processed_count % 5 == 0:
-            save_catalog_files(new_catalog)
-
+    new_catalog = {k: new_catalog[k] for k in sorted(new_catalog)}
     save_catalog_files(new_catalog)
     print(f"Done. Total: {len(new_catalog)} LoRAs (Newly distilled: {processed_count}) -> {cat_file}")
     print("Indexing does not move any LoRA files or folders.")

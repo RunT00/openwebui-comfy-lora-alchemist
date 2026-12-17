@@ -71,7 +71,11 @@ def organize_loras(
     for old_rel_path, entry in catalog.items():
         src_sf = (root / old_rel_path).resolve()
         if not src_sf.exists():
-            print(f"[Skip] Source file not found: {old_rel_path}")
+            print(
+                f"[Skip] Source file not found: {old_rel_path} "
+                "(if moved or renamed manually, run menu [1] to refresh the index first; keeping catalog entry)."
+            )
+            updated_catalog[old_rel_path] = entry
             continue
 
         card = entry.get("card", {})
