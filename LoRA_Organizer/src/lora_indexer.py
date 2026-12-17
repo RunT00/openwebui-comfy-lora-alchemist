@@ -20,6 +20,12 @@ from typing import Any
 
 CIVITAI_HASH_API = "https://civitai.com/api/v1/model-versions/by-hash/{}"
 USER_AGENT = "LoRA-Pairing-Tool/0.4 (Read-Only Distiller)"
+INDEXER_SCHEMA_VERSION = "1"
+CATALOG_SCHEMA_VERSION = "1"
+CATALOG_AGGREGATION_PROMPT = ""
+SUPPORTED_LORA_EXTENSIONS = (".safetensors",)
+SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", ".png")
+EDGE_HASH_BYTES = 64 * 1024
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
 WORKSPACE_DIR = ROOT_DIR / "workspace"
@@ -107,10 +113,32 @@ def resolve_active_categories_file(
 
 
 def _write_bytes_atomic(target_path: Path, data: bytes) -> None:
-    """Write bytes atomically within the target directory using a temporary file."""
-    tmp_path = target_path.with_name(f"{target_path.name}.tmp.{os.getpid()}")
+    """Write bytes atomically within the target directory using a .tmp file, flush, and os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f"{target_path.name}.{os.getpid()}.tmp")
     try:
-        tmp_path.write_bytes(data)
+        with tmp_path.open("wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _write_text_atomic(target_path: Path, text: str) -> None:
+    """Write UTF-8 text atomically (preserving OS line endings) using a .tmp file and os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f"{target_path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_path, target_path)
     except Exception:
         try:
@@ -228,6 +256,21 @@ def compute_sha256(file_path: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
     with file_path.open("rb") as f:
         while chunk := f.read(chunk_size):
             sha256.update(chunk)
+    return sha256.hexdigest().upper()
+
+
+def compute_edge_sha256(file_path: Path, edge_bytes: int = EDGE_HASH_BYTES) -> str:
+    """Compute SHA-256 of the first and last edge_bytes (or full file when <= 2 * edge_bytes)."""
+    sha256 = hashlib.sha256()
+    file_size = file_path.stat().st_size
+    with file_path.open("rb") as f:
+        if file_size <= edge_bytes * 2:
+            while chunk := f.read(edge_bytes):
+                sha256.update(chunk)
+        else:
+            sha256.update(f.read(edge_bytes))
+            f.seek(-edge_bytes, os.SEEK_END)
+            sha256.update(f.read(edge_bytes))
     return sha256.hexdigest().upper()
 
 
@@ -447,25 +490,17 @@ def read_safetensors_header(file_path: Path) -> dict[str, Any]:
     }
 
 
-def distill_with_local_llm(
-    raw_meta: dict[str, Any],
-    rel_path: str,
-    file_stem: str,
+def _build_distill_system_prompt(
     categories_map: dict[str, str],
     fallback_category: str,
-    llm_base_url: str,
-    llm_model: str,
-    lang: str = "zh",
-) -> dict[str, Any]:
-    path_parts = Path(rel_path).parts
-    folder_hint = "/".join(path_parts[:-1]) if len(path_parts) > 1 else ""
-    top_folder_hint = path_parts[0] if len(path_parts) > 1 else ""
-
+    lang: str,
+) -> str:
+    """Build the system prompt used for single-LoRA LLM distillation."""
     allowed_keys = list(categories_map.keys())
     rules_text = "\n".join(f"  - {cat}: {desc}" for cat, desc in categories_map.items())
 
     if lang == "en":
-        system_prompt = (
+        return (
             "You are a ComfyUI LoRA metadata classification and distillation assistant. "
             "Analyze the filename, original folder path (folder_hint), and metadata to output a compact structured JSON for workflow pairing. "
             "Output ONLY valid JSON without Markdown code blocks.\n"
@@ -481,22 +516,56 @@ def distill_with_local_llm(
             '- "recommended_weight": Recommended strength string (e.g., "0.8")\n'
             '- "summary": Concise English summary (under 25 words) describing visual effects and use cases'
         )
-    else:
-        output_language = "Chinese" if lang == "zh" else "English"
-        system_prompt = (
-            "You are a ComfyUI LoRA metadata classification and distillation assistant. Use the filename, original folder path (folder_hint), and metadata to produce compact structured JSON for workflow pairing. Output valid JSON only, without Markdown code fences.\n"
-            f"category must be exactly one of these keys: {json.dumps(allowed_keys, ensure_ascii=False)}\n"
-            f"Category definitions (prefer specific categories; use {fallback_category} only as a last resort):\n"
-            f"{rules_text}\n"
-            f"Required JSON fields (write natural-language values in {output_language}):\n"
-            '- "clean_name": A clear, concise name without version numbers or clutter\n'
-            '- "category": One of the exact category keys above\n'
-            '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
-            '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL)\n'
-            '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
-            '- "recommended_weight": Recommended strength as a string (for example "0.8")\n'
-            '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words'
-        )
+    output_language = "Chinese" if lang == "zh" else "English"
+    return (
+        "You are a ComfyUI LoRA metadata classification and distillation assistant. Use the filename, original folder path (folder_hint), and metadata to produce compact structured JSON for workflow pairing. Output valid JSON only, without Markdown code fences.\n"
+        f"category must be exactly one of these keys: {json.dumps(allowed_keys, ensure_ascii=False)}\n"
+        f"Category definitions (prefer specific categories; use {fallback_category} only as a last resort):\n"
+        f"{rules_text}\n"
+        f"Required JSON fields (write natural-language values in {output_language}):\n"
+        '- "clean_name": A clear, concise name without version numbers or clutter\n'
+        '- "category": One of the exact category keys above\n'
+        '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
+        '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL)\n'
+        '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
+        '- "recommended_weight": Recommended strength as a string (for example "0.8")\n'
+        '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words'
+    )
+
+
+def _compute_distill_prompt_hash(
+    categories_map: dict[str, str],
+    fallback_category: str,
+    lang: str,
+) -> str:
+    """Compute a stable SHA-256 hash of the active single-LoRA prompt template."""
+    system_prompt = _build_distill_system_prompt(categories_map, fallback_category, lang)
+    user_template_spec = (
+        "folder_hint,file_stem,model_name,base_model,nsfw_flag,"
+        "trained_words[:12],tags[:15],hint_weight,notes,description"
+    )
+    payload = json.dumps(
+        {"system_prompt": system_prompt, "user_template": user_template_spec},
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def distill_with_local_llm(
+    raw_meta: dict[str, Any],
+    rel_path: str,
+    file_stem: str,
+    categories_map: dict[str, str],
+    fallback_category: str,
+    llm_base_url: str,
+    llm_model: str,
+    lang: str = "zh",
+) -> dict[str, Any]:
+    path_parts = Path(rel_path).parts
+    folder_hint = "/".join(path_parts[:-1]) if len(path_parts) > 1 else ""
+    top_folder_hint = path_parts[0] if len(path_parts) > 1 else ""
+    system_prompt = _build_distill_system_prompt(categories_map, fallback_category, lang)
 
     user_payload = {
         "folder_hint": folder_hint,
@@ -528,51 +597,41 @@ def distill_with_local_llm(
         headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
     )
 
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-            content = result["choices"][0]["message"]["content"].strip()
-            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-            card = json.loads(content)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+        content = result["choices"][0]["message"]["content"].strip()
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+        card = json.loads(content)
 
-            category = str(card.get("category") or "").strip()
-            if category not in categories_map:
-                category = fallback_category
+    if not isinstance(card, dict):
+        raise ValueError("LLM response is not a JSON object")
 
-            trigger_words = card.get("trigger_words")
-            if not isinstance(trigger_words, list):
-                trigger_words = raw_meta.get("trained_words", [])[:8]
+    category = str(card.get("category") or "").strip()
+    if category not in categories_map:
+        category = fallback_category
 
-            norm_base = normalize_base_model(
-                llm_base=str(card.get("base_model") or ""),
-                raw_base=str(raw_meta.get("base_model") or ""),
-                top_folder_hint=top_folder_hint,
-                file_stem=file_stem,
-            )
+    trigger_words = card.get("trigger_words")
+    if not isinstance(trigger_words, list):
+        trigger_words = raw_meta.get("trained_words", [])[:8]
 
-            is_nsfw = parse_bool(card.get("is_nsfw")) or parse_bool(raw_meta.get("nsfw"))
+    norm_base = normalize_base_model(
+        llm_base=str(card.get("base_model") or ""),
+        raw_base=str(raw_meta.get("base_model") or ""),
+        top_folder_hint=top_folder_hint,
+        file_stem=file_stem,
+    )
 
-            return {
-                "clean_name": str(card.get("clean_name") or raw_meta.get("model_name") or file_stem),
-                "category": category,
-                "is_nsfw": is_nsfw,
-                "base_model": norm_base,
-                "trigger_words": [str(w) for w in trigger_words if w][:8],
-                "recommended_weight": str(card.get("recommended_weight") or raw_meta.get("hint_weight") or "0.8"),
-                "summary": str(card.get("summary") or ""),
-            }
-    except Exception as e:
-        print(f"  [Warning] Local LLM distillation failed ({e}), falling back to rule extraction")
-        norm_base = normalize_base_model("", str(raw_meta.get("base_model") or ""), top_folder_hint, file_stem)
-        return {
-            "clean_name": raw_meta.get("model_name") or file_stem,
-            "category": fallback_category,
-            "is_nsfw": parse_bool(raw_meta.get("nsfw")),
-            "base_model": norm_base,
-            "trigger_words": raw_meta.get("trained_words", [])[:8],
-            "recommended_weight": raw_meta.get("hint_weight") or "0.8",
-            "summary": raw_meta.get("description", "")[:100],
-        }
+    is_nsfw = parse_bool(card.get("is_nsfw")) or parse_bool(raw_meta.get("nsfw"))
+
+    return {
+        "clean_name": str(card.get("clean_name") or raw_meta.get("model_name") or file_stem),
+        "category": category,
+        "is_nsfw": is_nsfw,
+        "base_model": norm_base,
+        "trigger_words": [str(w) for w in trigger_words if w][:8],
+        "recommended_weight": str(card.get("recommended_weight") or raw_meta.get("hint_weight") or "0.8"),
+        "summary": str(card.get("summary") or ""),
+    }
 
 
 def _normalize_sha256(value: Any) -> str:
@@ -645,6 +704,165 @@ def _find_duplicate_entry(
     return None
 
 
+def _collect_sidecar_hashes(
+    sf_path: Path,
+    root: Path,
+    excluded_names: set[str],
+    excluded_paths: set[Path],
+) -> list[list[str]]:
+    """Collect sorted [rel_path, sha256] pairs for sidecars actually read by the indexer."""
+    sidecars: list[list[str]] = []
+    for suffix in SIDECAR_SUFFIXES:
+        cand = sf_path.with_suffix(suffix)
+        if not cand.is_file():
+            continue
+        if cand.name in excluded_names or cand.name.endswith(".tmp") or ".tmp." in cand.name:
+            continue
+        try:
+            if cand.resolve() in excluded_paths:
+                continue
+            rel_sidecar = cand.relative_to(root).as_posix()
+        except ValueError:
+            rel_sidecar = cand.name
+        sidecars.append([rel_sidecar, compute_sha256(cand)])
+    sidecars.sort(key=lambda item: item[0])
+    return sidecars
+
+
+def _compute_source_fingerprint(
+    sf_path: Path,
+    rel_path: str,
+    stat: os.stat_result,
+    root: Path,
+    prompt_hash: str,
+    llm_model: str,
+    target_lang: str,
+    excluded_names: set[str],
+    excluded_paths: set[Path],
+) -> tuple[str, dict[str, str]]:
+    """Compute a deterministic source_fingerprint and component hashes for a LoRA entry."""
+    weight_meta = {
+        "rel_path": rel_path,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "edge_sha256": compute_edge_sha256(sf_path),
+    }
+    sidecars_list = _collect_sidecar_hashes(sf_path, root, excluded_names, excluded_paths)
+    llm_config = {
+        "model": llm_model,
+        "lang": target_lang,
+        "temperature": 0.1,
+        "response_format": "json_object",
+    }
+    fp_payload = {
+        "schema_version": INDEXER_SCHEMA_VERSION,
+        "weight": weight_meta,
+        "sidecars": sidecars_list,
+        "prompt_hash": prompt_hash,
+        "llm_config": llm_config,
+    }
+    source_fp = hashlib.sha256(
+        json.dumps(fp_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    part_hashes = {
+        "weight": hashlib.sha256(
+            json.dumps(weight_meta, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest(),
+        "sidecars": hashlib.sha256(
+            json.dumps(sidecars_list, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest(),
+        "config": hashlib.sha256(
+            json.dumps(
+                {
+                    "schema_version": INDEXER_SCHEMA_VERSION,
+                    "prompt_hash": prompt_hash,
+                    "llm_config": llm_config,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest(),
+    }
+    return source_fp, part_hashes
+
+
+def _compute_catalog_fingerprint(
+    entry_pairs: list[tuple[str, str]],
+    categories_map: dict[str, str],
+    fallback_category: str,
+) -> str:
+    """Compute a deterministic catalog_fingerprint for downstream pairing_catalog output."""
+    agg_prompt_hash = hashlib.sha256(CATALOG_AGGREGATION_PROMPT.encode("utf-8")).hexdigest()
+    categories_hash = hashlib.sha256(
+        json.dumps(
+            {"fallback_category": fallback_category, "categories": categories_map},
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    payload = {
+        "catalog_schema_version": CATALOG_SCHEMA_VERSION,
+        "aggregation_prompt_hash": agg_prompt_hash,
+        "aggregation_model": "",
+        "categories_hash": categories_hash,
+        "entries": [[k, fp] for k, fp in sorted(entry_pairs, key=lambda item: item[0])],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def _is_valid_catalog_entry(entry: Any) -> bool:
+    """Return True if an existing catalog entry has valid required fields and fingerprint."""
+    if not isinstance(entry, dict):
+        return False
+    if not isinstance(entry.get("rel_path"), str) or not entry["rel_path"].strip():
+        return False
+    fp = entry.get("source_fingerprint")
+    if not isinstance(fp, str) or len(fp) != 64:
+        return False
+    card = entry.get("card")
+    if not isinstance(card, dict):
+        return False
+    clean_name = card.get("clean_name")
+    category = card.get("category")
+    return (
+        isinstance(clean_name, str)
+        and bool(clean_name.strip())
+        and isinstance(category, str)
+        and bool(category.strip())
+    )
+
+
+def _detect_rebuild_reason(
+    force: bool,
+    rel_path: str,
+    old_catalog: dict[str, Any],
+    old_part_hashes: dict[str, Any],
+    new_part_hashes: dict[str, str],
+) -> str:
+    """Describe why a LoRA entry is being rebuilt."""
+    if force:
+        return "force"
+    if rel_path not in old_catalog:
+        return "new"
+    old_entry = old_catalog.get(rel_path)
+    if not _is_valid_catalog_entry(old_entry):
+        return "missing/invalid fingerprint"
+    prev_parts = old_part_hashes.get(rel_path)
+    if isinstance(prev_parts, dict):
+        reasons: list[str] = []
+        if prev_parts.get("weight") != new_part_hashes["weight"]:
+            reasons.append("weight changed")
+        if prev_parts.get("sidecars") != new_part_hashes["sidecars"]:
+            reasons.append("sidecar changed")
+        if prev_parts.get("config") != new_part_hashes["config"]:
+            reasons.append("prompt/model/schema changed")
+        if reasons:
+            return ", ".join(reasons)
+    return "fingerprint changed"
+
+
 def build_pairing_catalog(
     lora_dir: str | Path,
     catalog_path: str | Path = WORKSPACE_DIR / "pairing_catalog.json",
@@ -653,139 +871,249 @@ def build_pairing_catalog(
     categories_path: str | Path = WORKSPACE_DIR / "categories.json",
     lang: str = "zh",
     api_delay: float = 0.35,
+    force: bool = False,
 ) -> dict[str, Any]:
     root = Path(lora_dir).resolve()
 
+    cat_file = Path(catalog_path)
+    cat_file.parent.mkdir(parents=True, exist_ok=True)
     mirror_file = root / ".pairing_catalog.json"
+    state_file = cat_file.with_suffix(".state.json")
+    categories_mirror_file = root / ".categories.json"
     mirror_error: OSError | None = None
 
     def save_catalog_files(data: dict[str, Any]) -> None:
         nonlocal mirror_error
         payload = json.dumps(data, ensure_ascii=False, indent=2)
-        cat_file.write_text(payload, encoding="utf-8")
+        _write_text_atomic(cat_file, payload)
         try:
-            mirror_file.write_text(payload, encoding="utf-8")
+            _write_text_atomic(mirror_file, payload)
             mirror_error = None
         except OSError as e:
             mirror_error = e
 
-    cat_file = Path(catalog_path)
-    cat_file.parent.mkdir(parents=True, exist_ok=True)
+    def save_state_file(catalog_fp: str, entry_pairs: list[tuple[str, str]], entry_parts: dict[str, dict[str, str]]) -> None:
+        state_payload = json.dumps(
+            {
+                "catalog_schema_version": CATALOG_SCHEMA_VERSION,
+                "catalog_fingerprint": catalog_fp,
+                "entries": [[k, fp] for k, fp in sorted(entry_pairs, key=lambda item: item[0])],
+                "entry_parts": entry_parts,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        _write_text_atomic(state_file, state_payload)
+
     civitai_key = os.getenv("CIVITAI_API_KEY")
     categories_map, fallback_category = load_categories_config(categories_path)
     target_lang = "en" if str(lang).strip().lower().startswith("en") else "zh"
+    prompt_hash = _compute_distill_prompt_hash(categories_map, fallback_category, target_lang)
 
     old_catalog: dict[str, Any] = {}
-    if cat_file.exists():
+    old_catalog_valid = False
+    if cat_file.is_file():
         try:
             loaded_catalog = json.loads(cat_file.read_text(encoding="utf-8"))
             if isinstance(loaded_catalog, dict):
                 old_catalog = loaded_catalog
+                old_catalog_valid = True
         except Exception:
             old_catalog = {}
 
+    mirror_valid = False
+    if mirror_file.is_file() and old_catalog_valid:
+        try:
+            mirror_loaded = json.loads(mirror_file.read_text(encoding="utf-8"))
+            mirror_valid = isinstance(mirror_loaded, dict) and cat_file.read_bytes() == mirror_file.read_bytes()
+        except Exception:
+            mirror_valid = False
+
+    old_state: dict[str, Any] = {}
+    if state_file.is_file():
+        try:
+            loaded_state = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(loaded_state, dict):
+                old_state = loaded_state
+        except Exception:
+            old_state = {}
+    old_part_hashes: dict[str, Any] = (
+        old_state.get("entry_parts") if isinstance(old_state.get("entry_parts"), dict) else {}
+    )
+
+    excluded_sidecar_names = {
+        "pairing_catalog.json",
+        ".pairing_catalog.json",
+        "pairing_catalog.state.json",
+        "categories.json",
+        ".categories.json",
+        "move_manifest.json",
+        cat_file.name,
+        mirror_file.name,
+        state_file.name,
+    }
+    excluded_sidecar_paths = {
+        cat_file.resolve(),
+        mirror_file.resolve(),
+        state_file.resolve(),
+        categories_mirror_file.resolve(),
+    }
+
+    scanned_paths = sorted(
+        {
+            sf_path
+            for ext in SUPPORTED_LORA_EXTENSIONS
+            for sf_path in root.rglob(f"*{ext}")
+        }
+    )
+    scanned_files: list[tuple[Path, str, os.stat_result, str, dict[str, str]]] = []
+    for sf_path in scanned_paths:
+        rel_path = sf_path.relative_to(root).as_posix()
+        stat = sf_path.stat()
+        source_fp, part_hashes = _compute_source_fingerprint(
+            sf_path=sf_path,
+            rel_path=rel_path,
+            stat=stat,
+            root=root,
+            prompt_hash=prompt_hash,
+            llm_model=llm_model,
+            target_lang=target_lang,
+            excluded_names=excluded_sidecar_names,
+            excluded_paths=excluded_sidecar_paths,
+        )
+        scanned_files.append((sf_path, rel_path, stat, source_fp, part_hashes))
+
     pending_old: dict[str, Any] = dict(old_catalog)
     new_catalog: dict[str, Any] = {}
+    new_part_hashes: dict[str, dict[str, str]] = {}
     claimed_old_keys: set[str] = set()
-    scanned_files: list[tuple[Path, str, os.stat_result]] = [
-        (sf_path, sf_path.relative_to(root).as_posix(), sf_path.stat())
-        for sf_path in sorted(root.rglob("*.safetensors"))
-    ]
-    unmatched_files: list[tuple[Path, str, os.stat_result]] = []
+    moved_old_keys: set[str] = set()
+    to_process: list[tuple[Path, str, os.stat_result, str, dict[str, str]]] = []
     save_ops = 0
-    processed_count = 0
+    rebuilt_count = 0
+    skipped_count = 0
+    failed_count = 0
+    dirty = False
 
     def maybe_checkpoint() -> None:
-        if save_ops % 5 == 0:
+        if save_ops > 0 and save_ops % 5 == 0:
             save_catalog_files({**pending_old, **new_catalog})
 
-    # Pass 1: Exact path hit for unchanged files; backfill missing sha256 once.
-    for sf_path, rel_path, stat in scanned_files:
-        cached = old_catalog.get(rel_path)
+    # Pass 1: Skip unchanged files whose source_fingerprint matches.
+    for sf_path, rel_path, stat, source_fp, part_hashes in scanned_files:
+        cached = old_catalog.get(rel_path) if old_catalog_valid else None
         if (
-            isinstance(cached, dict)
-            and cached.get("size") == stat.st_size
-            and cached.get("mtime") == stat.st_mtime
+            not force
+            and _is_valid_catalog_entry(cached)
             and cached.get("lang", "zh") == target_lang
-            and isinstance(cached.get("card"), dict)
+            and cached.get("source_fingerprint") == source_fp
         ):
-            entry = copy.deepcopy(cached)
-            entry["rel_path"] = rel_path
+            new_catalog[rel_path] = cached
+            new_part_hashes[rel_path] = part_hashes
             claimed_old_keys.add(rel_path)
-
-            existing_sha = _normalize_sha256(entry.get("sha256"))
-            if not existing_sha:
-                print(f"[Hashing] {rel_path}")
-                existing_sha = compute_sha256(sf_path)
-                entry["sha256"] = existing_sha
-                new_catalog[rel_path] = entry
-                pending_old.pop(rel_path, None)
-                save_ops += 1
-                maybe_checkpoint()
-            else:
-                entry["sha256"] = existing_sha
-                new_catalog[rel_path] = entry
-                pending_old.pop(rel_path, None)
+            pending_old.pop(rel_path, None)
+            skipped_count += 1
             continue
 
-        unmatched_files.append((sf_path, rel_path, stat))
+        to_process.append((sf_path, rel_path, stat, source_fp, part_hashes))
 
-    # Build unclaimed old entries pool (same lang and valid card only).
+    # Build unclaimed old entries pool (only entries absent from disk, same lang, valid card).
+    scanned_rel_set = {rel_path for _, rel_path, _, _, _ in scanned_files}
     unclaimed_old: dict[str, dict[str, Any]] = {
         old_k: old_v
         for old_k, old_v in old_catalog.items()
         if old_k not in claimed_old_keys
+        and old_k not in scanned_rel_set
         and isinstance(old_v, dict)
         and old_v.get("lang", "zh") == target_lang
         and isinstance(old_v.get("card"), dict)
     }
 
-    # Pass 2 & Pass 3: Track moves/renames/duplicates first, then distill truly new or changed files.
-    for sf_path, rel_path, stat in unmatched_files:
-        sha256 = compute_sha256(sf_path)
-        filename = sf_path.name
+    # Pass 2 & Pass 3: Track moved/duplicated new paths when compatible, otherwise rebuild.
+    for sf_path, rel_path, stat, source_fp, part_hashes in to_process:
+        sha256: str | None = None
+        is_new_path = rel_path not in old_catalog
 
-        matched_old_key = _find_moved_entry_key(
-            unclaimed_old=unclaimed_old,
-            sha256=sha256,
-            size=stat.st_size,
-            mtime=stat.st_mtime,
-            filename=filename,
+        if not force and is_new_path:
+            sha256 = compute_sha256(sf_path)
+            matched_old_key = _find_moved_entry_key(
+                unclaimed_old=unclaimed_old,
+                sha256=sha256,
+                size=stat.st_size,
+                mtime=stat.st_mtime,
+                filename=sf_path.name,
+            )
+            if matched_old_key is not None:
+                prev_parts = old_part_hashes.get(matched_old_key)
+                parts_compatible = (
+                    not isinstance(prev_parts, dict)
+                    or (
+                        prev_parts.get("config") == part_hashes["config"]
+                        and prev_parts.get("sidecars") == part_hashes["sidecars"]
+                    )
+                )
+                if parts_compatible:
+                    old_entry = unclaimed_old.pop(matched_old_key)
+                    pending_old.pop(matched_old_key, None)
+                    moved_old_keys.add(matched_old_key)
+                    reused_entry = copy.deepcopy(old_entry)
+                    reused_entry["rel_path"] = rel_path
+                    reused_entry["size"] = stat.st_size
+                    reused_entry["mtime"] = stat.st_mtime
+                    reused_entry["sha256"] = sha256
+                    reused_entry["source_fingerprint"] = source_fp
+                    new_catalog[rel_path] = reused_entry
+                    new_part_hashes[rel_path] = part_hashes
+                    dirty = True
+                    skipped_count += 1
+                    save_ops += 1
+                    print(f"[Moved] {matched_old_key} -> {rel_path} (reused cached card)")
+                    maybe_checkpoint()
+                    continue
+
+            dup_hit = _find_duplicate_entry(
+                claimed_entries=new_catalog,
+                sha256=sha256,
+                size=stat.st_size,
+                target_lang=target_lang,
+            )
+            if dup_hit is not None:
+                src_rel, src_entry = dup_hit
+                src_parts = new_part_hashes.get(src_rel)
+                parts_compatible = (
+                    not isinstance(src_parts, dict)
+                    or (
+                        src_parts.get("config") == part_hashes["config"]
+                        and src_parts.get("sidecars") == part_hashes["sidecars"]
+                    )
+                )
+                if parts_compatible:
+                    dup_entry = copy.deepcopy(src_entry)
+                    dup_entry["rel_path"] = rel_path
+                    dup_entry["size"] = stat.st_size
+                    dup_entry["mtime"] = stat.st_mtime
+                    dup_entry["sha256"] = sha256
+                    dup_entry["source_fingerprint"] = source_fp
+                    new_catalog[rel_path] = dup_entry
+                    new_part_hashes[rel_path] = part_hashes
+                    dirty = True
+                    skipped_count += 1
+                    save_ops += 1
+                    print(f"[Duplicate Reused] {src_rel} -> {rel_path} (reused cached card)")
+                    maybe_checkpoint()
+                    continue
+
+        reason = _detect_rebuild_reason(
+            force=force,
+            rel_path=rel_path,
+            old_catalog=old_catalog if old_catalog_valid else {},
+            old_part_hashes=old_part_hashes,
+            new_part_hashes=part_hashes,
         )
-        if matched_old_key is not None:
-            old_entry = unclaimed_old.pop(matched_old_key)
-            pending_old.pop(matched_old_key, None)
-            reused_entry = copy.deepcopy(old_entry)
-            reused_entry["rel_path"] = rel_path
-            reused_entry["size"] = stat.st_size
-            reused_entry["mtime"] = stat.st_mtime
-            reused_entry["sha256"] = sha256
-            new_catalog[rel_path] = reused_entry
-            print(f"[Moved] {matched_old_key} -> {rel_path} (reused cached card)")
-            save_ops += 1
-            maybe_checkpoint()
-            continue
+        print(f"[Rebuilding ({target_lang}, {reason})] {rel_path}")
 
-        dup_hit = _find_duplicate_entry(
-            claimed_entries=new_catalog,
-            sha256=sha256,
-            size=stat.st_size,
-            target_lang=target_lang,
-        )
-        if dup_hit is not None:
-            src_rel, src_entry = dup_hit
-            dup_entry = copy.deepcopy(src_entry)
-            dup_entry["rel_path"] = rel_path
-            dup_entry["size"] = stat.st_size
-            dup_entry["mtime"] = stat.st_mtime
-            dup_entry["sha256"] = sha256
-            new_catalog[rel_path] = dup_entry
-            print(f"[Duplicate Reused] {src_rel} -> {rel_path} (reused cached card)")
-            save_ops += 1
-            maybe_checkpoint()
-            continue
-
-        print(f"[Distilling ({target_lang})] {rel_path}")
+        if sha256 is None:
+            sha256 = compute_sha256(sf_path)
 
         raw_meta = read_existing_sidecar(sf_path)
         if raw_meta is None:
@@ -794,59 +1122,114 @@ def build_pairing_catalog(
         if raw_meta is None:
             raw_meta = read_safetensors_header(sf_path)
 
-        card = distill_with_local_llm(
-            raw_meta=raw_meta,
-            rel_path=rel_path,
-            file_stem=sf_path.stem,
-            categories_map=categories_map,
-            fallback_category=fallback_category,
-            llm_base_url=llm_base_url,
-            llm_model=llm_model,
-            lang=target_lang,
-        )
+        try:
+            card = distill_with_local_llm(
+                raw_meta=raw_meta,
+                rel_path=rel_path,
+                file_stem=sf_path.stem,
+                categories_map=categories_map,
+                fallback_category=fallback_category,
+                llm_base_url=llm_base_url,
+                llm_model=llm_model,
+                lang=target_lang,
+            )
+            if (
+                not isinstance(card, dict)
+                or not isinstance(card.get("clean_name"), str)
+                or not card["clean_name"].strip()
+                or not isinstance(card.get("category"), str)
+                or not card["category"].strip()
+            ):
+                raise ValueError("LLM returned invalid card structure")
+        except Exception as e:
+            failed_count += 1
+            print(f"  [Failed] {rel_path}: {e}")
+            old_entry = old_catalog.get(rel_path) if old_catalog_valid else None
+            if isinstance(old_entry, dict) and isinstance(old_entry.get("card"), dict):
+                # Keep previous entry without stamping the new source_fingerprint so next run retries.
+                new_catalog[rel_path] = copy.deepcopy(old_entry)
+                if isinstance(old_part_hashes.get(rel_path), dict):
+                    new_part_hashes[rel_path] = old_part_hashes[rel_path]
+                pending_old.pop(rel_path, None)
+            continue
 
         new_catalog[rel_path] = {
             "rel_path": rel_path,
             "size": stat.st_size,
             "mtime": stat.st_mtime,
             "sha256": sha256,
+            "source_fingerprint": source_fp,
             "lang": target_lang,
             "meta_source": raw_meta.get("source", "unknown"),
             "card": card,
         }
-        processed_count += 1
+        new_part_hashes[rel_path] = part_hashes
+        pending_old.pop(rel_path, None)
+        rebuilt_count += 1
+        dirty = True
         save_ops += 1
         maybe_checkpoint()
 
+    removed_keys = [
+        old_k for old_k in old_catalog
+        if old_k not in scanned_rel_set and old_k not in moved_old_keys
+    ]
+    removed_count = len(removed_keys)
+    if removed_count > 0:
+        dirty = True
+
     new_catalog = {k: new_catalog[k] for k in sorted(new_catalog)}
-    save_catalog_files(new_catalog)
+    entry_pairs = [
+        (k, str(v.get("source_fingerprint") or ""))
+        for k, v in new_catalog.items()
+    ]
+    catalog_fp = _compute_catalog_fingerprint(
+        entry_pairs=entry_pairs,
+        categories_map=categories_map,
+        fallback_category=fallback_category,
+    )
+    saved_catalog_fp = old_state.get("catalog_fingerprint")
+    needs_catalog_rebuild = (
+        force
+        or dirty
+        or not old_catalog_valid
+        or not mirror_valid
+        or not categories_mirror_file.is_file()
+        or saved_catalog_fp != catalog_fp
+    )
 
-    categories_mirror_file = root / ".categories.json"
     categories_mirror_error: OSError | None = None
-    active_cat_file = resolve_active_categories_file(categories_path)
-    try:
-        if active_cat_file is not None:
-            cat_payload = active_cat_file.read_bytes()
-        else:
-            cat_payload = json.dumps(
-                {"fallback_category": fallback_category, "categories": categories_map},
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
-        _write_bytes_atomic(categories_mirror_file, cat_payload)
-    except OSError as e:
-        categories_mirror_error = e
+    if needs_catalog_rebuild:
+        save_catalog_files(new_catalog)
+        active_cat_file = resolve_active_categories_file(categories_path)
+        try:
+            if active_cat_file is not None:
+                cat_payload = active_cat_file.read_bytes()
+            else:
+                cat_payload = json.dumps(
+                    {"fallback_category": fallback_category, "categories": categories_map},
+                    ensure_ascii=False,
+                    indent=2,
+                ).encode("utf-8")
+            _write_bytes_atomic(categories_mirror_file, cat_payload)
+        except OSError as e:
+            categories_mirror_error = e
+        save_state_file(catalog_fp, entry_pairs, new_part_hashes)
 
-    print(f"Done. Total: {len(new_catalog)} LoRAs (Newly distilled: {processed_count}) -> {cat_file}")
+    print(
+        f"Done. Total: {len(new_catalog)} LoRAs "
+        f"(rebuilt={rebuilt_count}, skipped={skipped_count}, removed={removed_count}, failed={failed_count}) -> {cat_file}"
+    )
     print("Indexing does not move any LoRA files or folders.")
-    if mirror_error is None:
-        print(f"[Open WebUI] Mirror index synced to {mirror_file}")
-    else:
-        print(f"[Warning] Could not sync mirror index to {mirror_file}: {mirror_error}")
-    if categories_mirror_error is None:
-        print(f"[Open WebUI] Mirror categories synced to {categories_mirror_file}")
-    else:
-        print(f"[Warning] Could not sync mirror categories to {categories_mirror_file}: {categories_mirror_error}")
+    if needs_catalog_rebuild:
+        if mirror_error is None:
+            print(f"[Open WebUI] Mirror index synced to {mirror_file}")
+        else:
+            print(f"[Warning] Could not sync mirror index to {mirror_file}: {mirror_error}")
+        if categories_mirror_error is None:
+            print(f"[Open WebUI] Mirror categories synced to {categories_mirror_file}")
+        else:
+            print(f"[Warning] Could not sync mirror categories to {categories_mirror_file}: {categories_mirror_error}")
     return new_catalog
 
 

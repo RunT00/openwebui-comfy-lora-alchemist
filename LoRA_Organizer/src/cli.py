@@ -69,6 +69,7 @@ def main() -> None:
     p_index.add_argument("--url", default=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"), help="Local LLM API URL")
     p_index.add_argument("--model", default=os.getenv("LLM_MODEL", "qwen4"), help="Local LLM model name")
     p_index.add_argument("--lang", default=os.getenv("TOOL_LANG", "zh"), choices=["zh", "en"], help="Summary language (zh/en)")
+    p_index.add_argument("--force", action="store_true", help="Ignore cached fingerprints and force rebuild all LoRA entries and catalog")
 
     # Subcommand 2: organize.
     p_org = subparsers.add_parser("organize", help="Create category folders from the index and move files")
@@ -91,6 +92,7 @@ def main() -> None:
             llm_base_url=args.url,
             llm_model=args.model,
             lang=args.lang,
+            force=args.force,
         )
         report_indexing_result(args.dir, args.catalog)
     elif args.command == "organize":
