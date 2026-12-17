@@ -1266,7 +1266,7 @@ class Tools:
 
         :param keyword: Optional filter for filenames, clean names, summaries, or categories.
         :param stage: Optional filter for base model or first-level stage directory.
-        :param category: Optional filter for functional categories.
+        :param category: Optional filter using category keys (e.g. Style, Character, Anatomy_Body, Pose_Action, Camera_POV, Clothing, Lighting_Scene, Detail_Enhancer, Utility_Accel, Concept_Other) or NSFW/<category>. Leave empty to list all.
         :param workflow_name: Optional workflow profile key.
         """
         try:
@@ -1348,12 +1348,15 @@ class Tools:
         if catalog_map:
             grouped_catalog: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
             other_count = 0
+            available_cats = set()
+            skipped_missing_or_unrouted = 0
 
             for norm_key, entry in sorted(catalog_map.items()):
                 if norm_key in wf_loras:
                     continue
                 # Only list LoRAs that actually exist in ComfyUI's LoraLoader list
                 if norm_key not in lora_map:
+                    skipped_missing_or_unrouted += 1
                     continue
 
                 card = entry.get("card") or {}
@@ -1363,6 +1366,7 @@ class Tools:
 
                 route_cfg = self._resolve_route_for_lora(norm_key, route_map, card)
                 if not route_cfg:
+                    skipped_missing_or_unrouted += 1
                     continue
 
                 base_model = str(card.get("base_model") or "Unknown")
@@ -1372,17 +1376,18 @@ class Tools:
                 weight = str(card.get("recommended_weight") or "0.8")
                 triggers = card.get("trigger_words") or []
                 real_rel_path = lora_map[norm_key]
+                display_cat = f"NSFW/{cat_name}" if is_nsfw else cat_name
+                available_cats.add(display_cat)
 
                 if stage_kw and stage_kw not in base_model.lower() and stage_kw not in norm_key:
                     continue
-                if cat_kw and cat_kw not in cat_name.lower():
+                if cat_kw and cat_kw not in display_cat.lower():
                     continue
                 if kw:
-                    searchable = f"{norm_key} {clean_name} {cat_name} {summary} {' '.join(map(str, triggers))}".lower()
+                    searchable = f"{norm_key} {clean_name} {display_cat} {summary} {' '.join(map(str, triggers))}".lower()
                     if kw not in searchable:
                         continue
 
-                display_cat = f"NSFW/{cat_name}" if is_nsfw else cat_name
                 grouped_catalog.setdefault(base_model, {}).setdefault(display_cat, []).append(
                     {
                         "lora_name": real_rel_path,
@@ -1419,6 +1424,15 @@ class Tools:
                     "(missing trigger words and recommended weights from the index are injected automatically)."
                 ),
             }
+
+            if other_count == 0:
+                payload["available_categories"] = sorted(available_cats)
+                payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
+                payload["filter_hint"] = (
+                    "No LoRAs matched the current filters. "
+                    "Retry with keyword='', stage='', and category='' to list all available LoRAs, "
+                    "or pick a value from available_categories."
+                )
         # ---------------------------------------------------------------------
         # Mode B: Fallback raw directory tree mode (no pairing_catalog.json)
         # ---------------------------------------------------------------------
