@@ -1,14 +1,26 @@
-# Repository Coding Instructions
+# Repository Instructions
 
 - Always respond in the same language the user uses (e.g., Simplified Chinese or English).
-- After modifying Python files, run `python3 -m py_compile <file>` to verify syntax.
+- After modifying Python files, verify syntax with `python -m py_compile <file>` (or `python3 -m py_compile <file>` depending on the environment).
 - Do not rename workflow JSON files or modify Docker / `compose.yaml` or unrelated features unless explicitly requested.
 - Prefer `str` (default `""`) for optional blank Open WebUI Valves fields to avoid UI validation errors when cleared.
 - Update both `README.md` and `README_ZH.md` for any user-facing feature or Valve change.
-- Never commit personal ComfyUI workflow JSONs, API keys, host-specific paths, or `.pairing_catalog.json`.
-- Keep tool and filter IDs aligned across `tools/*.py`, `functions/*.py`, `models/comfyui_image_assistant.json`, and `models/comfyui_image_assistant_zh.json`.
+- Never commit secrets or local/private/generated files—including API keys, personal ComfyUI workflow JSONs, host-specific paths, `LoRA_Organizer/workspace/`, generated catalog/category JSONs (e.g., `.pairing_catalog.json`, `.categories.json`), and temporary backups.
+- Keep tool and function IDs aligned across `tools/*.py`, `functions/*.py`, and model configs in `models/*.json` that reference them.
 - Keep code comments in English unless Chinese must be hardcoded (e.g., Chinese filenames, specific Chinese keys, or user-facing UI/error text).
+- Preserve existing file encodings and line endings (e.g., CRLF for Windows `.bat` scripts).
+- When testing or refactoring `LoRA_Organizer` / indexing logic, use temporary directories and mock data; do not modify real LoRA files, `LoRA_Organizer/workspace/`, or live catalog files unless explicitly asked.
+- Keep `pairing_catalog.json` as a flat `{rel_path: {...}}` mapping mirrored byte-for-byte to `<LORA_DIR>/.pairing_catalog.json` unless a schema change is explicitly requested.
+
+## Git Commit Rules (for AI Agents)
+
+- After finishing a requested task and passing all relevant checks (`py_compile` and targeted tests), create a local `git commit` directly unless the user asks not to. Do not commit if checks fail.
+- Stage **only** the files you intentionally modified for this task (`git add <file1> <file2> ...`). Avoid `git add .` or `git add -A` so unrelated WIP changes or local artifacts are not pulled in.
+- Before committing, check `git status`, `git diff --cached --stat`, and review `git diff --cached` to confirm no disallowed files, secrets, or host-specific paths are staged.
+- Use concise Conventional Commits (`feat`, `fix`, `refactor`, `docs`, `chore`), with one logical change per commit.
+- Do **not** run `git push` unless the user explicitly asks you to push.
+- In your final report, include the commit hash, `git show --stat --oneline HEAD`, and a brief reminder if changes to `tools/*.py`, `functions/*.py`, or `models/*.json` need to be manually re-synced into Open WebUI.
 
 ## On-Demand Tasks
 
-- **Only when** the user explicitly asks to generate or convert `WORKFLOW_PROFILES` configuration from a ComfyUI API JSON (or troubleshoot user Docker/Valves setup with it), read `docs/workflow_profile_generator.md` and follow its protocol; do **not** load or apply that document during normal coding, config edits, or bug fixes.
+- **Only when** the user explicitly asks to generate or convert `WORKFLOW_PROFILES` configuration from a ComfyUI API JSON (or to troubleshoot Docker/Valves setup while generating that configuration), read `docs/workflow_profile_generator.md` and follow its protocol; do **not** load or apply that document during normal coding, config edits, or bug fixes.
