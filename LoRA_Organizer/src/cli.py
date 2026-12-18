@@ -70,6 +70,7 @@ def main() -> None:
     p_index.add_argument("--model", default=os.getenv("LLM_MODEL", "qwen4"), help="Local LLM model name")
     p_index.add_argument("--lang", default=os.getenv("TOOL_LANG", "zh"), choices=["zh", "en"], help="Summary language (zh/en)")
     p_index.add_argument("--force", action="store_true", help="Ignore cached fingerprints and force rebuild all LoRA entries and catalog")
+    p_index.add_argument("--reclassify-other", action="store_true", help="Reclassify only entries in Concept_Other, flagged for manual review, or missing a valid category")
 
     # Subcommand 2: organize.
     p_org = subparsers.add_parser("organize", help="Create category folders from the index and move files")
@@ -93,6 +94,7 @@ def main() -> None:
             llm_model=args.model,
             lang=args.lang,
             force=args.force,
+            reclassify_other=args.reclassify_other,
         )
         report_indexing_result(args.dir, args.catalog)
     elif args.command == "organize":

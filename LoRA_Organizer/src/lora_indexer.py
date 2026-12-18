@@ -20,8 +20,8 @@ from typing import Any
 
 CIVITAI_HASH_API = "https://civitai.com/api/v1/model-versions/by-hash/{}"
 USER_AGENT = "LoRA-Pairing-Tool/0.4 (Read-Only Distiller)"
-INDEXER_SCHEMA_VERSION = "1"
-CATALOG_SCHEMA_VERSION = "1"
+INDEXER_SCHEMA_VERSION = "2"
+CATALOG_SCHEMA_VERSION = "2"
 CATALOG_AGGREGATION_PROMPT = ""
 SUPPORTED_LORA_EXTENSIONS = (".safetensors",)
 SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", ".png")
@@ -34,16 +34,16 @@ WORKSPACE_DIR = ROOT_DIR / "workspace"
 DEFAULT_CATEGORIES_CONFIG: dict[str, Any] = {
     "fallback_category": "Concept_Other",
     "categories": {
-        "Style": "Overall art style, filters, film or rendering texture, realistic or anime transformations, and specific artist aesthetics",
-        "Character": "Specific people or IP characters, facial features, and blended ethnic traits",
-        "Anatomy_Body": "Body part shapes, physique, anatomy, and surface details",
-        "Pose_Action": "Specific actions, body poses, interactions, physical motion, and fluid effects",
-        "Camera_POV": "First-person POV, unusual camera positions, shot scale, and composition",
-        "Clothing": "Clothing, accessories, footwear, headwear, and complete outfits",
-        "Lighting_Scene": "Lighting, color tone, soft-light effects, indoor or outdoor scenes, and backgrounds",
-        "Detail_Enhancer": "General image-quality enhancement, skin texture adjustments, and detail refinement",
-        "Utility_Accel": "Low-step acceleration (Turbo/Distill/8-step), motion or speed sliders (Slider/Booster), and all-in-one utility packs (AIO)",
-        "Concept_Other": "Fallback only. Use when none of the specific categories above applies.",
+        "Style": "Overall visual style, rendering medium, color grading filters, and artist aesthetics (unlike Detail_Enhancer, this alters global look; e.g., anime-to-realistic, film grain filter, ink/Niji style).",
+        "Character": "Specific named people, celebrities, IP characters, or consistent face/identity traits (unlike Anatomy_Body or Clothing, this defines identity; e.g., anime character, actress likeness, Asian mix face).",
+        "Anatomy_Body": "Body proportions, physique, facial/body parts, and anatomical or skin/genital details (unlike Pose_Action motion/interaction; e.g., breast shape, athletic physique, genital detail).",
+        "Pose_Action": "Specific body poses, dynamic motion, interactions between subjects, and fluid/action effects (unlike Anatomy_Body static shape; e.g., POV hand interaction, dancing, explicit sexual actions).",
+        "Camera_POV": "Camera angle, shot framing, viewpoint, and lens perspective (unlike Lighting_Scene environment; e.g., first-person eye-level POV, low-angle shot, close-up framing).",
+        "Clothing": "Outfits, garments, lingerie, footwear, headwear, and wearable accessories (unlike Character identity; e.g., school uniform, latex bodysuit, armor, stockings).",
+        "Lighting_Scene": "Lighting setup, atmosphere, shadows, indoor or outdoor environments, and backgrounds/props (unlike Style global rendering; e.g., rim light, neon street, cozy bedroom).",
+        "Detail_Enhancer": "Image quality/sharpness/texture refinement and positive/negative attribute sliders without changing base style or subject (unlike Style; e.g., skin texture, detail slider, artifact reduction).",
+        "Utility_Accel": "Step-distillation/acceleration, speed or motion boosters, NSFW/censorship unlockers, and multi-purpose all-in-one (AIO) packs (unlike single-focus Style/Pose; e.g., 8-step turbo, motion slider, NSFW unlocker, AIO pack).",
+        "Concept_Other": "Strict last-resort fallback ONLY when metadata is severely missing or genuinely cannot map to any category above. NEVER choose this merely because a LoRA spans multiple categories or is slightly ambiguous.",
     },
 }
 
@@ -495,21 +495,24 @@ def _build_distill_system_prompt(
     fallback_category: str,
     lang: str,
 ) -> str:
-    """Build the system prompt used for single-LoRA LLM distillation."""
+    """Build the stage-1 system prompt used for single-LoRA LLM distillation."""
     allowed_keys = list(categories_map.keys())
     rules_text = "\n".join(f"  - {cat}: {desc}" for cat, desc in categories_map.items())
 
     if lang == "en":
         return (
             "You are a ComfyUI LoRA metadata classification and distillation assistant. "
-            "Analyze the filename, original folder path (folder_hint), and metadata to output a compact structured JSON for workflow pairing. "
+            "Analyze the filename, folder_hint, trigger words, tags, and metadata to output a compact structured JSON for workflow pairing. "
             "Output ONLY valid JSON without Markdown code blocks.\n"
             f"category MUST be one of the following exact keys: {json.dumps(allowed_keys, ensure_ascii=False)}\n"
-            f"Category definitions (prioritize specific categories; avoid {fallback_category} unless strictly necessary):\n"
-            f"{rules_text}\n"
-            "Required JSON fields:\n"
+            "Anti-fallback rule: Determine primary_function FIRST. If a LoRA spans multiple aspects (e.g. anatomy + action, style + lighting, or an AIO/unlocker pack), "
+            f"pick the SINGLE closest specific category for its main effect/purpose (use Utility_Accel for AIO/unlockers/sliders). "
+            f"Do NOT choose {fallback_category} merely because it spans multiple categories or is slightly ambiguous.\n"
+            f"Category definitions:\n{rules_text}\n"
+            "Required JSON fields (in order):\n"
             '- "clean_name": Clean, concise English name without version numbers or clutter\n'
-            '- "category": One of the exact category keys above\n'
+            '- "primary_function": Concise phrase stating the single core visual or technical effect this LoRA controls\n'
+            '- "category": One of the exact category keys above matching primary_function\n'
             '- "is_nsfw": Boolean (true/false), true if adult/NSFW content, otherwise false\n'
             '- "base_model": Standardized base model name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
             '- "trigger_words": List of core trigger words (max 8 items, or empty list [])\n'
@@ -518,13 +521,16 @@ def _build_distill_system_prompt(
         )
     output_language = "Chinese" if lang == "zh" else "English"
     return (
-        "You are a ComfyUI LoRA metadata classification and distillation assistant. Use the filename, original folder path (folder_hint), and metadata to produce compact structured JSON for workflow pairing. Output valid JSON only, without Markdown code fences.\n"
+        "You are a ComfyUI LoRA metadata classification and distillation assistant. Analyze the filename, folder_hint, trigger words, tags, and metadata to produce compact structured JSON for workflow pairing. Output valid JSON only, without Markdown code fences.\n"
         f"category must be exactly one of these keys: {json.dumps(allowed_keys, ensure_ascii=False)}\n"
-        f"Category definitions (prefer specific categories; use {fallback_category} only as a last resort):\n"
-        f"{rules_text}\n"
+        "Anti-fallback rule: Determine primary_function FIRST. If a LoRA spans multiple aspects (for example anatomy + action, style + lighting, or an AIO/unlocker pack), "
+        f"choose the SINGLE closest specific category based on its main visual/technical purpose (use Utility_Accel for AIO/unlockers/sliders). "
+        f"Never choose {fallback_category} merely because a LoRA spans multiple categories or is slightly ambiguous.\n"
+        f"Category definitions:\n{rules_text}\n"
         f"Required JSON fields (write natural-language values in {output_language}):\n"
         '- "clean_name": A clear, concise name without version numbers or clutter\n'
-        '- "category": One of the exact category keys above\n'
+        '- "primary_function": Short phrase describing the single core visual or technical effect controlled by this LoRA\n'
+        '- "category": One of the exact category keys above matching primary_function\n'
         '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
         '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL)\n'
         '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
@@ -533,23 +539,84 @@ def _build_distill_system_prompt(
     )
 
 
+def _build_reclassify_system_prompt(
+    categories_map: dict[str, str],
+    fallback_category: str,
+    lang: str,
+) -> str:
+    """Build the stage-2 re-judgment prompt with fallback_category removed from options."""
+    specific_categories = {k: v for k, v in categories_map.items() if k != fallback_category}
+    specific_keys = list(specific_categories.keys())
+    rules_text = "\n".join(f"  - {cat}: {desc}" for cat, desc in specific_categories.items())
+    output_language = "English" if lang == "en" else "Chinese"
+
+    return (
+        "You are performing a focused stage-2 LoRA category re-classification. "
+        "Your previous pass failed to pick a specific category. Re-evaluate the filename, folder_hint, trigger words, tags, and metadata carefully, "
+        "and assign the SINGLE closest specific category from the list below. Output valid JSON only without Markdown code fences.\n"
+        f"Allowed specific category keys: {json.dumps(specific_keys, ensure_ascii=False)}\n"
+        f"Category boundaries:\n{rules_text}\n"
+        f"Required JSON fields (natural-language values in {output_language}):\n"
+        '- "primary_function": Short phrase stating the core effect or purpose of this LoRA\n'
+        '- "category": Exact key from the allowed specific category list above (pick the closest single fit even if the LoRA spans multiple traits)\n'
+        '- "unclassifiable": Boolean (false by default). Set true ONLY if metadata is severely missing and the LoRA purpose is genuinely impossible to identify\n'
+        '- "reason": Brief reason for the chosen category or why metadata is insufficient to classify'
+    )
+
+
 def _compute_distill_prompt_hash(
     categories_map: dict[str, str],
     fallback_category: str,
     lang: str,
 ) -> str:
-    """Compute a stable SHA-256 hash of the active single-LoRA prompt template."""
+    """Compute a stable SHA-256 hash of the active stage-1 and stage-2 prompt templates."""
     system_prompt = _build_distill_system_prompt(categories_map, fallback_category, lang)
+    reclassify_prompt = _build_reclassify_system_prompt(categories_map, fallback_category, lang)
     user_template_spec = (
         "folder_hint,file_stem,model_name,base_model,nsfw_flag,"
-        "trained_words[:12],tags[:15],hint_weight,notes,description"
+        "trained_words[:12],tags[:15],hint_weight,notes[:400],description[:500]"
     )
     payload = json.dumps(
-        {"system_prompt": system_prompt, "user_template": user_template_spec},
+        {
+            "system_prompt": system_prompt,
+            "reclassify_prompt": reclassify_prompt,
+            "user_template": user_template_spec,
+        },
         sort_keys=True,
         ensure_ascii=False,
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def _call_local_llm_json(
+    endpoint: str,
+    llm_model: str,
+    system_prompt: str,
+    user_payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Send a chat completion request to the local LLM and parse its JSON object response."""
+    req_body = json.dumps({
+        "model": llm_model,
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=req_body,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+        content = result["choices"][0]["message"]["content"].strip()
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+        parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM response is not a JSON object")
+    return parsed
 
 
 def distill_with_local_llm(
@@ -573,42 +640,57 @@ def distill_with_local_llm(
         "model_name": raw_meta.get("model_name"),
         "base_model": raw_meta.get("base_model"),
         "nsfw_flag": raw_meta.get("nsfw", False),
-        "trained_words": raw_meta.get("trained_words", [])[:12],
-        "tags": raw_meta.get("tags", [])[:15],
+        "trained_words": [str(w).strip() for w in (raw_meta.get("trained_words") or []) if str(w).strip()][:12],
+        "tags": [str(t).strip() for t in (raw_meta.get("tags") or []) if str(t).strip()][:15],
         "hint_weight": raw_meta.get("hint_weight", ""),
-        "notes": raw_meta.get("notes", ""),
-        "description": raw_meta.get("description", ""),
+        "notes": str(raw_meta.get("notes") or "")[:400],
+        "description": str(raw_meta.get("description") or "")[:500],
     }
 
-    req_body = json.dumps({
-        "model": llm_model,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-        ],
-    }).encode("utf-8")
-
     endpoint = f"{llm_base_url.rstrip('/')}/chat/completions"
-    req = urllib.request.Request(
-        endpoint,
-        data=req_body,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
-    )
+    card = _call_local_llm_json(endpoint, llm_model, system_prompt, user_payload)
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        content = result["choices"][0]["message"]["content"].strip()
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        card = json.loads(content)
+    specific_categories = {k: v for k, v in categories_map.items() if k != fallback_category}
+    lower_to_specific = {k.lower(): k for k in specific_categories}
 
-    if not isinstance(card, dict):
-        raise ValueError("LLM response is not a JSON object")
+    primary_function = str(card.get("primary_function") or "").strip()
+    raw_cat = str(card.get("category") or "").strip()
+    matched_specific = lower_to_specific.get(raw_cat.lower())
 
-    category = str(card.get("category") or "").strip()
-    if category not in categories_map:
-        category = fallback_category
+    needs_manual_review = False
+    review_reason = ""
+
+    if matched_specific:
+        category = matched_specific
+    else:
+        print(f"  [Reclassify Gate] {rel_path}: stage-1 returned {raw_cat!r}, running stage-2 check...")
+        reclassify_prompt = _build_reclassify_system_prompt(categories_map, fallback_category, lang)
+        reclassify_payload = dict(user_payload)
+        reclassify_payload["stage1_primary_function"] = primary_function
+        reclassify_payload["stage1_raw_category"] = raw_cat
+
+        card2 = _call_local_llm_json(endpoint, llm_model, reclassify_prompt, reclassify_payload)
+        unclassifiable = parse_bool(card2.get("unclassifiable"))
+        raw_cat2 = str(card2.get("category") or "").strip()
+        matched_specific2 = lower_to_specific.get(raw_cat2.lower())
+        stage2_pf = str(card2.get("primary_function") or "").strip()
+        if stage2_pf:
+            primary_function = stage2_pf
+
+        if not unclassifiable and matched_specific2:
+            category = matched_specific2
+        else:
+            category = fallback_category
+            needs_manual_review = True
+            review_reason = str(
+                card2.get("reason")
+                or stage2_pf
+                or (
+                    "Marked unclassifiable in stage 2"
+                    if unclassifiable
+                    else f"Stage 2 returned invalid category: {raw_cat2!r}"
+                )
+            ).strip()
 
     trigger_words = card.get("trigger_words")
     if not isinstance(trigger_words, list):
@@ -623,7 +705,7 @@ def distill_with_local_llm(
 
     is_nsfw = parse_bool(card.get("is_nsfw")) or parse_bool(raw_meta.get("nsfw"))
 
-    return {
+    result_card: dict[str, Any] = {
         "clean_name": str(card.get("clean_name") or raw_meta.get("model_name") or file_stem),
         "category": category,
         "is_nsfw": is_nsfw,
@@ -631,7 +713,13 @@ def distill_with_local_llm(
         "trigger_words": [str(w) for w in trigger_words if w][:8],
         "recommended_weight": str(card.get("recommended_weight") or raw_meta.get("hint_weight") or "0.8"),
         "summary": str(card.get("summary") or ""),
+        "needs_manual_review": needs_manual_review,
     }
+    if primary_function:
+        result_card["primary_function"] = primary_function
+    if needs_manual_review and review_reason:
+        result_card["review_reason"] = review_reason
+    return result_card
 
 
 def _normalize_sha256(value: Any) -> str:
@@ -729,12 +817,32 @@ def _collect_sidecar_hashes(
     return sidecars
 
 
+def _compute_categories_state_hash(
+    categories_map: dict[str, str],
+    fallback_category: str,
+    default_template_path: str | Path = SRC_DIR / "categories.default.json",
+) -> str:
+    """Hash both active categories and categories.default.json so edits to either trigger rebuild."""
+    default_bytes_sha = ""
+    default_file = Path(default_template_path)
+    if default_file.is_file():
+        default_bytes_sha = hashlib.sha256(default_file.read_bytes()).hexdigest()
+    payload = {
+        "active": {"fallback_category": fallback_category, "categories": categories_map},
+        "default_file_sha256": default_bytes_sha,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
 def _compute_source_fingerprint(
     sf_path: Path,
     rel_path: str,
     stat: os.stat_result,
     root: Path,
     prompt_hash: str,
+    categories_hash: str,
     llm_model: str,
     target_lang: str,
     excluded_names: set[str],
@@ -759,6 +867,7 @@ def _compute_source_fingerprint(
         "weight": weight_meta,
         "sidecars": sidecars_list,
         "prompt_hash": prompt_hash,
+        "categories_hash": categories_hash,
         "llm_config": llm_config,
     }
     source_fp = hashlib.sha256(
@@ -776,6 +885,7 @@ def _compute_source_fingerprint(
                 {
                     "schema_version": INDEXER_SCHEMA_VERSION,
                     "prompt_hash": prompt_hash,
+                    "categories_hash": categories_hash,
                     "llm_config": llm_config,
                 },
                 sort_keys=True,
@@ -834,12 +944,34 @@ def _is_valid_catalog_entry(entry: Any) -> bool:
     )
 
 
+def _needs_reclassify_other(
+    entry: Any,
+    categories_map: dict[str, str],
+    fallback_category: str,
+) -> bool:
+    """Return True if an existing entry is fallback/review-flagged/invalid and needs re-classification."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("card"), dict):
+        return True
+    card = entry["card"]
+    cat = str(card.get("category") or "").strip()
+    if not cat or cat not in categories_map:
+        return True
+    if cat.lower() == fallback_category.lower():
+        return True
+    if parse_bool(card.get("needs_manual_review")):
+        return True
+    return False
+
+
 def _detect_rebuild_reason(
     force: bool,
+    reclassify_other: bool,
     rel_path: str,
     old_catalog: dict[str, Any],
     old_part_hashes: dict[str, Any],
     new_part_hashes: dict[str, str],
+    categories_map: dict[str, str],
+    fallback_category: str,
 ) -> str:
     """Describe why a LoRA entry is being rebuilt."""
     if force:
@@ -847,6 +979,8 @@ def _detect_rebuild_reason(
     if rel_path not in old_catalog:
         return "new"
     old_entry = old_catalog.get(rel_path)
+    if reclassify_other and _needs_reclassify_other(old_entry, categories_map, fallback_category):
+        return "reclassify-other"
     if not _is_valid_catalog_entry(old_entry):
         return "missing/invalid fingerprint"
     prev_parts = old_part_hashes.get(rel_path)
@@ -872,6 +1006,7 @@ def build_pairing_catalog(
     lang: str = "zh",
     api_delay: float = 0.35,
     force: bool = False,
+    reclassify_other: bool = False,
 ) -> dict[str, Any]:
     root = Path(lora_dir).resolve()
 
@@ -909,6 +1044,7 @@ def build_pairing_catalog(
     categories_map, fallback_category = load_categories_config(categories_path)
     target_lang = "en" if str(lang).strip().lower().startswith("en") else "zh"
     prompt_hash = _compute_distill_prompt_hash(categories_map, fallback_category, target_lang)
+    categories_hash = _compute_categories_state_hash(categories_map, fallback_category)
 
     old_catalog: dict[str, Any] = {}
     old_catalog_valid = False
@@ -976,6 +1112,7 @@ def build_pairing_catalog(
             stat=stat,
             root=root,
             prompt_hash=prompt_hash,
+            categories_hash=categories_hash,
             llm_model=llm_model,
             target_lang=target_lang,
             excluded_names=excluded_sidecar_names,
@@ -999,11 +1136,15 @@ def build_pairing_catalog(
         if save_ops > 0 and save_ops % 5 == 0:
             save_catalog_files({**pending_old, **new_catalog})
 
-    # Pass 1: Skip unchanged files whose source_fingerprint matches.
+    # Pass 1: Skip unchanged files whose source_fingerprint matches (unless targeted by --reclassify-other).
     for sf_path, rel_path, stat, source_fp, part_hashes in scanned_files:
         cached = old_catalog.get(rel_path) if old_catalog_valid else None
+        reclassify_hit = reclassify_other and _needs_reclassify_other(
+            cached, categories_map, fallback_category
+        )
         if (
             not force
+            and not reclassify_hit
             and _is_valid_catalog_entry(cached)
             and cached.get("lang", "zh") == target_lang
             and cached.get("source_fingerprint") == source_fp
@@ -1105,10 +1246,13 @@ def build_pairing_catalog(
 
         reason = _detect_rebuild_reason(
             force=force,
+            reclassify_other=reclassify_other,
             rel_path=rel_path,
             old_catalog=old_catalog if old_catalog_valid else {},
             old_part_hashes=old_part_hashes,
             new_part_hashes=part_hashes,
+            categories_map=categories_map,
+            fallback_category=fallback_category,
         )
         print(f"[Rebuilding ({target_lang}, {reason})] {rel_path}")
 

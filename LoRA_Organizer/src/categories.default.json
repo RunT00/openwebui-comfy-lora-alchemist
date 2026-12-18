@@ -1,15 +1,15 @@
 {
   "fallback_category": "Concept_Other",
   "categories": {
-    "Style": "Overall art style, filters, film or rendering texture, realistic or anime transformations, and specific artist aesthetics",
-    "Character": "Specific people or IP characters, facial features, and blended ethnic traits",
-    "Anatomy_Body": "Body part shapes, physique, anatomy, and surface details",
-    "Pose_Action": "Specific actions, body poses, interactions, physical motion, and fluid effects",
-    "Camera_POV": "First-person POV, unusual camera positions, shot scale, and composition",
-    "Clothing": "Clothing, accessories, footwear, headwear, and complete outfits",
-    "Lighting_Scene": "Lighting, color tone, soft-light effects, indoor or outdoor scenes, and backgrounds",
-    "Detail_Enhancer": "General image-quality enhancement, skin texture adjustments, and detail refinement",
-    "Utility_Accel": "Low-step acceleration (Turbo/Distill/8-step), motion or speed sliders (Slider/Booster), and all-in-one utility packs (AIO)",
-    "Concept_Other": "Fallback only. Use when none of the specific categories above applies."
+    "Style": "Overall visual style, rendering medium, color grading filters, and artist aesthetics (unlike Detail_Enhancer, this alters global look; e.g., anime-to-realistic, film grain filter, ink/Niji style).",
+    "Character": "Specific named people, celebrities, IP characters, or consistent face/identity traits (unlike Anatomy_Body or Clothing, this defines identity; e.g., anime character, actress likeness, Asian mix face).",
+    "Anatomy_Body": "Body proportions, physique, facial/body parts, and anatomical or skin/genital details (unlike Pose_Action motion/interaction; e.g., breast shape, athletic physique, genital detail).",
+    "Pose_Action": "Specific body poses, dynamic motion, interactions between subjects, and fluid/action effects (unlike Anatomy_Body static shape; e.g., POV hand interaction, dancing, explicit sexual actions).",
+    "Camera_POV": "Camera angle, shot framing, viewpoint, and lens perspective (unlike Lighting_Scene environment; e.g., first-person eye-level POV, low-angle shot, close-up framing).",
+    "Clothing": "Outfits, garments, lingerie, footwear, headwear, and wearable accessories (unlike Character identity; e.g., school uniform, latex bodysuit, armor, stockings).",
+    "Lighting_Scene": "Lighting setup, atmosphere, shadows, indoor or outdoor environments, and backgrounds/props (unlike Style global rendering; e.g., rim light, neon street, cozy bedroom).",
+    "Detail_Enhancer": "Image quality/sharpness/texture refinement and positive/negative attribute sliders without changing base style or subject (unlike Style; e.g., skin texture, detail slider, artifact reduction).",
+    "Utility_Accel": "Step-distillation/acceleration, speed or motion boosters, NSFW/censorship unlockers, and multi-purpose all-in-one (AIO) packs (unlike single-focus Style/Pose; e.g., 8-step turbo, motion slider, NSFW unlocker, AIO pack).",
+    "Concept_Other": "Strict last-resort fallback ONLY when metadata is severely missing or genuinely cannot map to any category above. NEVER choose this merely because a LoRA spans multiple categories or is slightly ambiguous."
   }
 }
