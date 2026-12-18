@@ -92,17 +92,97 @@ if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
 )
 
-(
-    echo @echo off
-    echo set "LORA_DIR=%LORA_DIR%"
-    echo set "LLM_URL=%LLM_URL%"
-    echo set "LLM_MODEL=%LLM_MODEL%"
-    if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
-) > "%CONFIG_FILE%"
+call :save_config
+goto :main_menu
 
+:settings_menu
+set "CLI_LORA_DIR=%LORA_DIR%"
+if "%CLI_LORA_DIR:~-1%"=="\" set "CLI_LORA_DIR=%CLI_LORA_DIR%."
+cls
+echo ============================================================
+echo   Settings (Saved to workspace\user_config.bat)
+echo ============================================================
+echo   [1] LoRA Directory : %LORA_DIR%
+echo   [2] Local LLM API  : %LLM_URL%
+echo   [3] Local LLM Model: %LLM_MODEL%
+if defined CIVITAI_API_KEY (
+    echo   [4] Civitai Key    : Configured
+) else (
+    echo   [4] Civitai Key    : Not set ^(optional^)
+)
+echo   [5] Re-run Full Setup Wizard
+echo   [0] Back to Main Menu
+echo ============================================================
 echo.
-echo [Success] Configuration saved to %CONFIG_FILE%!
-timeout /t 1 >nul
+set "SET_CHOICE="
+set /p "SET_CHOICE=Enter a number [0-5] and press Enter: "
+
+if "%SET_CHOICE%"=="1" goto :edit_lora_dir
+if "%SET_CHOICE%"=="2" goto :edit_llm_url
+if "%SET_CHOICE%"=="3" goto :edit_llm_model
+if "%SET_CHOICE%"=="4" goto :edit_civitai_key
+if "%SET_CHOICE%"=="5" goto :setup_wizard
+if "%SET_CHOICE%"=="0" goto :main_menu
+goto :settings_menu
+
+:edit_lora_dir
+echo.
+set "INPUT_DIR="
+set /p "INPUT_DIR=New LoRA folder path (Press Enter to keep current): "
+if not defined INPUT_DIR goto :settings_menu
+set "CAND_DIR=%INPUT_DIR:"=%"
+if not defined CAND_DIR goto :settings_menu
+if "%CAND_DIR:~-1%"=="\" if not "%CAND_DIR:~-2%"==":\" set "CAND_DIR=%CAND_DIR:~0,-1%"
+if not defined CAND_DIR goto :settings_menu
+set "CHECK_DIR=%CAND_DIR%"
+if not "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR%\"
+if not exist "%CHECK_DIR%." (
+    echo.
+    echo [Error] Directory not found: "%CAND_DIR%"
+    pause
+    goto :settings_menu
+)
+set "LORA_DIR=%CAND_DIR%"
+call :save_config
+goto :settings_menu
+
+:edit_llm_url
+echo.
+set "INPUT_URL="
+set /p "INPUT_URL=New Local LLM API URL (Press Enter to keep %LLM_URL%): "
+if defined INPUT_URL set "INPUT_URL=%INPUT_URL:"=%"
+if not defined INPUT_URL goto :settings_menu
+set "LLM_URL=%INPUT_URL%"
+call :save_config
+goto :settings_menu
+
+:edit_llm_model
+echo.
+set "INPUT_MODEL="
+set /p "INPUT_MODEL=New Local LLM Model Name (Press Enter to keep %LLM_MODEL%): "
+if defined INPUT_MODEL set "INPUT_MODEL=%INPUT_MODEL:"=%"
+if not defined INPUT_MODEL goto :settings_menu
+set "LLM_MODEL=%INPUT_MODEL%"
+call :save_config
+goto :settings_menu
+
+:edit_civitai_key
+echo.
+set "INPUT_CIVITAI_KEY="
+if defined CIVITAI_API_KEY (
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to keep current, or type CLEAR to remove): "
+) else (
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, helps fetch NSFW metadata; press Enter to skip): "
+)
+if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if not defined INPUT_CIVITAI_KEY goto :settings_menu
+if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
+    set "CIVITAI_API_KEY="
+) else (
+    set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
+)
+call :save_config
+goto :settings_menu
 
 :main_menu
 set "CLI_LORA_DIR=%LORA_DIR%"
@@ -135,7 +215,7 @@ if "%CHOICE%"=="1" goto :step_index_only
 if "%CHOICE%"=="2" goto :step_preview_organize
 if "%CHOICE%"=="3" goto :step_apply_organize
 if "%CHOICE%"=="4" goto :step_undo
-if "%CHOICE%"=="5" goto :setup_wizard
+if "%CHOICE%"=="5" goto :settings_menu
 if "%CHOICE%"=="0" exit /b 0
 goto :main_menu
 
@@ -173,6 +253,18 @@ goto :main_menu
 
 :step_apply_organize
 cls
+echo Generating folder reorganization preview before moving files...
+echo ------------------------------------------------------------
+"%PYTHON_EXE%" src\cli.py organize --dir "%CLI_LORA_DIR%"
+if %errorlevel% neq 0 (
+    echo ------------------------------------------------------------
+    echo.
+    echo [Error] Could not generate reorganization preview. Build the index with [1] first.
+    pause
+    goto :main_menu
+)
+echo ------------------------------------------------------------
+echo.
 echo [Warning] This will physically move your LoRAs and sidecar files into new category folders.
 echo (If you prefer keeping your current folder layout, cancel now; the pairing tool works without moving files.)
 echo (A rollback manifest will be saved so you can undo this anytime via option [4].)
@@ -195,3 +287,16 @@ echo.
 echo.
 pause
 goto :main_menu
+
+:save_config
+(
+    echo @echo off
+    echo set "LORA_DIR=%LORA_DIR%"
+    echo set "LLM_URL=%LLM_URL%"
+    echo set "LLM_MODEL=%LLM_MODEL%"
+    if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
+) > "%CONFIG_FILE%"
+echo.
+echo [Success] Configuration saved to %CONFIG_FILE%!
+timeout /t 1 >nul
+goto :eof

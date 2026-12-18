@@ -91,17 +91,97 @@ if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
 )
 
-(
-    echo @echo off
-    echo set "LORA_DIR=%LORA_DIR%"
-    echo set "LLM_URL=%LLM_URL%"
-    echo set "LLM_MODEL=%LLM_MODEL%"
-    if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
-) > "%CONFIG_FILE%"
+call :save_config
+goto :main_menu
 
+:settings_menu
+set "CLI_LORA_DIR=%LORA_DIR%"
+if "%CLI_LORA_DIR:~-1%"=="\" set "CLI_LORA_DIR=%CLI_LORA_DIR%."
+cls
+echo ============================================================
+echo   修改配置（将保存至 workspace\user_config.bat）
+echo ============================================================
+echo   [1] LoRA 目录      : %LORA_DIR%
+echo   [2] 本地模型 API   : %LLM_URL%
+echo   [3] 本地模型名称   : %LLM_MODEL%
+if defined CIVITAI_API_KEY (
+    echo   [4] Civitai Key    : 已配置
+) else (
+    echo   [4] Civitai Key    : 未配置 ^(可选^)
+)
+echo   [5] 重新运行完整配置向导
+echo   [0] 返回主菜单
+echo ============================================================
 echo.
-echo [成功] 配置已保存至 %CONFIG_FILE%！
-timeout /t 1 >nul
+set "SET_CHOICE="
+set /p "SET_CHOICE=请输入要修改的项目编号 [0-5]: "
+
+if "%SET_CHOICE%"=="1" goto :edit_lora_dir
+if "%SET_CHOICE%"=="2" goto :edit_llm_url
+if "%SET_CHOICE%"=="3" goto :edit_llm_model
+if "%SET_CHOICE%"=="4" goto :edit_civitai_key
+if "%SET_CHOICE%"=="5" goto :setup_wizard
+if "%SET_CHOICE%"=="0" goto :main_menu
+goto :settings_menu
+
+:edit_lora_dir
+echo.
+set "INPUT_DIR="
+set /p "INPUT_DIR=请输入新的 LoRA 文件夹路径 (直接回车保留当前设置): "
+if not defined INPUT_DIR goto :settings_menu
+set "CAND_DIR=%INPUT_DIR:"=%"
+if not defined CAND_DIR goto :settings_menu
+if "%CAND_DIR:~-1%"=="\" if not "%CAND_DIR:~-2%"==":\" set "CAND_DIR=%CAND_DIR:~0,-1%"
+if not defined CAND_DIR goto :settings_menu
+set "CHECK_DIR=%CAND_DIR%"
+if not "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR%\"
+if not exist "%CHECK_DIR%." (
+    echo.
+    echo [错误] 找不到该文件夹: "%CAND_DIR%"
+    pause
+    goto :settings_menu
+)
+set "LORA_DIR=%CAND_DIR%"
+call :save_config
+goto :settings_menu
+
+:edit_llm_url
+echo.
+set "INPUT_URL="
+set /p "INPUT_URL=请输入新的本地模型 API 地址 (直接回车保留 %LLM_URL%): "
+if defined INPUT_URL set "INPUT_URL=%INPUT_URL:"=%"
+if not defined INPUT_URL goto :settings_menu
+set "LLM_URL=%INPUT_URL%"
+call :save_config
+goto :settings_menu
+
+:edit_llm_model
+echo.
+set "INPUT_MODEL="
+set /p "INPUT_MODEL=请输入新的本地模型名称 (直接回车保留 %LLM_MODEL%): "
+if defined INPUT_MODEL set "INPUT_MODEL=%INPUT_MODEL:"=%"
+if not defined INPUT_MODEL goto :settings_menu
+set "LLM_MODEL=%INPUT_MODEL%"
+call :save_config
+goto :settings_menu
+
+:edit_civitai_key
+echo.
+set "INPUT_CIVITAI_KEY="
+if defined CIVITAI_API_KEY (
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，直接回车保留当前配置，输入 CLEAR 清除): "
+) else (
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，用于拉取 NSFW 元数据，直接回车跳过): "
+)
+if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if not defined INPUT_CIVITAI_KEY goto :settings_menu
+if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
+    set "CIVITAI_API_KEY="
+) else (
+    set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
+)
+call :save_config
+goto :settings_menu
 
 :main_menu
 set "CLI_LORA_DIR=%LORA_DIR%"
@@ -134,7 +214,7 @@ if "%CHOICE%"=="1" goto :step_index_only
 if "%CHOICE%"=="2" goto :step_preview_organize
 if "%CHOICE%"=="3" goto :step_apply_organize
 if "%CHOICE%"=="4" goto :step_undo
-if "%CHOICE%"=="5" goto :setup_wizard
+if "%CHOICE%"=="5" goto :settings_menu
 if "%CHOICE%"=="0" exit /b 0
 goto :main_menu
 
@@ -172,6 +252,18 @@ goto :main_menu
 
 :step_apply_organize
 cls
+echo 正在生成移动预览（以下文件将被移动到对应分类目录）...
+echo ------------------------------------------------------------
+"%PYTHON_EXE%" src\cli.py organize --dir "%CLI_LORA_DIR%"
+if %errorlevel% neq 0 (
+    echo ------------------------------------------------------------
+    echo.
+    echo [异常] 无法生成移动预览，请先运行菜单 [1] 构建索引。
+    pause
+    goto :main_menu
+)
+echo ------------------------------------------------------------
+echo.
 echo [警告] 此操作将创建分类文件夹，并物理移动 LoRA 及同名前缀的配套文件。
 echo （如你习惯保持原有文件夹结构，请按 N 取消，直接退出即可，不影响搭配工具使用）
 echo （执行后会自动保存回滚日志，随时可通过菜单 [4] 一键还原）
@@ -194,3 +286,16 @@ echo.
 echo.
 pause
 goto :main_menu
+
+:save_config
+(
+    echo @echo off
+    echo set "LORA_DIR=%LORA_DIR%"
+    echo set "LLM_URL=%LLM_URL%"
+    echo set "LLM_MODEL=%LLM_MODEL%"
+    if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
+) > "%CONFIG_FILE%"
+echo.
+echo [成功] 配置已保存至 %CONFIG_FILE%！
+timeout /t 1 >nul
+goto :eof
