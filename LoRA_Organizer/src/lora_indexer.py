@@ -836,19 +836,16 @@ def _compute_categories_state_hash(
     ).hexdigest()
 
 
-def _compute_source_fingerprint(
+def _build_entry_fingerprint_from_config(
     sf_path: Path,
     rel_path: str,
     stat: os.stat_result,
     root: Path,
-    prompt_hash: str,
-    categories_hash: str,
-    llm_model: str,
-    target_lang: str,
+    config_snapshot: dict[str, Any],
     excluded_names: set[str],
     excluded_paths: set[Path],
 ) -> tuple[str, dict[str, str]]:
-    """Compute a deterministic source_fingerprint and component hashes for a LoRA entry."""
+    """Compute source_fingerprint and component hashes using a saved config_snapshot."""
     weight_meta = {
         "rel_path": rel_path,
         "size": stat.st_size,
@@ -856,19 +853,13 @@ def _compute_source_fingerprint(
         "edge_sha256": compute_edge_sha256(sf_path),
     }
     sidecars_list = _collect_sidecar_hashes(sf_path, root, excluded_names, excluded_paths)
-    llm_config = {
-        "model": llm_model,
-        "lang": target_lang,
-        "temperature": 0.1,
-        "response_format": "json_object",
-    }
     fp_payload = {
-        "schema_version": INDEXER_SCHEMA_VERSION,
+        "schema_version": config_snapshot["schema_version"],
         "weight": weight_meta,
         "sidecars": sidecars_list,
-        "prompt_hash": prompt_hash,
-        "categories_hash": categories_hash,
-        "llm_config": llm_config,
+        "prompt_hash": config_snapshot["prompt_hash"],
+        "categories_hash": config_snapshot["categories_hash"],
+        "llm_config": config_snapshot["llm_config"],
     }
     source_fp = hashlib.sha256(
         json.dumps(fp_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -883,10 +874,10 @@ def _compute_source_fingerprint(
         "config": hashlib.sha256(
             json.dumps(
                 {
-                    "schema_version": INDEXER_SCHEMA_VERSION,
-                    "prompt_hash": prompt_hash,
-                    "categories_hash": categories_hash,
-                    "llm_config": llm_config,
+                    "schema_version": config_snapshot["schema_version"],
+                    "prompt_hash": config_snapshot["prompt_hash"],
+                    "categories_hash": config_snapshot["categories_hash"],
+                    "llm_config": config_snapshot["llm_config"],
                 },
                 sort_keys=True,
                 ensure_ascii=False,
@@ -894,6 +885,41 @@ def _compute_source_fingerprint(
         ).hexdigest(),
     }
     return source_fp, part_hashes
+
+
+def _compute_source_fingerprint(
+    sf_path: Path,
+    rel_path: str,
+    stat: os.stat_result,
+    root: Path,
+    prompt_hash: str,
+    categories_hash: str,
+    llm_model: str,
+    target_lang: str,
+    excluded_names: set[str],
+    excluded_paths: set[Path],
+) -> tuple[str, dict[str, str]]:
+    """Compute a deterministic source_fingerprint and component hashes for a LoRA entry."""
+    config_snapshot = {
+        "schema_version": INDEXER_SCHEMA_VERSION,
+        "prompt_hash": prompt_hash,
+        "categories_hash": categories_hash,
+        "llm_config": {
+            "model": llm_model,
+            "lang": target_lang,
+            "temperature": 0.1,
+            "response_format": "json_object",
+        },
+    }
+    return _build_entry_fingerprint_from_config(
+        sf_path=sf_path,
+        rel_path=rel_path,
+        stat=stat,
+        root=root,
+        config_snapshot=config_snapshot,
+        excluded_names=excluded_names,
+        excluded_paths=excluded_paths,
+    )
 
 
 def _compute_catalog_fingerprint(
@@ -1032,6 +1058,7 @@ def build_pairing_catalog(
             {
                 "catalog_schema_version": CATALOG_SCHEMA_VERSION,
                 "catalog_fingerprint": catalog_fp,
+                "config_snapshot": config_snapshot,
                 "entries": [[k, fp] for k, fp in sorted(entry_pairs, key=lambda item: item[0])],
                 "entry_parts": entry_parts,
             },
@@ -1045,6 +1072,17 @@ def build_pairing_catalog(
     target_lang = "en" if str(lang).strip().lower().startswith("en") else "zh"
     prompt_hash = _compute_distill_prompt_hash(categories_map, fallback_category, target_lang)
     categories_hash = _compute_categories_state_hash(categories_map, fallback_category)
+    config_snapshot = {
+        "schema_version": INDEXER_SCHEMA_VERSION,
+        "prompt_hash": prompt_hash,
+        "categories_hash": categories_hash,
+        "llm_config": {
+            "model": llm_model,
+            "lang": target_lang,
+            "temperature": 0.1,
+            "response_format": "json_object",
+        },
+    }
 
     old_catalog: dict[str, Any] = {}
     old_catalog_valid = False
@@ -1358,6 +1396,8 @@ def build_pairing_catalog(
             _write_bytes_atomic(categories_mirror_file, cat_payload)
         except OSError as e:
             categories_mirror_error = e
+        save_state_file(catalog_fp, entry_pairs, new_part_hashes)
+    elif old_state.get("config_snapshot") != config_snapshot:
         save_state_file(catalog_fp, entry_pairs, new_part_hashes)
 
     print(
