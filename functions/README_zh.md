@@ -1,4 +1,4 @@
-[English](./README.md) | [Chinese](./README_ZH.md)
+[English](./README.md) | [Chinese](./README_zh.md)
 
 # Open WebUI 函数（Functions）
 
@@ -17,4 +17,4 @@
 - 保存后记得**打开右侧启用开关**，再点击**齿轮图标（设置 / Valves）**核对 `COMFYUI_URL` 或 `SUMMARY_API_URL`（Open WebUI 运行在 Docker 中时请使用 `http://host.docker.internal:...`）。
 - 如果你的对话后端未暴露 `num_ctx`，请在 `context_compression_filter.py` 的 `CONTEXT_WINDOW_OVERRIDE` 中填入模型的上下文 Token 上限。
 
-[← 返回根目录 README](../README_ZH.md)
+[← 返回根目录 README](../README_zh.md)

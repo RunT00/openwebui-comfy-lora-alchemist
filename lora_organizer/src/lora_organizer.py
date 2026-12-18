@@ -1,5 +1,5 @@
 """
-LoRA_Organizer - Local LoRA metadata indexer and organizer
+lora_organizer - Local LoRA metadata indexer and organizer
 Author: RunT00
 Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
 License: MIT

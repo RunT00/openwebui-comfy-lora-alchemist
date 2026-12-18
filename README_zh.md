@@ -1,4 +1,4 @@
-[English](./README.md) | [简体中文](./README_ZH.md)
+[English](./README.md) | [简体中文](./README_zh.md)
 
 # OpenWebUI Comfy LoRA Alchemist
 
@@ -22,18 +22,18 @@
 ├── functions/        # Open WebUI 函数（上下文动态压缩、定期清显存）
 ├── models/           # 开箱即用的模型预设（导入后自动绑定好提示词与工具）
 ├── prompts/          # 快捷斜杠指令预设（如 /handoff 对话状态交接）
-├── LoRA_Organizer/   # 本地 LoRA 元数据蒸馏与索引构建工具（可选物理整理）
+├── lora_organizer/   # 本地 LoRA 元数据蒸馏与索引构建工具（可选物理整理）
 ├── docs/             # 进阶指南、参考文档与提示词示例
 ├── userscripts/      # 油猴/暴力猴浏览器辅助脚本
 ├── AGENTS.md         # AI 编程助手自动配置指南
 ├── requirements.txt  # Python 依赖列表
 ├── README.md
-├── README_ZH.md
+├── README_zh.md
 └── LICENSE
 
 ```
 
-子目录索引：[functions/README_ZH.md](functions/README_ZH.md) · [tools/README_ZH.md](tools/README_ZH.md) · [userscripts/README_ZH.md](userscripts/README_ZH.md)
+子目录索引：[functions/README_zh.md](functions/README_zh.md) · [tools/README_zh.md](tools/README_zh.md) · [userscripts/README_zh.md](userscripts/README_zh.md)
 
 ---
 
@@ -41,7 +41,7 @@
 
 - **Open WebUI**：推荐 `>= 0.14.0`（插件头部声明为 `0.4.0`）。
 - **ComfyUI**：保持运行且可被 Open WebUI 访问，并自行准备 API 格式工作流 JSON 与模型/LoRA 权重（Docker 网络配置见第一步）。
-- **Python**：宿主机需 `>= 3.10` 以运行 `LoRA_Organizer/`（仅使用标准库）。
+- **Python**：宿主机需 `>= 3.10` 以运行 `lora_organizer/`（仅使用标准库）。
 - **依赖包**：在 Open WebUI 的 Python 环境中安装 [`requirements.txt`](requirements.txt)（宿主机原生安装执行 `python -m pip install -r requirements.txt`，Docker 部署执行 `docker exec -it open-webui pip install requests Pillow pydantic`）。
 - **LLM / 视觉接口**：需准备 OpenAI 兼容端点（如 Ollama），用于元数据索引、自动摘要与图像自检。
 - **用户脚本（可选）**：Tampermonkey 或 Violentmonkey 浏览器扩展。
@@ -92,7 +92,7 @@ services:
 
 这一步让大模型看懂你本地有哪些 LoRA、该用什么触发词和权重，**全程不会移动或重命名你原有的任何 LoRA 文件**：
 
-1. 进入 `LoRA_Organizer/` 目录，双击运行 **`LoRA_Organizer_ZH.bat`**（英文系统可运行 `LoRA_Organizer_EN.bat`）。
+1. 进入 `lora_organizer/` 目录，双击运行 **`lora_organizer_zh.bat`**（英文系统可运行 `lora_organizer_en.bat`）。
 2. 按提示填入宿主机的 LoRA 根目录路径（例如 `D:\ComfyUI\models\loras`）、本地大模型 API 地址（如 Ollama 的 `http://127.0.0.1:11434/v1`），以及可选的 `CIVITAI_API_KEY`（用于拉取 NSFW/受限模型的 Civitai 元数据，留空直接回车跳过，后续也可随时通过菜单 `[5]` 修改或清除）。
 3. 选择 **`[1] 构建 / 更新 LoRA 搭配索引`**。
 4. 完成后，程序会在你的 `loras` 根目录下自动生成隐藏索引文件 **`.pairing_catalog.json`**。由于第一步已经把该目录挂载到了容器的 `/loras`，Open WebUI 生图工具会自动读取它。
@@ -285,7 +285,7 @@ services:
   * **默认情况（工作流里只有一个 LoRA 加载器）**：直接留 `"*"` 不用改，意思是“不管挑中哪个 LoRA，统统塞进这一个节点”。
   * **进阶情况（同一个工作流里放了多个 LoRA 加载器）**：比如一个工作流同时接了 `Flux` 和 `SDXL` 两个加载器，或者 `Wan2.2` 分了高噪、低噪两个加载器，才需要把 `"*"` 换成具体名字来分开加载：
     1. **写文件夹路径（最直观）**：直接填 `ComfyUI/models/loras/` 下面的子文件夹路径（如 `"Flux/"` 或 `"wan2.2/high_noise/"`）。放在该文件夹里的 LoRA 会自动进对应节点（如果同时写了父文件夹和子文件夹，优先匹配更具体的子文件夹）。
-    2. **写底模名字（没整理文件夹时用）**：如果你把几百个 LoRA 全堆在根目录没建文件夹，只要跑过 `LoRA_Organizer` 建了索引，直接填底模名（如 `"Illustrious"`、`"Flux.1 D"`）也能自动分开加载。
+    2. **写底模名字（没整理文件夹时用）**：如果你把几百个 LoRA 全堆在根目录没建文件夹，只要跑过 `lora_organizer` 建了索引，直接填底模名（如 `"Illustrious"`、`"Flux.1 D"`）也能自动分开加载。
     3. **建议在最后保留一个 `"*"`**：用来兜底，防止没匹配上的 LoRA 找不到节点。
 
 #### 示例代码（不推荐）

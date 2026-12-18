@@ -235,7 +235,7 @@ echo.
 echo [Done] The original LoRA folder structure has been preserved.
 echo [Open WebUI] Mirror index target: %LORA_DIR%\.pairing_catalog.json
 echo Check the CLI report above for sync status. After sync, mount this folder at /loras.
-echo No LoRA_Organizer/workspace mount is required.
+echo No lora_organizer/workspace mount is required.
 echo Use indexed LoRAs in Open WebUI after the mirror sync succeeds.
 pause
 goto :main_menu

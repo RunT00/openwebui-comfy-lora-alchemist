@@ -1,4 +1,4 @@
-[English](./README.md) | [简体中文](./README_ZH.md)
+[English](./README.md) | [简体中文](./README_zh.md)
 
 # 浏览器用户脚本（Userscripts）
 
@@ -17,4 +17,4 @@
 - 在浏览器中安装 **Tampermonkey** 或 **Violentmonkey**（Chromium 内核浏览器需在扩展设置中开启 **允许用户脚本（Allow User Scripts）** 并允许访问你的 Open WebUI 站点），新建脚本并粘贴 `.user.js` 内容即可。
 - 所有脚本默认仅对 `http://localhost:3000/*` 与 `http://127.0.0.1:8080/*` 生效；若你的 Open WebUI 使用其他地址或端口，请在脚本头部补充一条 `// @match`。
 
-[← 返回根目录 README](../README_ZH.md)
+[← 返回根目录 README](../README_zh.md)

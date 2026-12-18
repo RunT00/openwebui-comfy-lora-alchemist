@@ -1636,7 +1636,7 @@ class Tools:
 
             payload = {
                 "mode": "fallback_raw_list",
-                "note": "pairing_catalog.json was not found; showing raw ComfyUI directory entries. Run LoRA_Organizer to unlock distilled summaries, NSFW filtering, and automatic trigger word injection.",
+                "note": "pairing_catalog.json was not found; showing raw ComfyUI directory entries. Run lora_organizer to unlock distilled summaries, NSFW filtering, and automatic trigger word injection.",
                 "active_workflow": wf_name,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,

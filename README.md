@@ -1,4 +1,4 @@
-[English](./README.md) | [Chinese](./README_ZH.md)
+[English](./README.md) | [Chinese](./README_zh.md)
 
 # OpenWebUI Comfy LoRA Alchemist
 
@@ -7,7 +7,7 @@
 The repository includes:
 - **ComfyUI Image Generator & LoRA Pairing Tool**: Pairs LoRAs from a distilled index, auto-injects trigger words, and imports/exports `.recipe.json` files.
 - **Visual Self-Inspection Tool**: Checks generated images for anatomy/limb defects and performs at most one seed-locked surgical retry.
-- **Local LoRA Indexer (`LoRA_Organizer`)**: Extracts summaries, trigger words, and recommended weights into a hidden `.pairing_catalog.json` **without moving or renaming your existing LoRA folders**.
+- **Local LoRA Indexer (`lora_organizer`)**: Extracts summaries, trigger words, and recommended weights into a hidden `.pairing_catalog.json` **without moving or renaming your existing LoRA folders**.
 - **Context Compression Filter & VRAM Auto-Cleaner**: Keeps multi-turn image sessions fast and prevents out-of-memory crashes.
 
 > **Disclaimer**: No ComfyUI workflows or model weights are included. Python tools and functions run with server permissions—review the source code before installing.
@@ -22,13 +22,13 @@ The repository includes:
 ├── functions/        # Open WebUI functions (context compression, VRAM auto-cleaner)
 ├── models/           # Ready-to-import Model Presets (English & Chinese UI)
 ├── prompts/          # Slash-command prompt presets (/handoff session summary)
-├── LoRA_Organizer/   # Local LoRA metadata indexer and optional folder organizer
+├── lora_organizer/   # Local LoRA metadata indexer and optional folder organizer
 ├── docs/             # Guides, reference docs, and prompt examples
 ├── userscripts/      # Tampermonkey / Violentmonkey browser helpers
 ├── AGENTS.md         # Instructions for AI coding assistants
 ├── requirements.txt  # External Python dependencies
 ├── README.md
-├── README_ZH.md
+├── README_zh.md
 └── LICENSE
 
 ```
@@ -41,7 +41,7 @@ Directory indexes: [functions/README.md](functions/README.md) · [tools/README.m
 
 - **Open WebUI**: `>= 0.14.0` recommended (plugin headers declare `0.4.0`).
 - **ComfyUI**: Running and reachable from Open WebUI, with your own API-format workflow JSON and model/LoRA weights (see Step 1 for Docker networking).
-- **Python**: `>= 3.10` on the host for `LoRA_Organizer/` (standard library only).
+- **Python**: `>= 3.10` on the host for `lora_organizer/` (standard library only).
 - **Dependencies**: Install [`requirements.txt`](requirements.txt) in Open WebUI's Python environment (`python -m pip install -r requirements.txt` for native installs, or `docker exec -it open-webui pip install requests Pillow pydantic` for Docker).
 - **LLM / Vision API**: An OpenAI-compatible endpoint (e.g., Ollama) for metadata indexing, auto-summary, and image inspection.
 - **Userscripts (optional)**: Tampermonkey or Violentmonkey browser extension.
@@ -92,7 +92,7 @@ services:
 
 Building an index lets the LLM browse clean summaries, trigger words, and recommended weights **without moving or renaming any files on disk**:
 
-1. Open `LoRA_Organizer/` and run **`LoRA_Organizer_EN.bat`** (or `LoRA_Organizer_ZH.bat` for Chinese).
+1. Open `lora_organizer/` and run **`lora_organizer_en.bat`** (or `lora_organizer_zh.bat` for Chinese).
 2. Enter your host LoRA root folder (e.g., `D:\ComfyUI\models\loras`), your local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`), and optionally your `CIVITAI_API_KEY` (helps fetch NSFW/restricted metadata; press Enter to skip, or update anytime via menu `[5]`).
 3. Choose **`[1] Build / Update LoRA Pairing Index`**.
 4. The tool writes a hidden **`.pairing_catalog.json`** file in your `loras` root folder. Because that folder is mounted at `/loras`, the image tool detects it automatically.
@@ -285,7 +285,7 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
   * **Default (single LoRA loader in your workflow)**: Keep `"*"` as-is. It means **"send every selected LoRA to this one loader node."**
   * **Advanced (multiple LoRA loaders in one workflow)**: Only replace `"*"` if a single workflow has separate loader nodes (for example, one loader for `Flux` and another for `SDXL`, or separate `high_noise` and `low_noise` loaders for `Wan2.2`):
     1. **Use folder paths (most intuitive)**: Enter the subfolder path relative to `ComfyUI/models/loras/` (e.g., `"Flux/"` or `"wan2.2/high_noise/"`). Any LoRA inside that folder goes to the specified node (more specific subfolders take priority over parent folders).
-    2. **Use base model names (if you don't use folders)**: If all your LoRAs sit unsorted in the root folder, as long as you built the `LoRA_Organizer` index, you can enter the base model name instead (e.g., `"Illustrious"` or `"Flux.1 D"`).
+    2. **Use base model names (if you don't use folders)**: If all your LoRAs sit unsorted in the root folder, as long as you built the `lora_organizer` index, you can enter the base model name instead (e.g., `"Illustrious"` or `"Flux.1 D"`).
     3. **Keep a `"*"` entry at the end** as a fallback so any unmatched LoRA still has a node to load into.
 
 #### Example Code (Not Recommended)

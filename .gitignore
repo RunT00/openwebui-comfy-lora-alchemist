@@ -27,7 +27,7 @@ workflows/*.json
 Thumbs.db
 
 # LoRA Organizer workspace and local mirror index
-LoRA_Organizer/workspace/
+lora_organizer/workspace/
 **/.pairing_catalog.json
 **/pairing_catalog.json
 **/pairing_catalog.state.json

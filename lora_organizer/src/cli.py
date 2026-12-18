@@ -1,5 +1,5 @@
 """
-LoRA_Organizer - Local LoRA metadata indexer and organizer
+lora_organizer - Local LoRA metadata indexer and organizer
 Author: RunT00
 Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
 License: MIT
@@ -39,7 +39,7 @@ def report_indexing_result(lora_dir: str | Path, catalog_path: str | Path) -> No
         print(
             "[Open WebUI] The original LoRA files and folders were left unchanged. "
             f"The mirror index is synced at {mirror_file}. Mount this directory at /loras; "
-            "you do not need to mount LoRA_Organizer/workspace."
+            "you do not need to mount lora_organizer/workspace."
         )
     else:
         print(

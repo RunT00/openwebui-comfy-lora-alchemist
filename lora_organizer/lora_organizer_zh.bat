@@ -234,7 +234,7 @@ echo.
 echo [完成] 原 LoRA 文件及目录结构均已保留。
 echo [Open WebUI] 镜像索引目标：%LORA_DIR%\.pairing_catalog.json
 echo 请检查上方命令行输出确认同步状态；同步成功后将此目录挂载到 /loras。
-echo 无需挂载 LoRA_Organizer/workspace。
+echo 无需挂载 lora_organizer/workspace。
 echo 镜像索引同步成功后，即可在 Open WebUI 生图工具中使用 LoRA。
 pause
 goto :main_menu

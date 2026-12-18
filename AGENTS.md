@@ -4,12 +4,12 @@
 - After modifying Python files, verify syntax with `python -m py_compile <file>` (or `python3 -m py_compile <file>` depending on the environment).
 - Do not rename workflow JSON files or modify Docker / `compose.yaml` or unrelated features unless explicitly requested.
 - Prefer `str` (default `""`) for optional blank Open WebUI Valves fields to avoid UI validation errors when cleared.
-- Update both `README.md` and `README_ZH.md` for any user-facing feature or Valve change.
-- Never commit secrets or local/private/generated files—including API keys, personal ComfyUI workflow JSONs, host-specific paths, `LoRA_Organizer/workspace/`, generated catalog/category JSONs (e.g., `.pairing_catalog.json`, `.categories.json`), and temporary backups.
+- Update both `README.md` and `README_zh.md` for any user-facing feature or Valve change.
+- Never commit secrets or local/private/generated files—including API keys, personal ComfyUI workflow JSONs, host-specific paths, `lora_organizer/workspace/`, generated catalog/category JSONs (e.g., `.pairing_catalog.json`, `.categories.json`), and temporary backups.
 - Keep tool and function IDs aligned across `tools/*.py`, `functions/*.py`, and model configs in `models/*.json` that reference them.
 - Keep code comments in English unless Chinese must be hardcoded (e.g., Chinese filenames, specific Chinese keys, or user-facing UI/error text).
 - Preserve existing file encodings and line endings (e.g., CRLF for Windows `.bat` scripts).
-- When testing or refactoring `LoRA_Organizer` / indexing logic, use temporary directories and mock data; do not modify real LoRA files, `LoRA_Organizer/workspace/`, or live catalog files unless explicitly asked.
+- When testing or refactoring `lora_organizer` / indexing logic, use temporary directories and mock data; do not modify real LoRA files, `lora_organizer/workspace/`, or live catalog files unless explicitly asked.
 - Keep `pairing_catalog.json` as a flat `{rel_path: {...}}` mapping mirrored byte-for-byte to `<LORA_DIR>/.pairing_catalog.json` unless a schema change is explicitly requested.
 - When making functional changes to files under `tools/`, `functions/`, or `userscripts/`, bump each modified file's header version (e.g., `version:` in Python top docstrings, `// @version` in userscript metadata blocks) once per logical change/commit—using SemVer (`patch` for fixes/small tweaks, `minor` for new features/Valves, `major` for breaking changes). Skip version bumps for comment-only or formatting-only edits; if a modified file has no version header, mention it in your final report instead of inventing a new format.
 

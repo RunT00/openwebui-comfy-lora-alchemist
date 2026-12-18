@@ -1,4 +1,4 @@
-[English](./README.md) | [Chinese](./README_ZH.md)
+[English](./README.md) | [Chinese](./README_zh.md)
 
 # Browser Userscripts
 
