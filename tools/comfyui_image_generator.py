@@ -87,7 +87,7 @@ class Tools:
         )
         DEFAULT_SEED: str = Field(
             default="",
-            description="Default fixed seed (leave blank or enter a negative number to generate a random seed each time; enter a non-negative integer to use that seed by default).",
+            description="Default seed mode. Random: default (leave blank) or any negative integer (e.g. -1) generates a random seed each time. Fixed: 0 or any positive integer uses that fixed seed by default.",
         )
         WORKFLOW_PROFILES: str = Field(
             default=json.dumps(
@@ -2221,7 +2221,7 @@ class Tools:
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
         :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
-        :param seed: Optional fixed seed. Leave empty (None) by default so it follows Valves.DEFAULT_SEED (and automatically generates a random seed when the Valve is also blank); do NOT invent random numbers. Only pass a non-negative integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
+        :param seed: Optional seed. Leave empty (None) by default so it follows Valves.DEFAULT_SEED (and automatically generates a random seed when the Valve is blank or negative); do NOT invent random numbers. Only pass 0 or a positive integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
         :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
         :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim while still auto-injecting missing LoRA trigger words into prompt only.
