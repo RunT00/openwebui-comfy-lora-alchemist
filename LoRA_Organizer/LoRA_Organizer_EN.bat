@@ -78,11 +78,26 @@ set "LLM_MODEL="
 if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL:"=%"
 if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
 
+echo.
+set "INPUT_CIVITAI_KEY="
+if defined CIVITAI_API_KEY (
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to keep current, or type CLEAR to remove): "
+) else (
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, helps fetch NSFW metadata; press Enter to skip): "
+)
+if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
+    set "CIVITAI_API_KEY="
+) else if defined INPUT_CIVITAI_KEY (
+    set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
+)
+
 (
     echo @echo off
     echo set "LORA_DIR=%LORA_DIR%"
     echo set "LLM_URL=%LLM_URL%"
     echo set "LLM_MODEL=%LLM_MODEL%"
+    if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
 ) > "%CONFIG_FILE%"
 
 echo.
@@ -99,12 +114,17 @@ echo ============================================================
 echo   LoRA Directory : %LORA_DIR%
 echo   Local LLM API  : %LLM_URL% (%LLM_MODEL%)
 echo   Python Binary  : %PYTHON_EXE%
+if defined CIVITAI_API_KEY (
+    echo   Civitai Key    : Configured
+) else (
+    echo   Civitai Key    : Not set ^(optional^)
+)
 echo ------------------------------------------------------------
 echo   [1] Build / Update LoRA Pairing Index (Default: No Files Moved, Recommended)
 echo   [2] [Optional] Preview Folder Reorganization Plan (Dry-Run Only)
 echo   [3] [Optional] Apply Plan (Create Category Folders ^& Move Files)
 echo   [4] Undo Last Move (Restore Original Folder Structure)
-echo   [5] Change LoRA Directory or LLM Settings
+echo   [5] Change LoRA Directory, LLM, or Civitai API Key Settings
 echo   [0] Exit
 echo ============================================================
 echo.

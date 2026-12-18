@@ -93,7 +93,7 @@ services:
 Building an index lets the LLM browse clean summaries, trigger words, and recommended weights **without moving or renaming any files on disk**:
 
 1. Open `LoRA_Organizer/` and run **`LoRA_Organizer_EN.bat`** (or `LoRA_Organizer_ZH.bat` for Chinese).
-2. Enter your host LoRA root folder (e.g., `D:\ComfyUI\models\loras`) and a local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`).
+2. Enter your host LoRA root folder (e.g., `D:\ComfyUI\models\loras`), your local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`), and optionally your `CIVITAI_API_KEY` (helps fetch NSFW/restricted metadata; press Enter to skip, or update anytime via menu `[5]`).
 3. Choose **`[1] Build / Update LoRA Pairing Index`**.
 4. The tool writes a hidden **`.pairing_catalog.json`** file in your `loras` root folder. Because that folder is mounted at `/loras`, the image tool detects it automatically.
 

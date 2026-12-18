@@ -77,11 +77,26 @@ set "LLM_MODEL="
 if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL:"=%"
 if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
 
+echo.
+set "INPUT_CIVITAI_KEY="
+if defined CIVITAI_API_KEY (
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，直接回车保留当前配置，输入 CLEAR 清除): "
+) else (
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，用于拉取 NSFW 元数据，直接回车跳过): "
+)
+if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
+    set "CIVITAI_API_KEY="
+) else if defined INPUT_CIVITAI_KEY (
+    set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
+)
+
 (
     echo @echo off
     echo set "LORA_DIR=%LORA_DIR%"
     echo set "LLM_URL=%LLM_URL%"
     echo set "LLM_MODEL=%LLM_MODEL%"
+    if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
 ) > "%CONFIG_FILE%"
 
 echo.
@@ -98,12 +113,17 @@ echo ============================================================
 echo   当前 LoRA 目录 : %LORA_DIR%
 echo   本地模型接口   : %LLM_URL% (%LLM_MODEL%)
 echo   Python 解释器  : %PYTHON_EXE%
+if defined CIVITAI_API_KEY (
+    echo   Civitai Key    : 已配置
+) else (
+    echo   Civitai Key    : 未配置 ^(可选^)
+)
 echo ------------------------------------------------------------
 echo   [1] 生成 / 更新 LoRA 搭配索引 (默认模式：不改动任何文件夹，推荐)
 echo   [2] [可选] 预览文件夹自动归类方案 (仅查看规划，不移动文件)
 echo   [3] [可选] 执行物理移动，按分类重新整理文件夹
 echo   [4] 一键撤销上一次文件移动 (还原目录结构)
-echo   [5] 修改 LoRA 目录或本地模型配置
+echo   [5] 修改 LoRA 目录、本地模型或 Civitai API Key 配置
 echo   [0] 退出
 echo ============================================================
 echo.

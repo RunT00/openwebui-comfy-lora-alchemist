@@ -93,7 +93,7 @@ services:
 这一步让大模型看懂你本地有哪些 LoRA、该用什么触发词和权重，**全程不会移动或重命名你原有的任何 LoRA 文件**：
 
 1. 进入 `LoRA_Organizer/` 目录，双击运行 **`LoRA_Organizer_ZH.bat`**（英文系统可运行 `LoRA_Organizer_EN.bat`）。
-2. 按提示填入宿主机的 LoRA 根目录路径（例如 `D:\ComfyUI\models\loras`）和本地大模型 API 地址（如 Ollama 的 `http://127.0.0.1:11434/v1`）。
+2. 按提示填入宿主机的 LoRA 根目录路径（例如 `D:\ComfyUI\models\loras`）、本地大模型 API 地址（如 Ollama 的 `http://127.0.0.1:11434/v1`），以及可选的 `CIVITAI_API_KEY`（用于拉取 NSFW/受限模型的 Civitai 元数据，留空直接回车跳过，后续也可随时通过菜单 `[5]` 修改或清除）。
 3. 选择 **`[1] 构建 / 更新 LoRA 搭配索引`**。
 4. 完成后，程序会在你的 `loras` 根目录下自动生成隐藏索引文件 **`.pairing_catalog.json`**。由于第一步已经把该目录挂载到了容器的 `/loras`，Open WebUI 生图工具会自动读取它。
 
