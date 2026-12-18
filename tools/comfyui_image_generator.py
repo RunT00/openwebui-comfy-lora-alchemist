@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.2.0
+version: 1.2.1
 license: MIT
 """
 
@@ -148,6 +148,61 @@ class Tools:
             f"{json.dumps(text[:max_len], ensure_ascii=False)}... "
             f"(truncated, total {len(text)} chars)"
         )
+
+    @staticmethod
+    def _extract_comfyui_node_errors(
+        node_errors: Any, max_len: int = 800
+    ) -> Tuple[str, set]:
+        """Format ComfyUI `node_errors` into a concise string and collect affected output node IDs."""
+        if not isinstance(node_errors, dict) or not node_errors:
+            return ("", set())
+
+        parts: List[str] = []
+        affected_outputs = set()
+        for nid, info in node_errors.items():
+            if not isinstance(info, dict):
+                parts.append(f"Node {nid}: {str(info)[:200]}")
+                continue
+
+            dep_outputs = info.get("dependent_outputs")
+            if isinstance(dep_outputs, list):
+                for out_id in dep_outputs:
+                    out_str = str(out_id).strip()
+                    if out_str:
+                        affected_outputs.add(out_str)
+
+            cls = str(info.get("class_type") or "").strip()
+            err_items = info.get("errors")
+            err_texts: List[str] = []
+            if isinstance(err_items, list):
+                for err in err_items:
+                    if not isinstance(err, dict):
+                        err_texts.append(str(err)[:200])
+                        continue
+                    msg = str(err.get("message") or err.get("type") or "").strip()
+                    detail = str(err.get("details") or "").strip()
+                    if not detail and isinstance(err.get("extra_info"), dict):
+                        extra = err["extra_info"]
+                        inp = str(extra.get("input_name") or "").strip()
+                        if inp and "received_value" in extra:
+                            detail = f"{inp}={extra.get('received_value')!r}"
+                    if len(detail) > 240:
+                        detail = detail[:237] + "..."
+                    if msg and detail and detail not in msg:
+                        err_texts.append(f"{msg} - {detail}")
+                    elif detail or msg:
+                        err_texts.append(detail or msg)
+                    else:
+                        err_texts.append(str(err)[:200])
+
+            joined_errs = "; ".join(err_texts) if err_texts else str(info)[:200]
+            prefix = f"Node {nid} ({cls})" if cls else f"Node {nid}"
+            parts.append(f"{prefix}: {joined_errs}")
+
+        summary = "; ".join(parts)
+        if len(summary) > max_len:
+            summary = summary[: max_len - 3] + "..."
+        return (summary, affected_outputs)
 
     @staticmethod
     def _norm_base_name(name: str) -> str:
@@ -2641,6 +2696,7 @@ class Tools:
                     )
 
                 submit_ts = time.time()
+                node_err_summary = ""
                 try:
                     res = await asyncio.to_thread(
                         self._http_post_json,
@@ -2649,12 +2705,56 @@ class Tools:
                         15,
                     )
                     prompt_id = res["prompt_id"]
+                    node_err_summary, failed_outputs = (
+                        self._extract_comfyui_node_errors(res.get("node_errors"))
+                    )
+                    if (
+                        node_err_summary
+                        and whitelist
+                        and all(w in failed_outputs for w in whitelist)
+                    ):
+                        if all_native_files and __event_emitter__:
+                            await __event_emitter__(
+                                {
+                                    "type": "files",
+                                    "data": {"files": all_native_files},
+                                }
+                            )
+                        if __event_emitter__:
+                            await __event_emitter__(
+                                {
+                                    "type": "status",
+                                    "data": {
+                                        "description": f"{progress_prefix} ComfyUI ignored the allowlisted output node(s) due to validation errors.",
+                                        "done": True,
+                                    },
+                                }
+                            )
+                        return (
+                            f"ComfyUI ignored the allowlisted output node(s) ({whitelist_cfg}) in workflow [{wf_name}] "
+                            f"due to node validation errors: {node_err_summary}. "
+                            f"Please check the model/file paths and node settings in ComfyUI, then re-export the workflow (Export API)."
+                        )
                 except urllib.error.HTTPError as e:
                     if all_native_files and __event_emitter__:
                         await __event_emitter__(
                             {"type": "files", "data": {"files": all_native_files}}
                         )
                     err_detail = e.read().decode("utf-8", errors="ignore")
+                    http_node_summary = ""
+                    try:
+                        parsed_err = json.loads(err_detail)
+                        if isinstance(parsed_err, dict):
+                            http_node_summary, _ = self._extract_comfyui_node_errors(
+                                parsed_err.get("node_errors")
+                            )
+                    except Exception:
+                        http_node_summary = ""
+                    if http_node_summary:
+                        return (
+                            f"ComfyUI rejected the job ({e.code}): {http_node_summary}. "
+                            f"Please check the model/file paths and node settings in ComfyUI, then re-export the workflow (Export API) if needed."
+                        )
                     return f"ComfyUI rejected the job ({e.code}): {err_detail[:400]}"
                 except Exception as e:
                     if all_native_files and __event_emitter__:
@@ -2811,7 +2911,17 @@ class Tools:
                                         },
                                     }
                                 )
-                            return f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]."
+                            if node_err_summary:
+                                return (
+                                    f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]. "
+                                    f"ComfyUI reported validation errors that likely caused these outputs to be ignored: {node_err_summary}. "
+                                    f"Please check the model/file paths and node settings in ComfyUI, re-export the workflow (Export API), and verify output_node_whitelist."
+                                )
+                            return (
+                                f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]. "
+                                f"Please verify that output_node_whitelist matches an active Save/Preview node and check ComfyUI for missing models, "
+                                f"mismatched file paths (re-export the workflow via Export API if folders/filenames changed), or server-side validation errors."
+                            )
 
                         batch_id = f"{int(time.time() * 1000) % 65536:04x}_{run_idx + 1}"
                         for idx, entry in enumerate(collected_imgs, start=1):
