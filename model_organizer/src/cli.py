@@ -1,0 +1,167 @@
+"""
+model_organizer - Local diffusion model metadata indexer and organizer
+Author: RunT00
+Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
+License: MIT
+"""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+try:
+    from model_indexer import build_model_catalog, verify_model_catalog
+    from model_organizer import organize_models, undo_organize
+except ImportError:
+    from .model_indexer import build_model_catalog, verify_model_catalog
+    from .model_organizer import organize_models, undo_organize
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+WORKSPACE_DIR = ROOT_DIR / "workspace"
+DEFAULT_CATALOG = str(WORKSPACE_DIR / "model_catalog.json")
+
+
+def report_indexing_result(model_dir: str | Path, catalog_path: str | Path) -> None:
+    model_root = Path(model_dir).resolve()
+    catalog_file = Path(catalog_path)
+    mirror_file = model_root / ".model_catalog.json"
+    try:
+        mirror_synced = (
+            catalog_file.is_file()
+            and mirror_file.is_file()
+            and catalog_file.read_bytes() == mirror_file.read_bytes()
+        )
+    except OSError:
+        mirror_synced = False
+
+    if mirror_synced:
+        print(
+            "[Status] Original model files and folders were left unchanged. "
+            f"Mirror catalog synced at {mirror_file}."
+        )
+    else:
+        print(
+            "[Warning] The workspace index was built, but the mirror catalog could not be "
+            f"confirmed at {mirror_file}. Check write access to the model directory."
+        )
+
+
+def main() -> None:
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+
+    parser = argparse.ArgumentParser(
+        description="Automatically index diffusion models by SHA-256/Civitai/semantic hash and organize by base model"
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # Subcommand 1: index.
+    p_index = subparsers.add_parser(
+        "index",
+        help="Scan diffusion models, compute SHA-256, query Civitai, and build model_catalog.json",
+    )
+    p_index.add_argument("--dir", required=True, help="Path to the ComfyUI models/diffusion_models directory")
+    p_index.add_argument("--catalog", default=DEFAULT_CATALOG, help="Path for the output catalog")
+    p_index.add_argument(
+        "--url",
+        default=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
+        help="Local LLM API URL (falls back to deterministic metadata if unreachable)",
+    )
+    p_index.add_argument(
+        "--model",
+        default=os.getenv("LLM_MODEL", "qwen4"),
+        help="Local LLM model name",
+    )
+    p_index.add_argument(
+        "--lang",
+        default=os.getenv("TOOL_LANG", "zh"),
+        choices=["zh", "en"],
+        help="Summary language (zh/en)",
+    )
+    p_index.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Disable local LLM calls and rely on Civitai, headers, and filename rules only",
+    )
+    p_index.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore cached fingerprints and force rebuild all model entries",
+    )
+    p_index.add_argument(
+        "--verify-hashes",
+        action="store_true",
+        help="Recompute full SHA-256 and semantic hashes for all models to detect silent changes",
+    )
+    p_index.add_argument(
+        "--refresh-civitai",
+        action="store_true",
+        help="Re-query Civitai by SHA-256 for entries missing Civitai metadata",
+    )
+
+    # Subcommand 2: organize.
+    p_org = subparsers.add_parser(
+        "organize",
+        help="Create base-model folders (e.g. Krea2/, MOSS_Image/, ZImageBase/) and move models",
+    )
+    p_org.add_argument("--dir", required=True, help="Path to the ComfyUI models/diffusion_models directory")
+    p_org.add_argument("--catalog", default=DEFAULT_CATALOG, help="Path to the catalog file")
+    p_org.add_argument(
+        "--skip-unknown",
+        action="store_true",
+        help="Leave models with Unknown base_model in place instead of moving to Unknown/",
+    )
+    p_org.add_argument(
+        "--apply",
+        action="store_true",
+        help="Perform file moves; without this option, show a dry-run preview",
+    )
+
+    # Subcommand 3: verify.
+    p_verify = subparsers.add_parser(
+        "verify",
+        help="Verify SHA-256 and semantic hashes on disk against the catalog",
+    )
+    p_verify.add_argument("--dir", required=True, help="Path to the ComfyUI models/diffusion_models directory")
+    p_verify.add_argument("--catalog", default=DEFAULT_CATALOG, help="Path to the catalog file")
+
+    # Subcommand 4: undo.
+    p_undo = subparsers.add_parser(
+        "undo",
+        help="Undo the most recent file moves using the rollback log",
+    )
+    p_undo.add_argument("--dir", required=True, help="Path to the ComfyUI models/diffusion_models directory")
+    p_undo.add_argument("--catalog", default=DEFAULT_CATALOG, help="Path to the catalog file")
+
+    args = parser.parse_args()
+
+    if args.command == "index":
+        build_model_catalog(
+            model_dir=args.dir,
+            catalog_path=args.catalog,
+            llm_base_url=args.url,
+            llm_model=args.model,
+            lang=args.lang,
+            force=args.force,
+            use_llm=not args.no_llm,
+            verify_hashes=args.verify_hashes,
+            refresh_civitai=args.refresh_civitai,
+        )
+        report_indexing_result(args.dir, args.catalog)
+    elif args.command == "organize":
+        organize_models(
+            model_dir=args.dir,
+            catalog_path=args.catalog,
+            skip_unknown=args.skip_unknown,
+            dry_run=not args.apply,
+        )
+    elif args.command == "verify":
+        report = verify_model_catalog(model_dir=args.dir, catalog_path=args.catalog)
+        if report["sha256_changed"] or report["semantic_changed"] or report["missing_on_disk"]:
+            sys.exit(2)
+    elif args.command == "undo":
+        undo_organize(model_dir=args.dir, catalog_path=args.catalog)
+
+
+if __name__ == "__main__":
+    main()

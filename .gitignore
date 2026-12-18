@@ -26,10 +26,14 @@ workflows/*.json
 **/.DS_Store
 Thumbs.db
 
-# LoRA Organizer workspace and local mirror index
+# Local organizers workspace and mirror indexes
 lora_organizer/workspace/
+model_organizer/workspace/
 **/.pairing_catalog.json
 **/pairing_catalog.json
 **/pairing_catalog.state.json
+**/.model_catalog.json
+**/model_catalog.json
+**/model_catalog.state.json
 **/.categories.json
 **/move_manifest.json

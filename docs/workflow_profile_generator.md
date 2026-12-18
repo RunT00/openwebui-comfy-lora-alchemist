@@ -16,6 +16,7 @@ This repository provides plugins, filters, presets, and a local LoRA indexer for
 - `functions/context_compression_filter.py`: Dynamic context-window-aware history compression filter (`TRIGGER_RATIO`, `TARGET_RATIO`).
 - `functions/auto_clean_comfyui_memory.py`: Periodic ComfyUI VRAM cleanup filter.
 - `lora_organizer/`: Local metadata distiller that generates `.pairing_catalog.json` inside the LoRA root folder without moving files.
+- `model_organizer/`: Local diffusion model indexer and base-model organizer (`SHA-256` + Civitai reverse lookup + semantic hash verification) for `ComfyUI/models/diffusion_models/`.
 - `models/comfyui_image_assistant.json` & `models/comfyui_image_assistant_zh.json`: Open WebUI Model Presets (English / Simplified Chinese).
 - `prompts/handoff_prompt.json` & `prompts/handoff_prompt_zh.json`: `/handoff` slash-command presets.
 

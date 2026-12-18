@@ -8,6 +8,7 @@ The repository includes:
 - **ComfyUI Image Generator & LoRA Pairing Tool**: Pairs LoRAs from a distilled index, auto-injects trigger words, and imports/exports `.recipe.json` files.
 - **Visual Self-Inspection Tool**: Checks generated images for anatomy/limb defects and performs at most one seed-locked surgical retry.
 - **Local LoRA Indexer (`lora_organizer`)**: Extracts summaries, trigger words, and recommended weights into a hidden `.pairing_catalog.json` **without moving or renaming your existing LoRA folders**.
+- **Diffusion Model Organizer (`model_organizer`)**: Computes SHA-256 hashes, queries Civitai metadata, verifies semantic hashes to detect changes, builds `.model_catalog.json`, and optionally organizes `diffusion_models/` by base model (e.g., `Krea2/`, `MOSS_Image/`, `ZImageBase/`).
 - **Context Compression Filter & VRAM Auto-Cleaner**: Keeps multi-turn image sessions fast and prevents out-of-memory crashes.
 
 > **Disclaimer**: No ComfyUI workflows or model weights are included. Python tools and functions run with server permissions—review the source code before installing.
@@ -23,6 +24,7 @@ The repository includes:
 ├── models/           # Ready-to-import Model Presets (English & Chinese UI)
 ├── prompts/          # Slash-command prompt presets (/handoff session summary)
 ├── lora_organizer/   # Local LoRA metadata indexer and optional folder organizer
+├── model_organizer/  # Local diffusion model SHA-256/Civitai indexer and base-model organizer
 ├── docs/             # Guides, reference docs, and prompt examples
 ├── userscripts/      # Tampermonkey / Violentmonkey browser helpers
 ├── AGENTS.md         # Instructions for AI coding assistants
@@ -41,7 +43,7 @@ Directory indexes: [functions/README.md](functions/README.md) · [tools/README.m
 
 - **Open WebUI**: `>= 0.14.0` recommended (plugin headers declare `0.4.0`).
 - **ComfyUI**: Running and reachable from Open WebUI, with your own API-format workflow JSON and model/LoRA weights (see Step 1 for Docker networking).
-- **Python**: `>= 3.10` on the host for `lora_organizer/` (standard library only).
+- **Python**: `>= 3.10` on the host for `lora_organizer/` and `model_organizer/` (standard library only).
 - **Dependencies**: Install [`requirements.txt`](requirements.txt) in Open WebUI's Python environment (`python -m pip install -r requirements.txt` for native installs, or `docker exec -it open-webui pip install requests Pillow pydantic` for Docker).
 - **LLM / Vision API**: An OpenAI-compatible endpoint (e.g., Ollama) for metadata indexing, auto-summary, and image inspection.
 - **Userscripts (optional)**: Tampermonkey or Violentmonkey browser extension.
@@ -96,6 +98,8 @@ Building an index lets the LLM browse clean summaries, trigger words, and recomm
 2. Enter your host LoRA root folder (e.g., `D:\ComfyUI\models\loras`), your local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`), and optionally your `CIVITAI_API_KEY` (helps fetch NSFW/restricted metadata; press Enter to skip, or update anytime via menu `[5]`).
 3. Choose **`[1] Build / Update LoRA Pairing Index`**.
 4. The tool writes a hidden **`.pairing_catalog.json`** file in your `loras` root folder. Because that folder is mounted at `/loras`, the image tool detects it automatically.
+
+> **Optional — Organize `diffusion_models/` with `model_organizer/`**: Open `model_organizer/` and run **`model_organizer_en.bat`** (or `model_organizer_zh.bat`) to scan `ComfyUI/models/diffusion_models/`, compute full `SHA-256` hashes, look up Civitai model metadata, verify `semantic_hash` to detect weight or metadata changes, generate `.model_catalog.json`, and optionally organize models into base-model folders (such as `Krea2/`, `MOSS_Image/`, `ZImageBase/`).
 
 ---
 

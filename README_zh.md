@@ -7,7 +7,8 @@
 本仓库包含：
 - **ComfyUI 智能生图与 LoRA 搭配工具**（支持自动匹配 LoRA、注入触发词、导入/导出 `.recipe.json` 配方）
 - **生成结果视觉自检工具**（自动检查手部/肢体崩坏，支持锁定种子局部重绘一次）
-- **LoRA 本地索引器**（不破坏原有文件夹结构，自动提取模型摘要、触发词与推荐权重）
+- **LoRA 本地索引器（`lora_organizer`）**（不破坏原有文件夹结构，自动提取模型摘要、触发词与推荐权重）
+- **大模型底模整理与哈希校验器（`model_organizer`）**（计算 `SHA-256` 并反查 Civitai 元数据、核对语义 Hash 判断模型变更、生成 `.model_catalog.json`，并可选按 `Krea2/`、`MOSS_Image/`、`ZImageBase/` 等底模自动归类）
 - **长对话上下文压缩过滤器 & 显存自动清理器**
 
 > **免责声明**：本仓库不包含任何 ComfyUI 工作流文件或大模型/LoRA 权重。部分插件具备访问服务器本地目录与局域网接口的权限，安装前请自行审查代码。
@@ -23,6 +24,7 @@
 ├── models/           # 开箱即用的模型预设（导入后自动绑定好提示词与工具）
 ├── prompts/          # 快捷斜杠指令预设（如 /handoff 对话状态交接）
 ├── lora_organizer/   # 本地 LoRA 元数据蒸馏与索引构建工具（可选物理整理）
+├── model_organizer/  # 本地扩散大模型 SHA-256/Civitai 索引与按底模整理工具
 ├── docs/             # 进阶指南、参考文档与提示词示例
 ├── userscripts/      # 油猴/暴力猴浏览器辅助脚本
 ├── AGENTS.md         # AI 编程助手自动配置指南
@@ -41,7 +43,7 @@
 
 - **Open WebUI**：推荐 `>= 0.14.0`（插件头部声明为 `0.4.0`）。
 - **ComfyUI**：保持运行且可被 Open WebUI 访问，并自行准备 API 格式工作流 JSON 与模型/LoRA 权重（Docker 网络配置见第一步）。
-- **Python**：宿主机需 `>= 3.10` 以运行 `lora_organizer/`（仅使用标准库）。
+- **Python**：宿主机需 `>= 3.10` 以运行 `lora_organizer/` 与 `model_organizer/`（仅使用标准库）。
 - **依赖包**：在 Open WebUI 的 Python 环境中安装 [`requirements.txt`](requirements.txt)（宿主机原生安装执行 `python -m pip install -r requirements.txt`，Docker 部署执行 `docker exec -it open-webui pip install requests Pillow pydantic`）。
 - **LLM / 视觉接口**：需准备 OpenAI 兼容端点（如 Ollama），用于元数据索引、自动摘要与图像自检。
 - **用户脚本（可选）**：Tampermonkey 或 Violentmonkey 浏览器扩展。
@@ -96,6 +98,8 @@ services:
 2. 按提示填入宿主机的 LoRA 根目录路径（例如 `D:\ComfyUI\models\loras`）、本地大模型 API 地址（如 Ollama 的 `http://127.0.0.1:11434/v1`），以及可选的 `CIVITAI_API_KEY`（用于拉取 NSFW/受限模型的 Civitai 元数据，留空直接回车跳过，后续也可随时通过菜单 `[5]` 修改或清除）。
 3. 选择 **`[1] 构建 / 更新 LoRA 搭配索引`**。
 4. 完成后，程序会在你的 `loras` 根目录下自动生成隐藏索引文件 **`.pairing_catalog.json`**。由于第一步已经把该目录挂载到了容器的 `/loras`，Open WebUI 生图工具会自动读取它。
+
+> **可选 — 使用 `model_organizer/` 整理 `diffusion_models/`**：进入 `model_organizer/` 运行 **`model_organizer_zh.bat`**（或 `model_organizer_en.bat`），可扫描 `ComfyUI/models/diffusion_models/`、计算完整 `SHA-256` 并反查 Civitai 信息、核对 `semantic_hash` 判断模型与元数据是否有变更、生成 `.model_catalog.json`，并可选按底模自动整理到 `Krea2/`、`MOSS_Image/`、`ZImageBase/` 等子目录。
 
 ---
 

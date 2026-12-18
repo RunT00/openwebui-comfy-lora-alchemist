@@ -1,0 +1,1611 @@
+"""
+model_organizer - Local diffusion model metadata indexer and organizer
+Author: RunT00
+Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
+License: MIT
+"""
+
+import copy
+import hashlib
+import html
+import json
+import os
+import re
+import struct
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+CIVITAI_HASH_API = "https://civitai.com/api/v1/model-versions/by-hash/{}"
+USER_AGENT = "Model-Organizer-Tool/1.0 (Read-Only Indexer)"
+INDEXER_SCHEMA_VERSION = "1"
+CATALOG_SCHEMA_VERSION = "1"
+SUPPORTED_MODEL_EXTENSIONS = (".safetensors", ".gguf", ".ckpt", ".pt", ".bin", ".pth")
+SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", ".png")
+EDGE_HASH_BYTES = 64 * 1024
+LLM_TEMPERATURE = 0.0
+LLM_SEED = 42
+ROOT_DIR = Path(__file__).resolve().parent.parent
+WORKSPACE_DIR = ROOT_DIR / "workspace"
+
+BASE_MODEL_ALIASES = {
+    "krea2": "Krea2",
+    "krea_2": "Krea2",
+    "krea-2": "Krea2",
+    "krea 2": "Krea2",
+    "minimaxh3": "MiniMax_H3",
+    "minimax_h3": "MiniMax_H3",
+    "minimax-h3": "MiniMax_H3",
+    "minimax h3": "MiniMax_H3",
+    "moss": "MOSS_Image",
+    "moss_image": "MOSS_Image",
+    "moss-image": "MOSS_Image",
+    "moss image": "MOSS_Image",
+    "qwen2.1": "Qwen2.1",
+    "qwen_2.1": "Qwen2.1",
+    "qwen-2.1": "Qwen2.1",
+    "qwen-image": "Qwen2.1",
+    "qwen_image": "Qwen2.1",
+    "qwen image": "Qwen2.1",
+    "flux.1-d": "Flux.1-D",
+    "flux.1 d": "Flux.1-D",
+    "flux.1-dev": "Flux.1-D",
+    "flux.1 dev": "Flux.1-D",
+    "flux1-dev": "Flux.1-D",
+    "flux_dev": "Flux.1-D",
+    "flux-dev": "Flux.1-D",
+    "flux.1-s": "Flux.1-S",
+    "flux.1 s": "Flux.1-S",
+    "flux.1-schnell": "Flux.1-S",
+    "flux.1 schnell": "Flux.1-S",
+    "flux.1-krea": "Flux.1-Krea",
+    "flux.1 krea": "Flux.1-Krea",
+    "flux.2": "Flux.2",
+    "flux2": "Flux.2",
+    "flux.2-dev": "Flux.2-D",
+    "flux.2 dev": "Flux.2-D",
+    "sdxl 1.0": "SDXL",
+    "sdxl": "SDXL",
+    "sd 1.5": "SD1.5",
+    "sd1.5": "SD1.5",
+    "sd 3.5": "SD3.5",
+    "sd3.5": "SD3.5",
+    "sd 3.5 large": "SD3.5",
+    "sd 3.5 medium": "SD3.5",
+    "pony": "Pony",
+    "illustrious": "Illustrious",
+    "noobai": "NoobAI",
+    "wan2.1": "Wan2.1",
+    "wan 2.1": "Wan2.1",
+    "wan_2.1": "Wan2.1",
+    "wan-2.1": "Wan2.1",
+    "wan2.2": "Wan2.2",
+    "wan 2.2": "Wan2.2",
+    "wan_2.2": "Wan2.2",
+    "wan-2.2": "Wan2.2",
+    "hunyuan": "HunyuanVideo",
+    "hunyuanvideo": "HunyuanVideo",
+    "hunyuan video": "HunyuanVideo",
+    "hunyuan image": "HunyuanImage",
+    "hunyuanimage": "HunyuanImage",
+    "ltx-video": "LTX-Video",
+    "ltxv": "LTX-Video",
+    "ltx2": "LTX-2",
+    "chroma": "Chroma",
+    "hidream": "HiDream",
+    "auraflow": "AuraFlow",
+    "lumina2": "Lumina2",
+    "zib": "ZImageBase",
+    "zimagebase": "ZImageBase",
+    "zimage_base": "ZImageBase",
+    "zimage-base": "ZImageBase",
+    "zimage base": "ZImageBase",
+    "z_image_base": "ZImageBase",
+    "z-image-base": "ZImageBase",
+    "z-image base": "ZImageBase",
+    "z image base": "ZImageBase",
+    "zit": "ZImageTurbo",
+    "zimageturbo": "ZImageTurbo",
+    "zimage_turbo": "ZImageTurbo",
+    "zimage-turbo": "ZImageTurbo",
+    "zimage turbo": "ZImageTurbo",
+    "z_image_turbo": "ZImageTurbo",
+    "z-image-turbo": "ZImageTurbo",
+    "z-image turbo": "ZImageTurbo",
+    "z image turbo": "ZImageTurbo",
+}
+
+NON_BASE_MODEL_FOLDERS = {
+    "unsorted", "new", "temp", "test", "misc", "other", "models", "model",
+    "diffusion_models", "diffusion_model", "unet", "unets", "checkpoints",
+    "checkpoint", "gguf", "fp8", "bf16", "fp16", "nvfp4", "download", "downloads",
+}
+
+# Ordered specific patterns used when metadata does not already name the base model.
+FILENAME_BASE_PATTERNS: list[tuple[str, str]] = [
+    (r"(?:^|[^a-z0-9])(z[-_\s]?image[-_\s]?turbo|zit)(?:$|[^a-z0-9])", "ZImageTurbo"),
+    (r"(?:^|[^a-z0-9])(z[-_\s]?image[-_\s]?base|zib)(?:$|[^a-z0-9])", "ZImageBase"),
+    (r"(?:^|[^a-z0-9])krea[-_\s]?2(?:$|[^a-z0-9])", "Krea2"),
+    (r"(?:^|[^a-z0-9])moss(?:[-_\s]?image)?(?:$|[^a-z0-9])", "MOSS_Image"),
+    (r"(?:^|[^a-z0-9])minimax[-_\s]?h3(?:$|[^a-z0-9])", "MiniMax_H3"),
+    (r"(?:^|[^a-z0-9])qwen[-_\s]?(?:2\.1|image)(?:$|[^a-z0-9])", "Qwen2.1"),
+    (r"(?:^|[^a-z0-9])wan[-_\s]?2\.?2(?:$|[^a-z0-9])", "Wan2.2"),
+    (r"(?:^|[^a-z0-9])wan[-_\s]?2\.?1(?:$|[^a-z0-9])", "Wan2.1"),
+    (r"(?:^|[^a-z0-9])flux[-_\s.]?2[-_\s.]?(?:dev|d)(?:$|[^a-z0-9])", "Flux.2-D"),
+    (r"(?:^|[^a-z0-9])flux[-_\s.]?2(?:$|[^a-z0-9])", "Flux.2"),
+    (r"(?:^|[^a-z0-9])flux[-_\s.]?1?[-_\s.]?krea(?:$|[^a-z0-9])", "Flux.1-Krea"),
+    (r"(?:^|[^a-z0-9])flux[-_\s.]?1?[-_\s.]?(?:schnell|s)(?:$|[^a-z0-9])", "Flux.1-S"),
+    (r"(?:^|[^a-z0-9])flux[-_\s.]?1?[-_\s.]?(?:dev|d)(?:$|[^a-z0-9])", "Flux.1-D"),
+    (r"(?:^|[^a-z0-9])hunyuan[-_\s]?image(?:$|[^a-z0-9])", "HunyuanImage"),
+    (r"(?:^|[^a-z0-9])hunyuan(?:[-_\s]?video)?(?:$|[^a-z0-9])", "HunyuanVideo"),
+    (r"(?:^|[^a-z0-9])sd[-_\s]?3\.?5(?:$|[^a-z0-9])", "SD3.5"),
+    (r"(?:^|[^a-z0-9])sdxl(?:$|[^a-z0-9])", "SDXL"),
+    (r"(?:^|[^a-z0-9])illustrious(?:$|[^a-z0-9])", "Illustrious"),
+    (r"(?:^|[^a-z0-9])noob[-_\s]?ai(?:$|[^a-z0-9])", "NoobAI"),
+    (r"(?:^|[^a-z0-9])pony(?:$|[^a-z0-9])", "Pony"),
+    (r"(?:^|[^a-z0-9])chroma(?:$|[^a-z0-9])", "Chroma"),
+    (r"(?:^|[^a-z0-9])hidream(?:$|[^a-z0-9])", "HiDream"),
+    (r"(?:^|[^a-z0-9])ltx[-_\s]?2(?:$|[^a-z0-9])", "LTX-2"),
+    (r"(?:^|[^a-z0-9])ltx[-_\s]?(?:v|video)(?:$|[^a-z0-9])", "LTX-Video"),
+    (r"(?:^|[^a-z0-9])lumina[-_\s]?2(?:$|[^a-z0-9])", "Lumina2"),
+]
+
+PRECISION_PATTERNS: list[tuple[str, str]] = [
+    (r"(?:^|[^a-z0-9])(nvfp4|fp4)(?:$|[^a-z0-9])", "nvfp4"),
+    (r"(?:^|[^a-z0-9])(fp8_e4m3fn|fp8_e5m2|fp8)(?:$|[^a-z0-9])", "fp8"),
+    (r"(?:^|[^a-z0-9])bf16(?:$|[^a-z0-9])", "bf16"),
+    (r"(?:^|[^a-z0-9])fp16(?:$|[^a-z0-9])", "fp16"),
+    (r"(?:^|[^a-z0-9])fp32(?:$|[^a-z0-9])", "fp32"),
+    (r"(?:^|[^a-z0-9])(q[2-8]_[01k](?:_[sml])?|iq[1-4]_[a-z]+)(?:$|[^a-z0-9])", ""),
+]
+
+
+def _write_text_atomic(target_path: Path, text: str) -> None:
+    """Write UTF-8 text atomically within the target directory using a .tmp file and os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f"{target_path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def parse_bool(value: Any) -> bool:
+    """Parse boolean values safely so the string 'false' is not treated as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "y"}
+    return False
+
+
+def _normalize_sha256(value: Any) -> str:
+    """Return an uppercase 64-char hex SHA-256 string if valid, otherwise ''."""
+    if isinstance(value, str):
+        cleaned = value.strip().upper()
+        if len(cleaned) == 64 and all(c in "0123456789ABCDEF" for c in cleaned):
+            return cleaned
+    return ""
+
+
+def compute_sha256(file_path: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
+    sha256 = hashlib.sha256()
+    with file_path.open("rb") as f:
+        while chunk := f.read(chunk_size):
+            sha256.update(chunk)
+    return sha256.hexdigest().upper()
+
+
+def compute_edge_sha256(file_path: Path, edge_bytes: int = EDGE_HASH_BYTES) -> str:
+    """Compute SHA-256 of the first and last edge_bytes (or full file when <= 2 * edge_bytes)."""
+    sha256 = hashlib.sha256()
+    file_size = file_path.stat().st_size
+    with file_path.open("rb") as f:
+        if file_size <= edge_bytes * 2:
+            while chunk := f.read(edge_bytes):
+                sha256.update(chunk)
+        else:
+            sha256.update(f.read(edge_bytes))
+            f.seek(-edge_bytes, os.SEEK_END)
+            sha256.update(f.read(edge_bytes))
+    return sha256.hexdigest().upper()
+
+
+def clean_html(raw_html: str | None, max_len: int = 1000) -> str:
+    if not raw_html:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", raw_html)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:max_len] + ("..." if len(text) > max_len else "")
+
+
+def infer_precision_hint(file_path: Path, header_dtypes: set[str] | None = None) -> str:
+    """Infer weight precision or GGUF quantization from filename or header tensor dtypes."""
+    stem_lower = file_path.stem.lower()
+    for pattern, label in PRECISION_PATTERNS:
+        m = re.search(pattern, stem_lower)
+        if m:
+            return label or m.group(1).upper()
+    if header_dtypes:
+        priority = ("F8_E4M3", "F8_E5M2", "BF16", "F16", "F32")
+        for dt in priority:
+            if dt in header_dtypes:
+                return {
+                    "F8_E4M3": "fp8",
+                    "F8_E5M2": "fp8",
+                    "BF16": "bf16",
+                    "F16": "fp16",
+                    "F32": "fp32",
+                }[dt]
+    return ""
+
+
+def normalize_base_model(
+    llm_base: str = "",
+    raw_base: str = "",
+    top_folder_hint: str = "",
+    file_stem: str = "",
+    extra_excluded_folders: set[str] | None = None,
+) -> str:
+    hint_upper = top_folder_hint.strip().upper()
+    stem_upper = file_stem.upper()
+
+    if hint_upper == "ZIB":
+        return "ZImageBase"
+    if hint_upper == "ZIT":
+        return "ZImageTurbo"
+
+    excluded = set(NON_BASE_MODEL_FOLDERS)
+    if extra_excluded_folders:
+        excluded.update(k.lower() for k in extra_excluded_folders)
+
+    # 1. Prefer explicit base model values from LLM, Civitai, or sidecar/header metadata.
+    for candidate in (llm_base, raw_base):
+        if not candidate:
+            continue
+        cleaned = candidate.strip()
+        cleaned_lower = cleaned.lower()
+        if cleaned_lower in {"unknown", "other", "none", ""}:
+            continue
+        alias_hit = BASE_MODEL_ALIASES.get(cleaned_lower)
+        if alias_hit:
+            return alias_hit
+        if re.search(r"z[-_\s]?image", cleaned_lower):
+            if "ZIB" in stem_upper or "BASE" in stem_upper:
+                return "ZImageBase"
+            if "ZIT" in stem_upper or "TURBO" in stem_upper:
+                return "ZImageTurbo"
+            hint_alias = BASE_MODEL_ALIASES.get(top_folder_hint.strip().lower())
+            if hint_alias in {"ZImageBase", "ZImageTurbo"}:
+                return hint_alias
+        for pattern, canonical in FILENAME_BASE_PATTERNS:
+            if re.search(pattern, cleaned_lower):
+                return canonical
+        normalized = re.sub(r"[\s\-]+", "_", cleaned)
+        return BASE_MODEL_ALIASES.get(normalized.lower(), normalized)
+
+    # 2. Check filename stem patterns (e.g., krea2_dev, moss_image, z_image_base).
+    stem_lower = file_stem.strip().lower()
+    for pattern, canonical in FILENAME_BASE_PATTERNS:
+        if re.search(pattern, stem_lower):
+            return canonical
+
+    # 3. Fall back to top-level folder hint if it is not a generic folder name.
+    if top_folder_hint:
+        cleaned_hint = top_folder_hint.strip()
+        if cleaned_hint.lower() not in excluded and cleaned_hint.lower() not in {"unknown", "none", ""}:
+            alias_hit = BASE_MODEL_ALIASES.get(cleaned_hint.lower())
+            if alias_hit:
+                return alias_hit
+            for pattern, canonical in FILENAME_BASE_PATTERNS:
+                if re.search(pattern, cleaned_hint.lower()):
+                    return canonical
+            normalized = re.sub(r"[\s\-]+", "_", cleaned_hint)
+            return BASE_MODEL_ALIASES.get(normalized.lower(), normalized)
+
+    return "Unknown"
+
+
+def _parse_model_manager_metadata(
+    meta_path: Path, actual_sha256: str = ""
+) -> tuple[dict[str, Any] | None, bool]:
+    """
+    Parse semantic fields from a .metadata.json sidecar and check whether any recorded sha256 matches.
+    Returns (parsed_meta, hash_mismatch).
+    """
+    if not meta_path.exists():
+        return None, False
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None, False
+
+        sidecar_sha = _normalize_sha256(data.get("sha256"))
+        if actual_sha256 and sidecar_sha and sidecar_sha != actual_sha256:
+            return None, True
+
+        civitai = data.get("civitai") if isinstance(data.get("civitai"), dict) else {}
+        model_info = civitai.get("model") if isinstance(civitai.get("model"), dict) else {}
+
+        fallback_stem = (
+            meta_path.name[: -len(".metadata.json")]
+            if meta_path.name.endswith(".metadata.json")
+            else meta_path.stem
+        )
+        civitai_block: dict[str, Any] = {}
+        if civitai.get("id") or civitai.get("modelId") or model_info.get("name"):
+            civitai_block = {
+                "model_id": civitai.get("modelId") or model_info.get("id"),
+                "version_id": civitai.get("id"),
+                "model_name": model_info.get("name") or data.get("model_name") or "",
+                "version_name": civitai.get("name") or "",
+                "base_model": civitai.get("baseModel") or data.get("base_model") or "",
+                "model_type": model_info.get("type") or "",
+            }
+
+        return {
+            "source": "sidecar_metadata_json",
+            "model_name": data.get("model_name") or model_info.get("name") or fallback_stem,
+            "base_model": data.get("base_model") or civitai.get("baseModel") or "Unknown",
+            "trained_words": civitai.get("trainedWords", []),
+            "tags": data.get("tags") or model_info.get("tags", []),
+            "notes": data.get("notes", ""),
+            "nsfw": (
+                parse_bool(data.get("nsfw"))
+                or parse_bool(civitai.get("is_nsfw"))
+                or parse_bool(civitai.get("nsfw"))
+                or parse_bool(model_info.get("nsfw"))
+            ),
+            "description": clean_html(data.get("modelDescription") or civitai.get("description")),
+            "civitai": civitai_block,
+        }, False
+    except Exception:
+        return None, False
+
+
+def _extract_civitai_info_hashes(data: dict[str, Any]) -> set[str]:
+    hashes: set[str] = set()
+    files = data.get("files")
+    if isinstance(files, list):
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            item_hashes = item.get("hashes")
+            if isinstance(item_hashes, dict):
+                h = _normalize_sha256(item_hashes.get("SHA256") or item_hashes.get("sha256"))
+                if h:
+                    hashes.add(h)
+    return hashes
+
+
+def read_existing_sidecar(
+    model_path: Path, actual_sha256: str = ""
+) -> tuple[dict[str, Any] | None, bool]:
+    """Read local sidecar metadata when valid and consistent with actual_sha256."""
+    lm_meta, lm_mismatch = _parse_model_manager_metadata(
+        model_path.with_suffix(".metadata.json"), actual_sha256=actual_sha256
+    )
+    if lm_mismatch:
+        return None, True
+    if lm_meta is not None:
+        return lm_meta, False
+
+    for ext in (".civitai.info", ".json"):
+        info_path = model_path.with_suffix(ext)
+        if info_path.exists():
+            try:
+                data = json.loads(info_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and (
+                    "baseModel" in data or "modelId" in data or "trainedWords" in data
+                ):
+                    info_hashes = _extract_civitai_info_hashes(data)
+                    if actual_sha256 and info_hashes and actual_sha256 not in info_hashes:
+                        return None, True
+                    model_info = data.get("model") if isinstance(data.get("model"), dict) else {}
+                    return {
+                        "source": "civitai_info_readonly",
+                        "model_name": model_info.get("name") or data.get("name") or model_path.stem,
+                        "base_model": data.get("baseModel", "Unknown"),
+                        "trained_words": data.get("trainedWords", []),
+                        "tags": model_info.get("tags", []),
+                        "notes": "",
+                        "nsfw": (
+                            parse_bool(data.get("nsfw"))
+                            or parse_bool(data.get("is_nsfw"))
+                            or parse_bool(model_info.get("nsfw"))
+                        ),
+                        "description": clean_html(data.get("description")),
+                        "civitai": {
+                            "model_id": data.get("modelId") or model_info.get("id"),
+                            "version_id": data.get("id"),
+                            "model_name": model_info.get("name") or "",
+                            "version_name": data.get("name") or "",
+                            "base_model": data.get("baseModel") or "",
+                            "model_type": model_info.get("type") or "",
+                        },
+                    }, False
+            except Exception:
+                pass
+
+    return None, False
+
+
+def fetch_civitai_by_hash(sha256: str, api_key: str | None = None) -> dict[str, Any] | None:
+    """Query Civitai API by full SHA-256 hash to recover model identity and base_model."""
+    url = CIVITAI_HASH_API.format(sha256)
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    req = urllib.request.Request(url, headers=headers)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                model_info = data.get("model") if isinstance(data.get("model"), dict) else {}
+                return {
+                    "source": "civitai_hash_api",
+                    "model_name": model_info.get("name") or data.get("name") or "",
+                    "base_model": data.get("baseModel", "Unknown"),
+                    "trained_words": data.get("trainedWords", []),
+                    "tags": model_info.get("tags", []),
+                    "notes": "",
+                    "nsfw": (
+                        parse_bool(data.get("nsfw"))
+                        or parse_bool(data.get("is_nsfw"))
+                        or parse_bool(model_info.get("nsfw"))
+                    ),
+                    "description": clean_html(data.get("description")),
+                    "civitai": {
+                        "model_id": data.get("modelId") or model_info.get("id"),
+                        "version_id": data.get("id"),
+                        "model_name": model_info.get("name") or "",
+                        "version_name": data.get("name") or "",
+                        "base_model": data.get("baseModel") or "",
+                        "model_type": model_info.get("type") or "",
+                    },
+                }
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code == 429 and attempt == 0:
+                time.sleep(3.0)
+                continue
+            if e.code in {401, 403, 451}:
+                print(
+                    f"  [Warning] Civitai API returned HTTP {e.code} for hash {sha256[:12]}... "
+                    "(restricted models may require CIVITAI_API_KEY)."
+                )
+            return None
+        except Exception:
+            return None
+    return None
+
+
+def _read_gguf_string(f) -> str:
+    raw_len = f.read(8)
+    if len(raw_len) < 8:
+        raise EOFError("Unexpected EOF reading GGUF string length")
+    str_len = struct.unpack("<Q", raw_len)[0]
+    if str_len > 256 * 1024:
+        f.seek(str_len, os.SEEK_CUR)
+        return ""
+    data = f.read(str_len)
+    return data.decode("utf-8", errors="ignore")
+
+
+_GGUF_SCALAR_SIZES = {
+    0: ("B", 1),
+    1: ("b", 1),
+    2: ("H", 2),
+    3: ("h", 2),
+    4: ("I", 4),
+    5: ("i", 4),
+    6: ("f", 4),
+    7: ("?", 1),
+    10: ("Q", 8),
+    11: ("q", 8),
+    12: ("d", 8),
+}
+
+
+def _read_gguf_value(f, vtype: int, depth: int = 0) -> Any:
+    if depth > 4:
+        raise ValueError("GGUF nesting too deep")
+    if vtype in _GGUF_SCALAR_SIZES:
+        fmt, size = _GGUF_SCALAR_SIZES[vtype]
+        raw = f.read(size)
+        if len(raw) < size:
+            raise EOFError("Unexpected EOF reading GGUF scalar")
+        return struct.unpack(f"<{fmt}", raw)[0]
+    if vtype == 8:
+        return _read_gguf_string(f)
+    if vtype == 9:
+        hdr = f.read(12)
+        if len(hdr) < 12:
+            raise EOFError("Unexpected EOF reading GGUF array header")
+        elem_type, count = struct.unpack("<IQ", hdr)
+        if elem_type in _GGUF_SCALAR_SIZES:
+            _, size = _GGUF_SCALAR_SIZES[elem_type]
+            f.seek(size * count, os.SEEK_CUR)
+            return f"<array[{count}]>"
+        if count > 4096:
+            raise ValueError("Large non-scalar GGUF array")
+        for _ in range(count):
+            _read_gguf_value(f, elem_type, depth + 1)
+        return f"<array[{count}]>"
+    raise ValueError(f"Unsupported GGUF value type {vtype}")
+
+
+def read_gguf_header(file_path: Path) -> dict[str, Any]:
+    """Read general GGUF metadata KVs using only the Python standard library."""
+    kv: dict[str, Any] = {}
+    try:
+        with file_path.open("rb") as f:
+            if f.read(4) != b"GGUF":
+                return {}
+            hdr = f.read(20)
+            if len(hdr) < 20:
+                return {}
+            version, _tensor_count, kv_count = struct.unpack("<IQQ", hdr)
+            if version < 1 or version > 10:
+                return {}
+            for _ in range(min(kv_count, 128)):
+                key = _read_gguf_string(f)
+                raw_type = f.read(4)
+                if len(raw_type) < 4:
+                    break
+                vtype = struct.unpack("<I", raw_type)[0]
+                val = _read_gguf_value(f, vtype)
+                if key.startswith("general.") or key.endswith(".architecture"):
+                    kv[key] = val
+    except Exception:
+        pass
+    return kv
+
+
+def read_safetensors_header(file_path: Path) -> dict[str, Any]:
+    """Extract metadata and lightweight tensor schema hints from a .safetensors header."""
+    meta: dict[str, Any] = {}
+    dtypes: set[str] = set()
+    tensor_keys: list[str] = []
+    try:
+        with file_path.open("rb") as f:
+            len_bytes = f.read(8)
+            if len(len_bytes) == 8:
+                header_len = struct.unpack("<Q", len_bytes)[0]
+                if 0 < header_len <= 64 * 1024 * 1024:
+                    header_data = json.loads(f.read(header_len).decode("utf-8"))
+                    if isinstance(header_data, dict):
+                        if isinstance(header_data.get("__metadata__"), dict):
+                            meta = header_data["__metadata__"]
+                        for k, v in header_data.items():
+                            if k == "__metadata__" or not isinstance(v, dict):
+                                continue
+                            if len(tensor_keys) < 60:
+                                tensor_keys.append(k)
+                            dt = v.get("dtype")
+                            if isinstance(dt, str):
+                                dtypes.add(dt.upper())
+    except Exception:
+        pass
+
+    arch_hint = (
+        meta.get("modelspec.architecture")
+        or meta.get("ss_base_model_version")
+        or meta.get("ss_sd_model_name")
+        or ""
+    )
+    if not arch_hint and tensor_keys:
+        joined = " ".join(tensor_keys[:30])
+        if "cap_embedder" in joined or "context_refiner" in joined:
+            arch_hint = "Lumina2/Z-Image"
+        elif "double_blocks." in joined and "single_blocks." in joined:
+            arch_hint = "Flux"
+        elif "blocks.0.cross_attn" in joined and "time_projection" in joined:
+            arch_hint = "Wan"
+
+    precision = infer_precision_hint(file_path, dtypes)
+    notes_parts = []
+    if meta.get("modelspec.description"):
+        notes_parts.append(str(meta["modelspec.description"]))
+    if meta.get("modelspec.resolution"):
+        notes_parts.append(f"resolution={meta['modelspec.resolution']}")
+    if precision:
+        notes_parts.append(f"precision={precision}")
+
+    return {
+        "source": "safetensors_header",
+        "model_name": meta.get("modelspec.title") or meta.get("ss_output_name") or file_path.stem,
+        "base_model": arch_hint or "Unknown",
+        "trained_words": [],
+        "tags": [],
+        "notes": " | ".join(notes_parts)[:800],
+        "nsfw": False,
+        "description": "",
+        "header_info": {
+            "architecture": str(arch_hint or ""),
+            "title": str(meta.get("modelspec.title") or ""),
+            "precision": precision,
+        },
+        "civitai": {},
+    }
+
+
+def read_model_header(file_path: Path) -> dict[str, Any]:
+    """Read header metadata for .safetensors, .gguf, or other supported model weights."""
+    suffix = file_path.suffix.lower()
+    if suffix == ".safetensors":
+        return read_safetensors_header(file_path)
+    if suffix == ".gguf":
+        kv = read_gguf_header(file_path)
+        arch = str(kv.get("general.architecture") or "")
+        name = str(kv.get("general.name") or kv.get("general.basename") or file_path.stem)
+        precision = infer_precision_hint(file_path)
+        notes = f"gguf_arch={arch}" if arch else ""
+        if precision:
+            notes = f"{notes} | precision={precision}".strip(" |")
+        return {
+            "source": "gguf_header",
+            "model_name": name,
+            "base_model": arch or "Unknown",
+            "trained_words": [],
+            "tags": [],
+            "notes": notes,
+            "nsfw": False,
+            "description": "",
+            "header_info": {
+                "architecture": arch,
+                "title": name,
+                "precision": precision,
+            },
+            "civitai": {},
+        }
+    return {
+        "source": "filename_only",
+        "model_name": file_path.stem,
+        "base_model": "Unknown",
+        "trained_words": [],
+        "tags": [],
+        "notes": "",
+        "nsfw": False,
+        "description": "",
+        "header_info": {
+            "architecture": "",
+            "title": "",
+            "precision": infer_precision_hint(file_path),
+        },
+        "civitai": {},
+    }
+
+
+def compute_semantic_hash(
+    raw_meta: dict[str, Any],
+    header_meta: dict[str, Any],
+    base_model: str,
+) -> str:
+    """
+    Compute a deterministic SHA-256 semantic hash over model identity and metadata,
+    ignoring volatile timestamps, download counters, and local file paths.
+    """
+    civitai = raw_meta.get("civitai") if isinstance(raw_meta.get("civitai"), dict) else {}
+    header_info = (
+        header_meta.get("header_info")
+        if isinstance(header_meta.get("header_info"), dict)
+        else {}
+    )
+    semantic_payload = {
+        "model_name": str(raw_meta.get("model_name") or "").strip(),
+        "base_model": str(base_model or raw_meta.get("base_model") or "Unknown").strip(),
+        "nsfw": bool(raw_meta.get("nsfw", False)),
+        "tags": sorted({str(t).strip().lower() for t in (raw_meta.get("tags") or []) if str(t).strip()}),
+        "trained_words": sorted(
+            {str(w).strip() for w in (raw_meta.get("trained_words") or []) if str(w).strip()}
+        ),
+        "description": str(raw_meta.get("description") or "").strip(),
+        "notes": str(raw_meta.get("notes") or "").strip(),
+        "civitai": {
+            "model_id": civitai.get("model_id"),
+            "version_id": civitai.get("version_id"),
+            "model_name": str(civitai.get("model_name") or "").strip(),
+            "version_name": str(civitai.get("version_name") or "").strip(),
+            "base_model": str(civitai.get("base_model") or "").strip(),
+            "model_type": str(civitai.get("model_type") or "").strip(),
+        },
+        "header_info": {
+            "architecture": str(header_info.get("architecture") or "").strip(),
+            "title": str(header_info.get("title") or "").strip(),
+            "precision": str(header_info.get("precision") or "").strip(),
+        },
+    }
+    return (
+        hashlib.sha256(
+            json.dumps(semantic_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        )
+        .hexdigest()
+        .upper()
+    )
+
+
+def _build_distill_system_prompt(lang: str) -> str:
+    output_language = "English" if lang == "en" else "Chinese"
+    return (
+        "You are a ComfyUI diffusion model metadata standardization assistant. "
+        "Analyze the filename, folder_hint, header info, tags, and Civitai metadata to produce a compact structured JSON card. "
+        "Output ONLY valid JSON without Markdown code blocks.\n"
+        f"Required JSON fields (write natural-language values in {output_language}):\n"
+        '- "clean_name": Concise human-readable model name without cluttered file extensions\n'
+        '- "base_model": Standardized base model family name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, Flux.1-S, Flux.2-D, Wan2.2, Wan2.1, SDXL, SD3.5, HunyuanVideo, Chroma, HiDream; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
+        '- "precision": Quantization or precision string if known (e.g., bf16, fp8, fp16, Q4_K_M, Q8_0, or "")\n'
+        '- "is_nsfw": Boolean (true/false)\n'
+        '- "summary": Concise 1-sentence description of the diffusion model architecture and intended use'
+    )
+
+
+def _compute_distill_prompt_hash(lang: str) -> str:
+    system_prompt = _build_distill_system_prompt(lang)
+    user_spec = "folder_hint,file_stem,file_ext,model_name,base_model,civitai,tags[:15],notes[:400],description[:500]"
+    payload = json.dumps(
+        {"system_prompt": system_prompt, "user_template": user_spec},
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _call_local_llm_json(
+    endpoint: str,
+    llm_model: str,
+    system_prompt: str,
+    user_payload: dict[str, Any],
+) -> dict[str, Any]:
+    req_body = json.dumps(
+        {
+            "model": llm_model,
+            "temperature": LLM_TEMPERATURE,
+            "seed": LLM_SEED,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+            ],
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=req_body,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+        content = result["choices"][0]["message"]["content"].strip()
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+        parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM response is not a JSON object")
+    return parsed
+
+
+def build_deterministic_card(
+    raw_meta: dict[str, Any],
+    header_meta: dict[str, Any],
+    rel_path: str,
+    file_path: Path,
+) -> dict[str, Any]:
+    path_parts = Path(rel_path).parts
+    top_folder_hint = path_parts[0] if len(path_parts) > 1 else ""
+    norm_base = normalize_base_model(
+        raw_base=str(raw_meta.get("base_model") or ""),
+        top_folder_hint=top_folder_hint,
+        file_stem=file_path.stem,
+    )
+    header_info = header_meta.get("header_info") or {}
+    precision = str(header_info.get("precision") or infer_precision_hint(file_path) or "")
+    clean_name = str(raw_meta.get("model_name") or file_path.stem).strip() or file_path.stem
+    summary = str(raw_meta.get("description") or raw_meta.get("notes") or "").strip()[:200]
+    if not summary:
+        parts = [norm_base]
+        if precision:
+            parts.append(precision)
+        parts.append(file_path.suffix.lstrip(".").lower())
+        summary = f"Diffusion model ({', '.join(parts)})"
+
+    return {
+        "clean_name": clean_name,
+        "base_model": norm_base,
+        "format": file_path.suffix.lstrip(".").lower(),
+        "precision": precision,
+        "is_nsfw": parse_bool(raw_meta.get("nsfw")),
+        "summary": summary,
+    }
+
+
+def distill_with_local_llm(
+    raw_meta: dict[str, Any],
+    header_meta: dict[str, Any],
+    rel_path: str,
+    file_path: Path,
+    llm_base_url: str,
+    llm_model: str,
+    lang: str = "zh",
+) -> dict[str, Any]:
+    path_parts = Path(rel_path).parts
+    folder_hint = "/".join(path_parts[:-1]) if len(path_parts) > 1 else ""
+    top_folder_hint = path_parts[0] if len(path_parts) > 1 else ""
+    system_prompt = _build_distill_system_prompt(lang)
+
+    user_payload = {
+        "folder_hint": folder_hint,
+        "file_stem": file_path.stem,
+        "file_ext": file_path.suffix.lower(),
+        "model_name": raw_meta.get("model_name"),
+        "base_model": raw_meta.get("base_model"),
+        "civitai": raw_meta.get("civitai") or {},
+        "tags": [str(t).strip() for t in (raw_meta.get("tags") or []) if str(t).strip()][:15],
+        "notes": str(raw_meta.get("notes") or "")[:400],
+        "description": str(raw_meta.get("description") or "")[:500],
+    }
+
+    endpoint = f"{llm_base_url.rstrip('/')}/chat/completions"
+    card = _call_local_llm_json(endpoint, llm_model, system_prompt, user_payload)
+
+    norm_base = normalize_base_model(
+        llm_base=str(card.get("base_model") or ""),
+        raw_base=str(raw_meta.get("base_model") or ""),
+        top_folder_hint=top_folder_hint,
+        file_stem=file_path.stem,
+    )
+    header_info = header_meta.get("header_info") or {}
+    precision = str(
+        card.get("precision") or header_info.get("precision") or infer_precision_hint(file_path) or ""
+    ).strip()
+
+    return {
+        "clean_name": str(card.get("clean_name") or raw_meta.get("model_name") or file_path.stem).strip(),
+        "base_model": norm_base,
+        "format": file_path.suffix.lstrip(".").lower(),
+        "precision": precision,
+        "is_nsfw": parse_bool(card.get("is_nsfw")) or parse_bool(raw_meta.get("nsfw")),
+        "summary": str(card.get("summary") or "").strip(),
+    }
+
+
+def _compute_sidecar_hash(cand: Path, suffix: str) -> str:
+    """Hash semantic fields for .metadata.json to ignore timestamp/stats churn, or raw bytes otherwise."""
+    if suffix == ".metadata.json":
+        parsed, _ = _parse_model_manager_metadata(cand)
+        if parsed is not None:
+            return (
+                hashlib.sha256(
+                    json.dumps(parsed, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                )
+                .hexdigest()
+                .upper()
+            )
+    return compute_sha256(cand)
+
+
+def _collect_sidecar_hashes(
+    model_path: Path,
+    root: Path,
+    excluded_names: set[str],
+    excluded_paths: set[Path],
+) -> list[list[str]]:
+    sidecars: list[list[str]] = []
+    for suffix in SIDECAR_SUFFIXES:
+        cand = model_path.with_suffix(suffix)
+        if not cand.is_file():
+            continue
+        if cand.name in excluded_names or cand.name.endswith(".tmp") or ".tmp." in cand.name:
+            continue
+        try:
+            if cand.resolve() in excluded_paths:
+                continue
+            rel_sidecar = cand.relative_to(root).as_posix()
+        except ValueError:
+            rel_sidecar = cand.name
+        sidecars.append([rel_sidecar, _compute_sidecar_hash(cand, suffix)])
+    sidecars.sort(key=lambda item: item[0])
+    return sidecars
+
+
+def _build_entry_fingerprint_from_config(
+    model_path: Path,
+    rel_path: str,
+    stat: os.stat_result,
+    root: Path,
+    config_snapshot: dict[str, Any],
+    excluded_names: set[str],
+    excluded_paths: set[Path],
+) -> tuple[str, dict[str, str], str]:
+    """Compute source_fingerprint, component hashes, and edge_sha256."""
+    edge_sha = compute_edge_sha256(model_path)
+    weight_meta = {
+        "rel_path": rel_path,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "edge_sha256": edge_sha,
+    }
+    sidecars_list = _collect_sidecar_hashes(model_path, root, excluded_names, excluded_paths)
+    fp_payload = {
+        "schema_version": config_snapshot["schema_version"],
+        "weight": weight_meta,
+        "sidecars": sidecars_list,
+        "prompt_hash": config_snapshot["prompt_hash"],
+        "llm_config": config_snapshot["llm_config"],
+    }
+    source_fp = hashlib.sha256(
+        json.dumps(fp_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    part_hashes = {
+        "weight": hashlib.sha256(
+            json.dumps(weight_meta, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest(),
+        "sidecars": hashlib.sha256(
+            json.dumps(sidecars_list, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest(),
+        "config": hashlib.sha256(
+            json.dumps(
+                {
+                    "schema_version": config_snapshot["schema_version"],
+                    "prompt_hash": config_snapshot["prompt_hash"],
+                    "llm_config": config_snapshot["llm_config"],
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest(),
+    }
+    return source_fp, part_hashes, edge_sha
+
+
+def _compute_catalog_fingerprint(entry_pairs: list[tuple[str, str]]) -> str:
+    payload = {
+        "catalog_schema_version": CATALOG_SCHEMA_VERSION,
+        "entries": [[k, fp] for k, fp in sorted(entry_pairs, key=lambda item: item[0])],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def _is_valid_catalog_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if not isinstance(entry.get("rel_path"), str) or not entry["rel_path"].strip():
+        return False
+    fp = entry.get("source_fingerprint")
+    if not isinstance(fp, str) or len(fp) != 64:
+        return False
+    if not _normalize_sha256(entry.get("sha256")):
+        return False
+    if not _normalize_sha256(entry.get("semantic_hash")):
+        return False
+    card = entry.get("card")
+    if not isinstance(card, dict):
+        return False
+    clean_name = card.get("clean_name")
+    base_model = card.get("base_model")
+    return (
+        isinstance(clean_name, str)
+        and bool(clean_name.strip())
+        and isinstance(base_model, str)
+        and bool(base_model.strip())
+    )
+
+
+def _find_moved_entry_key(
+    unclaimed_old: dict[str, dict[str, Any]],
+    sha256: str,
+    size: int,
+    filename: str,
+) -> str | None:
+    hash_candidates = [
+        old_k
+        for old_k, old_v in unclaimed_old.items()
+        if _normalize_sha256(old_v.get("sha256")) == sha256 and old_v.get("size") == size
+    ]
+    if hash_candidates:
+        same_name = [old_k for old_k in hash_candidates if Path(old_k).name == filename]
+        return same_name[0] if same_name else hash_candidates[0]
+    return None
+
+
+def _find_duplicate_entry(
+    claimed_entries: dict[str, dict[str, Any]],
+    sha256: str,
+    size: int,
+    target_lang: str,
+) -> tuple[str, dict[str, Any]] | None:
+    for src_rel, src_entry in claimed_entries.items():
+        if (
+            src_entry.get("lang", "zh") == target_lang
+            and isinstance(src_entry.get("card"), dict)
+            and _normalize_sha256(src_entry.get("sha256")) == sha256
+            and src_entry.get("size") == size
+        ):
+            return src_rel, src_entry
+    return None
+
+
+def _detect_rebuild_reason(
+    force: bool,
+    verify_hashes: bool,
+    rel_path: str,
+    old_catalog: dict[str, Any],
+    old_part_hashes: dict[str, Any],
+    new_part_hashes: dict[str, str],
+) -> str:
+    if force:
+        return "force"
+    if rel_path not in old_catalog:
+        return "new"
+    old_entry = old_catalog.get(rel_path)
+    if not _is_valid_catalog_entry(old_entry):
+        return "missing/invalid fields"
+    prev_parts = old_part_hashes.get(rel_path)
+    if isinstance(prev_parts, dict):
+        reasons: list[str] = []
+        if prev_parts.get("weight") != new_part_hashes["weight"]:
+            reasons.append("weight changed")
+        if prev_parts.get("sidecars") != new_part_hashes["sidecars"]:
+            reasons.append("sidecar changed")
+        if prev_parts.get("config") != new_part_hashes["config"]:
+            reasons.append("config changed")
+        if reasons:
+            return ", ".join(reasons)
+    if verify_hashes:
+        return "verify-hashes"
+    return "fingerprint changed"
+
+
+def build_model_catalog(
+    model_dir: str | Path,
+    catalog_path: str | Path = WORKSPACE_DIR / "model_catalog.json",
+    llm_base_url: str = "http://127.0.0.1:11434/v1",
+    llm_model: str = "qwen4",
+    lang: str = "zh",
+    api_delay: float = 0.35,
+    force: bool = False,
+    use_llm: bool = True,
+    verify_hashes: bool = False,
+    refresh_civitai: bool = False,
+) -> dict[str, Any]:
+    """
+    Scan diffusion models, verify SHA-256 and semantic hashes, query Civitai by hash,
+    and write model_catalog.json plus its root mirror .model_catalog.json.
+    """
+    root = Path(model_dir).resolve()
+    cat_file = Path(catalog_path)
+    cat_file.parent.mkdir(parents=True, exist_ok=True)
+    mirror_file = root / ".model_catalog.json"
+    state_file = cat_file.with_suffix(".state.json")
+    mirror_error: OSError | None = None
+
+    def save_catalog_files(data: dict[str, Any]) -> None:
+        nonlocal mirror_error
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        _write_text_atomic(cat_file, payload)
+        try:
+            _write_text_atomic(mirror_file, payload)
+            mirror_error = None
+        except OSError as e:
+            mirror_error = e
+
+    def save_state_file(
+        catalog_fp: str,
+        entry_pairs: list[tuple[str, str]],
+        entry_parts: dict[str, dict[str, str]],
+    ) -> None:
+        state_payload = json.dumps(
+            {
+                "catalog_schema_version": CATALOG_SCHEMA_VERSION,
+                "catalog_fingerprint": catalog_fp,
+                "config_snapshot": config_snapshot,
+                "entries": [[k, fp] for k, fp in sorted(entry_pairs, key=lambda item: item[0])],
+                "entry_parts": entry_parts,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        _write_text_atomic(state_file, state_payload)
+
+    civitai_key = os.getenv("CIVITAI_API_KEY")
+    target_lang = "en" if str(lang).strip().lower().startswith("en") else "zh"
+    llm_enabled = bool(use_llm and str(llm_base_url or "").strip() and str(llm_model or "").strip())
+    prompt_hash = _compute_distill_prompt_hash(target_lang)
+    config_snapshot = {
+        "schema_version": INDEXER_SCHEMA_VERSION,
+        "prompt_hash": prompt_hash,
+        "llm_config": {
+            "enabled": llm_enabled,
+            "model": llm_model if llm_enabled else "",
+            "lang": target_lang,
+            "temperature": LLM_TEMPERATURE,
+            "seed": LLM_SEED,
+        },
+    }
+
+    old_catalog: dict[str, Any] = {}
+    old_catalog_valid = False
+    if cat_file.is_file():
+        try:
+            loaded_catalog = json.loads(cat_file.read_text(encoding="utf-8"))
+            if isinstance(loaded_catalog, dict):
+                old_catalog = loaded_catalog
+                old_catalog_valid = True
+        except Exception:
+            old_catalog = {}
+
+    mirror_valid = False
+    if mirror_file.is_file() and old_catalog_valid:
+        try:
+            mirror_loaded = json.loads(mirror_file.read_text(encoding="utf-8"))
+            mirror_valid = (
+                isinstance(mirror_loaded, dict)
+                and cat_file.read_bytes() == mirror_file.read_bytes()
+            )
+        except Exception:
+            mirror_valid = False
+
+    old_state: dict[str, Any] = {}
+    if state_file.is_file():
+        try:
+            loaded_state = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(loaded_state, dict):
+                old_state = loaded_state
+        except Exception:
+            old_state = {}
+    old_part_hashes: dict[str, Any] = (
+        old_state.get("entry_parts") if isinstance(old_state.get("entry_parts"), dict) else {}
+    )
+
+    excluded_sidecar_names = {
+        "model_catalog.json",
+        ".model_catalog.json",
+        "model_catalog.state.json",
+        "pairing_catalog.json",
+        ".pairing_catalog.json",
+        "move_manifest.json",
+        cat_file.name,
+        mirror_file.name,
+        state_file.name,
+    }
+    excluded_sidecar_paths = {
+        cat_file.resolve(),
+        mirror_file.resolve(),
+        state_file.resolve(),
+    }
+
+    scanned_paths = sorted(
+        {
+            model_path
+            for ext in SUPPORTED_MODEL_EXTENSIONS
+            for model_path in root.rglob(f"*{ext}")
+        }
+    )
+    scanned_files: list[tuple[Path, str, os.stat_result, str, dict[str, str], str]] = []
+    for model_path in scanned_paths:
+        rel_path = model_path.relative_to(root).as_posix()
+        stat = model_path.stat()
+        source_fp, part_hashes, edge_sha = _build_entry_fingerprint_from_config(
+            model_path=model_path,
+            rel_path=rel_path,
+            stat=stat,
+            root=root,
+            config_snapshot=config_snapshot,
+            excluded_names=excluded_sidecar_names,
+            excluded_paths=excluded_sidecar_paths,
+        )
+        scanned_files.append((model_path, rel_path, stat, source_fp, part_hashes, edge_sha))
+
+    pending_old: dict[str, Any] = dict(old_catalog)
+    new_catalog: dict[str, Any] = {}
+    new_part_hashes: dict[str, dict[str, str]] = {}
+    claimed_old_keys: set[str] = set()
+    moved_old_keys: set[str] = set()
+    to_process: list[tuple[Path, str, os.stat_result, str, dict[str, str], str]] = []
+    save_ops = 0
+    rebuilt_count = 0
+    verified_unchanged_count = 0
+    skipped_count = 0
+    changed_hash_count = 0
+    dirty = False
+
+    def maybe_checkpoint() -> None:
+        if save_ops > 0 and save_ops % 3 == 0:
+            save_catalog_files({**pending_old, **new_catalog})
+
+    # Pass 1: Fast skip when source_fingerprint matches (unless force / verify_hashes / refresh_civitai).
+    for model_path, rel_path, stat, source_fp, part_hashes, edge_sha in scanned_files:
+        cached = old_catalog.get(rel_path) if old_catalog_valid else None
+        if (
+            not force
+            and not verify_hashes
+            and not (refresh_civitai and isinstance(cached, dict) and not cached.get("civitai"))
+            and _is_valid_catalog_entry(cached)
+            and cached.get("lang", "zh") == target_lang
+            and cached.get("source_fingerprint") == source_fp
+        ):
+            new_catalog[rel_path] = cached
+            new_part_hashes[rel_path] = part_hashes
+            claimed_old_keys.add(rel_path)
+            pending_old.pop(rel_path, None)
+            skipped_count += 1
+            continue
+
+        to_process.append((model_path, rel_path, stat, source_fp, part_hashes, edge_sha))
+
+    scanned_rel_set = {rel_path for _, rel_path, _, _, _, _ in scanned_files}
+    unclaimed_old: dict[str, dict[str, Any]] = {
+        old_k: old_v
+        for old_k, old_v in old_catalog.items()
+        if old_k not in claimed_old_keys
+        and old_k not in scanned_rel_set
+        and isinstance(old_v, dict)
+        and old_v.get("lang", "zh") == target_lang
+        and isinstance(old_v.get("card"), dict)
+    }
+
+    for model_path, rel_path, stat, source_fp, part_hashes, edge_sha in to_process:
+        is_new_path = rel_path not in old_catalog
+        print(f"[Hashing SHA-256] {rel_path}")
+        sha256 = compute_sha256(model_path)
+
+        if not force and is_new_path:
+            matched_old_key = _find_moved_entry_key(
+                unclaimed_old=unclaimed_old,
+                sha256=sha256,
+                size=stat.st_size,
+                filename=model_path.name,
+            )
+            if matched_old_key is not None:
+                prev_parts = old_part_hashes.get(matched_old_key)
+                parts_compatible = (
+                    not isinstance(prev_parts, dict)
+                    or (
+                        prev_parts.get("config") == part_hashes["config"]
+                        and prev_parts.get("sidecars") == part_hashes["sidecars"]
+                    )
+                )
+                if parts_compatible:
+                    old_entry = unclaimed_old.pop(matched_old_key)
+                    pending_old.pop(matched_old_key, None)
+                    moved_old_keys.add(matched_old_key)
+                    reused_entry = copy.deepcopy(old_entry)
+                    reused_entry["rel_path"] = rel_path
+                    reused_entry["size"] = stat.st_size
+                    reused_entry["mtime"] = stat.st_mtime
+                    reused_entry["sha256"] = sha256
+                    reused_entry["edge_sha256"] = edge_sha
+                    reused_entry["source_fingerprint"] = source_fp
+                    new_catalog[rel_path] = reused_entry
+                    new_part_hashes[rel_path] = part_hashes
+                    dirty = True
+                    skipped_count += 1
+                    save_ops += 1
+                    print(f"[Moved] {matched_old_key} -> {rel_path} (SHA-256 verified, reused card)")
+                    maybe_checkpoint()
+                    continue
+
+            dup_hit = _find_duplicate_entry(
+                claimed_entries=new_catalog,
+                sha256=sha256,
+                size=stat.st_size,
+                target_lang=target_lang,
+            )
+            if dup_hit is not None:
+                src_rel, src_entry = dup_hit
+                src_parts = new_part_hashes.get(src_rel)
+                parts_compatible = (
+                    not isinstance(src_parts, dict)
+                    or (
+                        src_parts.get("config") == part_hashes["config"]
+                        and src_parts.get("sidecars") == part_hashes["sidecars"]
+                    )
+                )
+                if parts_compatible:
+                    dup_entry = copy.deepcopy(src_entry)
+                    dup_entry["rel_path"] = rel_path
+                    dup_entry["size"] = stat.st_size
+                    dup_entry["mtime"] = stat.st_mtime
+                    dup_entry["sha256"] = sha256
+                    dup_entry["edge_sha256"] = edge_sha
+                    dup_entry["source_fingerprint"] = source_fp
+                    new_catalog[rel_path] = dup_entry
+                    new_part_hashes[rel_path] = part_hashes
+                    dirty = True
+                    skipped_count += 1
+                    save_ops += 1
+                    print(f"[Duplicate Reused] {src_rel} -> {rel_path} (SHA-256 verified)")
+                    maybe_checkpoint()
+                    continue
+
+        old_entry = old_catalog.get(rel_path) if old_catalog_valid else None
+        old_sha256 = _normalize_sha256(old_entry.get("sha256")) if isinstance(old_entry, dict) else ""
+        old_sem_hash = (
+            _normalize_sha256(old_entry.get("semantic_hash"))
+            if isinstance(old_entry, dict)
+            else ""
+        )
+        weight_sha_changed = bool(old_sha256 and old_sha256 != sha256)
+        if weight_sha_changed:
+            changed_hash_count += 1
+            print(
+                f"  [Changed: Weight SHA-256] {rel_path} "
+                f"({old_sha256[:12]}... -> {sha256[:12]}...)"
+            )
+
+        header_meta = read_model_header(model_path)
+        raw_meta, sidecar_hash_mismatch = read_existing_sidecar(
+            model_path, actual_sha256=sha256
+        )
+        if sidecar_hash_mismatch:
+            print(
+                f"  [Notice] Sidecar hash mismatch for {rel_path}; ignoring stale sidecar and querying Civitai with live SHA-256."
+            )
+
+        if raw_meta is None or (refresh_civitai and not raw_meta.get("civitai")):
+            civitai_meta = fetch_civitai_by_hash(sha256, api_key=civitai_key)
+            time.sleep(api_delay)
+            if civitai_meta is not None:
+                raw_meta = civitai_meta
+
+        if raw_meta is None:
+            raw_meta = header_meta
+        elif not raw_meta.get("notes") and header_meta.get("notes"):
+            raw_meta = dict(raw_meta)
+            raw_meta["notes"] = header_meta["notes"]
+
+        prelim_base = normalize_base_model(
+            raw_base=str(raw_meta.get("base_model") or ""),
+            top_folder_hint=Path(rel_path).parts[0] if len(Path(rel_path).parts) > 1 else "",
+            file_stem=model_path.stem,
+        )
+        semantic_hash = compute_semantic_hash(raw_meta, header_meta, prelim_base)
+        semantic_changed = bool(old_sem_hash and old_sem_hash != semantic_hash)
+        if semantic_changed:
+            print(
+                f"  [Changed: Semantic Hash] {rel_path} "
+                f"({old_sem_hash[:12]}... -> {semantic_hash[:12]}...)"
+            )
+
+        # If both SHA-256 and semantic_hash match an existing valid entry (e.g., mtime touch or verify-hashes),
+        # preserve the existing card and refresh fingerprint/mtime without redundant LLM calls.
+        if (
+            not force
+            and _is_valid_catalog_entry(old_entry)
+            and old_entry.get("lang", "zh") == target_lang
+            and old_sha256 == sha256
+            and old_sem_hash == semantic_hash
+            and (
+                not isinstance(old_part_hashes.get(rel_path), dict)
+                or old_part_hashes[rel_path].get("config") == part_hashes["config"]
+            )
+        ):
+            refreshed_entry = copy.deepcopy(old_entry)
+            refreshed_entry["size"] = stat.st_size
+            refreshed_entry["mtime"] = stat.st_mtime
+            refreshed_entry["edge_sha256"] = edge_sha
+            refreshed_entry["source_fingerprint"] = source_fp
+            new_catalog[rel_path] = refreshed_entry
+            new_part_hashes[rel_path] = part_hashes
+            pending_old.pop(rel_path, None)
+            verified_unchanged_count += 1
+            if refreshed_entry != old_entry:
+                dirty = True
+            print(f"[Verified Unchanged] {rel_path} (SHA-256 & semantic_hash match)")
+            continue
+
+        reason = _detect_rebuild_reason(
+            force=force,
+            verify_hashes=verify_hashes,
+            rel_path=rel_path,
+            old_catalog=old_catalog if old_catalog_valid else {},
+            old_part_hashes=old_part_hashes,
+            new_part_hashes=part_hashes,
+        )
+        print(f"[Indexing ({target_lang}, {reason})] {rel_path}")
+
+        card: dict[str, Any]
+        if llm_enabled:
+            try:
+                card = distill_with_local_llm(
+                    raw_meta=raw_meta,
+                    header_meta=header_meta,
+                    rel_path=rel_path,
+                    file_path=model_path,
+                    llm_base_url=llm_base_url,
+                    llm_model=llm_model,
+                    lang=target_lang,
+                )
+            except Exception as e:
+                print(f"  [LLM Fallback] {rel_path}: {e}; using deterministic metadata.")
+                card = build_deterministic_card(raw_meta, header_meta, rel_path, model_path)
+        else:
+            card = build_deterministic_card(raw_meta, header_meta, rel_path, model_path)
+
+        # Recompute semantic_hash using the finalized base_model.
+        semantic_hash = compute_semantic_hash(raw_meta, header_meta, card["base_model"])
+
+        entry_obj: dict[str, Any] = {
+            "rel_path": rel_path,
+            "size": stat.st_size,
+            "mtime": stat.st_mtime,
+            "sha256": sha256,
+            "edge_sha256": edge_sha,
+            "semantic_hash": semantic_hash,
+            "source_fingerprint": source_fp,
+            "lang": target_lang,
+            "meta_source": raw_meta.get("source", "unknown"),
+            "card": card,
+        }
+        if raw_meta.get("civitai"):
+            entry_obj["civitai"] = raw_meta["civitai"]
+
+        new_catalog[rel_path] = entry_obj
+        new_part_hashes[rel_path] = part_hashes
+        pending_old.pop(rel_path, None)
+        rebuilt_count += 1
+        dirty = True
+        save_ops += 1
+        maybe_checkpoint()
+
+    removed_keys = [
+        old_k
+        for old_k in old_catalog
+        if old_k not in scanned_rel_set and old_k not in moved_old_keys
+    ]
+    removed_count = len(removed_keys)
+    if removed_count > 0:
+        dirty = True
+
+    new_catalog = {k: new_catalog[k] for k in sorted(new_catalog)}
+    entry_pairs = [
+        (k, str(v.get("source_fingerprint") or ""))
+        for k, v in new_catalog.items()
+    ]
+    catalog_fp = _compute_catalog_fingerprint(entry_pairs)
+    saved_catalog_fp = old_state.get("catalog_fingerprint")
+    needs_catalog_rebuild = (
+        force
+        or dirty
+        or not old_catalog_valid
+        or not mirror_valid
+        or saved_catalog_fp != catalog_fp
+    )
+
+    if needs_catalog_rebuild:
+        save_catalog_files(new_catalog)
+        save_state_file(catalog_fp, entry_pairs, new_part_hashes)
+    elif old_state.get("config_snapshot") != config_snapshot:
+        save_state_file(catalog_fp, entry_pairs, new_part_hashes)
+
+    print(
+        f"Done. Total: {len(new_catalog)} diffusion models "
+        f"(indexed={rebuilt_count}, verified_unchanged={verified_unchanged_count}, "
+        f"skipped={skipped_count}, sha256_changed={changed_hash_count}, removed={removed_count}) -> {cat_file}"
+    )
+    print("Indexing does not move any model files or folders.")
+    if needs_catalog_rebuild:
+        if mirror_error is None:
+            print(f"[Mirror] Model catalog synced to {mirror_file}")
+        else:
+            print(f"[Warning] Could not sync mirror catalog to {mirror_file}: {mirror_error}")
+    return new_catalog
+
+
+def verify_model_catalog(
+    model_dir: str | Path,
+    catalog_path: str | Path = WORKSPACE_DIR / "model_catalog.json",
+) -> dict[str, Any]:
+    """
+    Verify all indexed diffusion models on disk against stored SHA-256 and semantic_hash values.
+    Reports missing, unindexed, weight-modified, and semantic-metadata-modified models.
+    """
+    root = Path(model_dir).resolve()
+    cat_file = Path(catalog_path)
+    mirror_file = root / ".model_catalog.json"
+    source_file = cat_file if cat_file.is_file() else mirror_file
+    if not source_file.is_file():
+        raise FileNotFoundError(f"Catalog not found: {cat_file}. Run index first.")
+
+    catalog: dict[str, Any] = json.loads(source_file.read_text(encoding="utf-8"))
+    scanned_paths = sorted(
+        {
+            p
+            for ext in SUPPORTED_MODEL_EXTENSIONS
+            for p in root.rglob(f"*{ext}")
+        }
+    )
+    disk_rels = {p.relative_to(root).as_posix(): p for p in scanned_paths}
+
+    report: dict[str, list[str]] = {
+        "ok": [],
+        "missing_on_disk": [],
+        "unindexed_on_disk": [],
+        "sha256_changed": [],
+        "semantic_changed": [],
+    }
+
+    for rel_path, entry in sorted(catalog.items()):
+        model_path = disk_rels.get(rel_path)
+        if model_path is None:
+            report["missing_on_disk"].append(rel_path)
+            print(f"[Missing] {rel_path}")
+            continue
+
+        expected_sha = _normalize_sha256(entry.get("sha256"))
+        actual_sha = compute_sha256(model_path)
+        if expected_sha and actual_sha != expected_sha:
+            report["sha256_changed"].append(rel_path)
+            print(
+                f"[Weight Changed] {rel_path}: "
+                f"catalog={expected_sha[:12]}... disk={actual_sha[:12]}..."
+            )
+            continue
+
+        header_meta = read_model_header(model_path)
+        raw_meta, sidecar_mismatch = read_existing_sidecar(model_path, actual_sha256=actual_sha)
+        if sidecar_mismatch:
+            report["semantic_changed"].append(rel_path)
+            print(f"[Semantic/Sidecar Mismatch] {rel_path}: sidecar hash differs from file SHA-256")
+            continue
+
+        if raw_meta is None:
+            civitai_block = entry.get("civitai") if isinstance(entry.get("civitai"), dict) else {}
+            if civitai_block:
+                raw_meta = {
+                    "model_name": civitai_block.get("model_name") or entry.get("card", {}).get("clean_name", ""),
+                    "base_model": civitai_block.get("base_model") or entry.get("card", {}).get("base_model", "Unknown"),
+                    "nsfw": entry.get("card", {}).get("is_nsfw", False),
+                    "tags": [],
+                    "trained_words": [],
+                    "description": "",
+                    "notes": header_meta.get("notes", ""),
+                    "civitai": civitai_block,
+                }
+            else:
+                raw_meta = header_meta
+
+        expected_sem = _normalize_sha256(entry.get("semantic_hash"))
+        card_base = str((entry.get("card") or {}).get("base_model") or "Unknown")
+        # Compare semantic hash when sidecar or header metadata is present on disk.
+        if raw_meta.get("source") in {"sidecar_metadata_json", "civitai_info_readonly", "safetensors_header", "gguf_header", "filename_only"}:
+            actual_sem = compute_semantic_hash(raw_meta, header_meta, card_base)
+            if expected_sem and actual_sem != expected_sem and entry.get("meta_source") == raw_meta.get("source"):
+                report["semantic_changed"].append(rel_path)
+                print(
+                    f"[Semantic Changed] {rel_path}: "
+                    f"catalog={expected_sem[:12]}... current={actual_sem[:12]}..."
+                )
+                continue
+
+        report["ok"].append(rel_path)
+
+    for rel_path in sorted(disk_rels):
+        if rel_path not in catalog:
+            report["unindexed_on_disk"].append(rel_path)
+            print(f"[Unindexed] {rel_path}")
+
+    print(
+        f"\nVerification summary: ok={len(report['ok'])}, "
+        f"sha256_changed={len(report['sha256_changed'])}, "
+        f"semantic_changed={len(report['semantic_changed'])}, "
+        f"missing={len(report['missing_on_disk'])}, "
+        f"unindexed={len(report['unindexed_on_disk'])}"
+    )
+    return report
