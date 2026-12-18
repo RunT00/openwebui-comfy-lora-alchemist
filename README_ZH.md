@@ -183,6 +183,7 @@ services:
 | 画布上的节点类型 | 填到配置里的哪个字段 | 说明 |
 | --- | --- | --- |
 | **正向提示词输入框**（连到采样器 `positive` 的 `CLIPTextEncode`） | `positive_node_id` | **必填**，注意看清连线，别填成负向提示词的 ID（如 `"6"`） |
+| **负向提示词输入框**（连到采样器 `negative` 的 `CLIPTextEncode`） | `negative_node_id`、`negative_input_key` | 选填，多个节点用逗号分隔；蒸馏 / `CFG=1` / 无负向分支的工作流留空 `""` 或省略即可 |
 | **LoRA 加载器**（`LoraLoader` 或 `Power Lora Loader (rgthree)`） | `lora_node_map` | **必填**，用于挂载大模型挑选的 LoRA（如 `"10"`） |
 | **潜空间尺寸节点**（`EmptyLatentImage` / `EmptySD3LatentImage`） | `latent_node_id` | 选填，用于控制生成宽高（如 `"5"`，不填也会自动搜索） |
 | **采样器**（`KSampler`） | `ksampler_nodes` | 选填，用于控制随机种子与采样步数（如 `"3"`） |

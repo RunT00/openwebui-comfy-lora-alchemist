@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.1.0
+version: 1.2.0
 license: MIT
 """
 
@@ -138,6 +138,16 @@ class Tools:
     # -------------------------------------------------------------------------
     # Distilled pairing_catalog.json resolution & helpers
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _format_prompt_preview(text: str, max_len: int = 500) -> str:
+        """Format prompt text for tool return diagnostics, truncating only extreme lengths."""
+        if len(text) <= max_len:
+            return json.dumps(text, ensure_ascii=False)
+        return (
+            f"{json.dumps(text[:max_len], ensure_ascii=False)}... "
+            f"(truncated, total {len(text)} chars)"
+        )
 
     @staticmethod
     def _norm_base_name(name: str) -> str:
@@ -2139,6 +2149,8 @@ class Tools:
         allow_regenerate: bool = False,
         seed: Optional[int] = None,
         sampler_overrides: Optional[Dict[str, Any]] = None,
+        negative_prompt: Optional[str] = None,
+        verbatim: bool = False,
         __user__: Optional[Dict[str, Any]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
@@ -2147,7 +2159,7 @@ class Tools:
         """
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
         Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
-        :param prompt: Complete English image prompt, including trigger words for all active LoRAs.
+        :param prompt: Positive image prompt, including trigger words for all active LoRAs. When the user supplies a finished prompt or asks to use their prompt directly without rewriting, set verbatim=True and copy the positive prompt word-for-word (preserving exact English casing, punctuation, newlines, and weight syntax like (xxx:1.2) or [a:b:0.5]). When the user's input contains labeled positive/negative sections (e.g. Positive:/Negative:, 正向：/负向：, Prompt:/Neg:, Negative prompt:, or clearly separated prompt blocks), strip only the section labels and pass positive and negative parts separately into prompt and negative_prompt without mixing them.
         :param width: Base image width in pixels; must be a multiple of 16.
         :param height: Base image height in pixels; must be a multiple of 16.
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
@@ -2156,6 +2168,8 @@ class Tools:
         :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
         :param seed: Optional fixed seed. Leave empty (None) by default so it follows Valves.DEFAULT_SEED (and automatically generates a random seed when the Valve is also blank); do NOT invent random numbers. Only pass a non-negative integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
+        :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
+        :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim while still auto-injecting missing LoRA trigger words into prompt only.
         """
         if self._is_generating:
             return (
@@ -2186,7 +2200,15 @@ class Tools:
             self._turn_gen_count = 0
 
         loras_sig = json.dumps(selected_loras or [], sort_keys=True, ensure_ascii=False)
-        req_sig = (turn_key, wf_name, prompt.strip(), loras_sig)
+        prompt_sig = prompt if verbatim else prompt.strip()
+        req_sig = (
+            turn_key,
+            wf_name,
+            prompt_sig,
+            negative_prompt,
+            bool(verbatim),
+            loras_sig,
+        )
 
         if not allow_regenerate:
             if req_sig == self._last_served_sig and (
@@ -2411,8 +2433,8 @@ class Tools:
                         active_lora_keys_for_triggers.append(exact_name)
 
             # 1.2 Auto-inject missing trigger words from pairing_catalog.json / local metadata
-            final_prompt = prompt.strip()
-            prompt_lower = final_prompt.lower()
+            base_prompt = prompt if verbatim else prompt.strip()
+            prompt_lower = base_prompt.lower()
             injected_triggers: List[str] = []
 
             for active_lora_name in active_lora_keys_for_triggers:
@@ -2427,7 +2449,9 @@ class Tools:
 
             if injected_triggers:
                 prefix = ", ".join(injected_triggers)
-                final_prompt = f"{prefix}, {final_prompt}" if final_prompt else prefix
+                final_prompt = f"{prefix}, {base_prompt}" if base_prompt else prefix
+            else:
+                final_prompt = base_prompt
 
             # 1.5 Set the positive prompt on configured nodes.
             pos_node_cfg = str(profile.get("positive_node_id", "")).strip()
@@ -2447,6 +2471,47 @@ class Tools:
                         f"Available fields: {avail_keys}"
                     )
                 pos_node["inputs"][pos_key] = final_prompt
+
+            # 1.6 Set the negative prompt on configured nodes when negative_prompt is provided.
+            neg_node_cfg = str(profile.get("negative_node_id") or "").strip()
+            neg_ids = [x.strip() for x in neg_node_cfg.split(",") if x.strip()]
+            neg_key_raw = profile.get("negative_input_key")
+            neg_key = str(neg_key_raw).strip() if neg_key_raw is not None else ""
+            used_negative_prompt: Optional[str] = None
+            neg_ignored_notice = ""
+
+            if neg_ids:
+                if not neg_key:
+                    neg_key = "text"
+                existing_neg_values: List[str] = []
+                for nid in neg_ids:
+                    neg_node = base_workflow.get(nid)
+                    if not neg_node or not isinstance(neg_node.get("inputs"), dict):
+                        return f"Negative prompt node ID {nid} is missing from workflow [{wf_name}]."
+                    if neg_key not in neg_node["inputs"]:
+                        avail_keys = list(neg_node["inputs"].keys())
+                        return (
+                            f"Input field '{neg_key}' is missing from negative node {nid} in workflow [{wf_name}]. "
+                            f"Available fields: {avail_keys}"
+                        )
+                    if negative_prompt is not None:
+                        neg_node["inputs"][neg_key] = negative_prompt
+                        used_negative_prompt = negative_prompt
+                    else:
+                        raw_existing = neg_node["inputs"].get(neg_key)
+                        if isinstance(raw_existing, str):
+                            existing_neg_values.append(raw_existing)
+                        elif raw_existing is not None:
+                            existing_neg_values.append(str(raw_existing))
+                if negative_prompt is None:
+                    used_negative_prompt = (
+                        existing_neg_values[0] if existing_neg_values else ""
+                    )
+            elif negative_prompt is not None:
+                neg_ignored_notice = (
+                    f"当前工作流未绑定负面提示词节点，已忽略 negative_prompt "
+                    f"(workflow [{wf_name}] has no negative_node_id configured)."
+                )
 
             # 1.8 Set the initial latent dimensions and force batch_size to 1 to limit peak memory use.
             safe_w = max(512, (int(width) // 16) * 16)
@@ -2832,6 +2897,7 @@ class Tools:
                 self._last_generation_snapshot = {
                     "workflow_name": wf_name,
                     "prompt": final_prompt,
+                    "negative_prompt": used_negative_prompt or "",
                     "width": safe_w,
                     "height": safe_h,
                     "seed": primary_seed,
@@ -2860,6 +2926,14 @@ class Tools:
                     if injected_triggers
                     else ""
                 )
+                used_prompt_text = self._format_prompt_preview(final_prompt)
+                if neg_ids:
+                    used_neg_text = self._format_prompt_preview(
+                        used_negative_prompt if used_negative_prompt is not None else ""
+                    )
+                else:
+                    used_neg_text = "(unbound: no negative_node_id in workflow)"
+                neg_ignore_suffix = f", {neg_ignored_notice}" if neg_ignored_notice else ""
 
                 if __event_emitter__:
                     await __event_emitter__(
@@ -2881,6 +2955,7 @@ class Tools:
                 return (
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
                     f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, pipeline: {' -> '.join(all_node_notes)}, "
+                    f"verbatim: {bool(verbatim)}, used_prompt: {used_prompt_text}, used_negative_prompt: {used_neg_text}{neg_ignore_suffix}, "
                     f"LoRAs: {lora_text}{trigger_note}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
                     f"otherwise do NOT call any more tools and reply directly to the user in the user's language to confirm completion."

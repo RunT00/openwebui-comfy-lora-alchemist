@@ -183,6 +183,7 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 | Node on ComfyUI Canvas | Target Field in Profile | Notes |
 | --- | --- | --- |
 | **Positive Prompt** (`CLIPTextEncode` wired to `positive`) | `positive_node_id` | **Required**; check the wire so you don't pick the negative prompt node (e.g., `"6"`). |
+| **Negative Prompt** (`CLIPTextEncode` wired to `negative`) | `negative_node_id`, `negative_input_key` | Optional; supports comma-separated IDs. Leave `""` or omit for distilled / `CFG=1` / no-negative workflows. |
 | **LoRA Loader** (`LoraLoader` or `Power Lora Loader (rgthree)`) | `lora_node_map` | **Required**; loads LoRAs selected by the model (e.g., `"10"`). |
 | **Empty Latent** (`EmptyLatentImage` / `EmptySD3LatentImage`) | `latent_node_id` | Optional; controls output width/height (e.g., `"5"`). Auto-detected if omitted. |
 | **Sampler** (`KSampler`) | `ksampler_nodes` | Optional; enables seed locking and sampler overrides (e.g., `"3"`). |
