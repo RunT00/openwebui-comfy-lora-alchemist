@@ -288,7 +288,9 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
     2. **Use base model names (if you don't use folders)**: If all your LoRAs sit unsorted in the root folder, as long as you built the `LoRA_Organizer` index, you can enter the base model name instead (e.g., `"Illustrious"` or `"Flux.1 D"`).
     3. **Keep a `"*"` entry at the end** as a fallback so any unmatched LoRA still has a node to load into.
 
-#### Example Code
+#### Example Code (Not Recommended)
+
+> **Note**: We recommend configuring this in Open WebUI Tool Valves (gear icon) instead; editing the Python source directly is not recommended because updates will overwrite your changes and syntax errors are much easier to introduce.
 
 For reference, the final `WORKFLOW_PROFILES` using **Template B** is as follows:
 
