@@ -283,40 +283,58 @@ def clean_html(raw_html: str | None, max_len: int = 1000) -> str:
     return text[:max_len] + ("..." if len(text) > max_len else "")
 
 
+def _parse_lora_manager_metadata(lm_path: Path) -> dict[str, Any] | None:
+    """Parse semantic metadata fields from a ComfyUI LoRA Manager .metadata.json file."""
+    if not lm_path.exists():
+        return None
+    try:
+        data = json.loads(lm_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        civitai = data.get("civitai") if isinstance(data.get("civitai"), dict) else {}
+        model_info = civitai.get("model") if isinstance(civitai.get("model"), dict) else {}
+
+        hint_weight = ""
+        raw_tips = data.get("usage_tips")
+        if isinstance(raw_tips, str) and raw_tips.strip():
+            try:
+                tips_obj = json.loads(raw_tips)
+                if isinstance(tips_obj, dict) and "strength" in tips_obj:
+                    hint_weight = str(tips_obj["strength"])
+            except Exception:
+                pass
+        elif isinstance(raw_tips, dict) and "strength" in raw_tips:
+            hint_weight = str(raw_tips["strength"])
+
+        fallback_stem = (
+            lm_path.name[: -len(".metadata.json")]
+            if lm_path.name.endswith(".metadata.json")
+            else lm_path.stem
+        )
+        return {
+            "source": "lora_manager_readonly",
+            "model_name": data.get("model_name") or model_info.get("name") or fallback_stem,
+            "base_model": data.get("base_model") or civitai.get("baseModel") or "Unknown",
+            "trained_words": civitai.get("trainedWords", []),
+            "tags": data.get("tags") or model_info.get("tags", []),
+            "hint_weight": hint_weight,
+            "notes": data.get("notes", ""),
+            "nsfw": (
+                parse_bool(data.get("nsfw"))
+                or parse_bool(civitai.get("is_nsfw"))
+                or parse_bool(civitai.get("nsfw"))
+                or parse_bool(model_info.get("nsfw"))
+            ),
+            "description": clean_html(data.get("modelDescription") or civitai.get("description")),
+        }
+    except Exception:
+        return None
+
+
 def read_existing_sidecar(sf_path: Path) -> dict[str, Any] | None:
-    lm_path = sf_path.with_suffix(".metadata.json")
-    if lm_path.exists():
-        try:
-            data = json.loads(lm_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                civitai = data.get("civitai") if isinstance(data.get("civitai"), dict) else {}
-                model_info = civitai.get("model") if isinstance(civitai.get("model"), dict) else {}
-
-                hint_weight = ""
-                raw_tips = data.get("usage_tips")
-                if isinstance(raw_tips, str) and raw_tips.strip():
-                    try:
-                        tips_obj = json.loads(raw_tips)
-                        if isinstance(tips_obj, dict) and "strength" in tips_obj:
-                            hint_weight = str(tips_obj["strength"])
-                    except Exception:
-                        pass
-                elif isinstance(raw_tips, dict) and "strength" in raw_tips:
-                    hint_weight = str(raw_tips["strength"])
-
-                return {
-                    "source": "lora_manager_readonly",
-                    "model_name": data.get("model_name") or model_info.get("name") or sf_path.stem,
-                    "base_model": data.get("base_model") or civitai.get("baseModel") or "Unknown",
-                    "trained_words": civitai.get("trainedWords", []),
-                    "tags": data.get("tags") or model_info.get("tags", []),
-                    "hint_weight": hint_weight,
-                    "notes": data.get("notes", ""),
-                    "nsfw": parse_bool(data.get("nsfw")) or parse_bool(model_info.get("nsfw")),
-                    "description": clean_html(data.get("modelDescription") or civitai.get("description")),
-                }
-        except Exception:
-            pass
+    lm_meta = _parse_lora_manager_metadata(sf_path.with_suffix(".metadata.json"))
+    if lm_meta is not None:
+        return lm_meta
 
     for ext in (".civitai.info", ".json"):
         info_path = sf_path.with_suffix(ext)
@@ -333,7 +351,11 @@ def read_existing_sidecar(sf_path: Path) -> dict[str, Any] | None:
                         "tags": model_info.get("tags", []),
                         "hint_weight": "",
                         "notes": "",
-                        "nsfw": parse_bool(data.get("nsfw")) or parse_bool(model_info.get("nsfw")),
+                        "nsfw": (
+                            parse_bool(data.get("nsfw"))
+                            or parse_bool(data.get("is_nsfw"))
+                            or parse_bool(model_info.get("nsfw"))
+                        ),
                         "description": clean_html(data.get("description")),
                     }
             except Exception:
@@ -362,7 +384,11 @@ def fetch_civitai_by_hash(sha256: str, api_key: str | None = None) -> dict[str, 
                     "tags": model_info.get("tags", []),
                     "hint_weight": "",
                     "notes": "",
-                    "nsfw": parse_bool(data.get("nsfw")) or parse_bool(model_info.get("nsfw")),
+                    "nsfw": (
+                        parse_bool(data.get("nsfw"))
+                        or parse_bool(data.get("is_nsfw"))
+                        or parse_bool(model_info.get("nsfw"))
+                    ),
                     "description": clean_html(data.get("description")),
                 }
         except urllib.error.HTTPError as e:
@@ -371,6 +397,11 @@ def fetch_civitai_by_hash(sha256: str, api_key: str | None = None) -> dict[str, 
             if e.code == 429 and attempt == 0:
                 time.sleep(3.0)
                 continue
+            if e.code in {401, 403, 451}:
+                print(
+                    f"  [Warning] Civitai API returned HTTP {e.code} for hash {sha256[:12]}... "
+                    "(NSFW/restricted models may require CIVITAI_API_KEY or fetching .metadata.json via ComfyUI LoRA Manager)."
+                )
             return None
         except Exception:
             return None
@@ -792,6 +823,21 @@ def _find_duplicate_entry(
     return None
 
 
+def _compute_sidecar_hash(cand: Path, suffix: str) -> str:
+    """Hash semantic fields for .metadata.json to ignore timestamp/stats churn, or raw bytes otherwise."""
+    if suffix == ".metadata.json":
+        parsed = _parse_lora_manager_metadata(cand)
+        if parsed is not None:
+            return (
+                hashlib.sha256(
+                    json.dumps(parsed, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                )
+                .hexdigest()
+                .upper()
+            )
+    return compute_sha256(cand)
+
+
 def _collect_sidecar_hashes(
     sf_path: Path,
     root: Path,
@@ -812,7 +858,7 @@ def _collect_sidecar_hashes(
             rel_sidecar = cand.relative_to(root).as_posix()
         except ValueError:
             rel_sidecar = cand.name
-        sidecars.append([rel_sidecar, compute_sha256(cand)])
+        sidecars.append([rel_sidecar, _compute_sidecar_hash(cand, suffix)])
     sidecars.sort(key=lambda item: item[0])
     return sidecars
 
