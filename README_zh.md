@@ -193,6 +193,7 @@ services:
 | **采样器**（`KSampler`） | `ksampler_nodes` | 选填，用于控制随机种子与采样步数（如 `"3"`） |
 | **输出图像节点**（`SaveImage` 或 `PreviewImage`） | `output_node_whitelist` | 选填，指定回传哪几个节点的图片（如 `"9"`，多个用逗号隔开）；用 `PreviewImage` 不会在本地 `output` 目录残留文件 |
 | **参考图加载节点**（`LoadImage`） | `load_image_node_id` | 仅图生图/参考图工作流需要（如 `"12"`） |
+| **模型 / CLIP / VAE 加载节点**（`UNETLoader`、`CheckpointLoaderSimple`、`CLIPLoader`、`DualCLIPLoader`、`VAELoader`） | `load_model`、`load_clip`、`load_vae` | 选填，可在 `WORKFLOW_PROFILES` 中手动传入权重路径（如 `{"node_id": "12", "model_path": "ZImageBase/model.safetensors"}`），提交前会自动校验并给出清晰报错提示 |
 
 #### 3. 复制下面模板，替换数字后粘贴进 `WORKFLOW_PROFILES`
 
@@ -291,6 +292,7 @@ services:
     1. **写文件夹路径（最直观）**：直接填 `ComfyUI/models/loras/` 下面的子文件夹路径（如 `"Flux/"` 或 `"wan2.2/high_noise/"`）。放在该文件夹里的 LoRA 会自动进对应节点（如果同时写了父文件夹和子文件夹，优先匹配更具体的子文件夹）。
     2. **写底模名字（没整理文件夹时用）**：如果你把几百个 LoRA 全堆在根目录没建文件夹，只要跑过 `lora_organizer` 建了索引，直接填底模名（如 `"Illustrious"`、`"Flux.1 D"`）也能自动分开加载。
     3. **建议在最后保留一个 `"*"`**：用来兜底，防止没匹配上的 LoRA 找不到节点。
+* **可选 `load_model` / `load_clip` / `load_vae` 手动权重路径控制**：如果你想用同一份导出的工作流 JSON，在不同配置档里切换不同的底模 / CLIP / VAE 权重，可以在 `WORKFLOW_PROFILES` 中补充 `"load_model"`、`"load_clip"` 或 `"load_vae"`，格式为 `{"node_id": "<节点ID>", "model_path": "<ComfyUI相对路径>"}`（也支持 `"input_key"`、供 `DualCLIPLoader` 使用的 `"paths": ["clip1", "clip2"]`，或传入多个对象组成的数组）。执行前会自动对照 ComfyUI 节点列表校验节点 ID、字段名与权重路径，路径写错、带了多余前缀或被整理移动时都会直接返回明确修改建议。
 
 #### 示例代码（不推荐）
 

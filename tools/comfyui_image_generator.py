@@ -6,13 +6,14 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.2.1
+version: 1.3.0
 license: MIT
 """
 
 import asyncio
 import base64
 import copy
+import difflib
 import hashlib
 import io
 import json
@@ -97,7 +98,7 @@ class Tools:
                 },
                 ensure_ascii=False,
             ),
-            description="JSON object mapping workflow names to paths and node IDs. lora_node_map matches the longest relative folder prefix first, then indexed base_model names, then the * wildcard.",
+            description="JSON object mapping workflow names to paths and node IDs. Supports optional load_model, load_clip, and load_vae overrides with explicit node_id and model_path. lora_node_map matches the longest relative folder prefix first, then indexed base_model names, then the * wildcard.",
         )
 
     class UserValves(BaseModel):
@@ -149,11 +150,54 @@ class Tools:
             f"(truncated, total {len(text)} chars)"
         )
 
+    _LOADER_ROLE_KEYS = ("load_model", "load_clip", "load_vae")
+    _LOADER_DEFAULT_INPUT_KEYS = {
+        "load_model": ("unet_name", "ckpt_name", "model_name", "diffusion_model", "model"),
+        "load_clip": ("clip_name", "clip_name1", "text_encoder", "model_name"),
+        "load_vae": ("vae_name", "model_name"),
+    }
+    _LOADER_MULTI_CLIP_KEYS = ("clip_name1", "clip_name2", "clip_name3", "clip_name4")
+    _LOADER_PATH_ALIAS_KEYS = (
+        "model_path",
+        "path",
+        "weight_path",
+        "file_path",
+        "unet_name",
+        "ckpt_name",
+        "clip_name",
+        "vae_name",
+    )
+    _COMMON_LOADER_CLASS_TYPES = {
+        "UNETLoader",
+        "UnetLoaderGGUF",
+        "CheckpointLoaderSimple",
+        "CheckpointLoader",
+        "CLIPLoader",
+        "DualCLIPLoader",
+        "TripleCLIPLoader",
+        "QuadrupleCLIPLoader",
+        "CLIPLoaderGGUF",
+        "DualCLIPLoaderGGUF",
+        "VAELoader",
+        "ModelLoader",
+    }
+    _PATH_PREFIX_HINTS = (
+        "comfyui/models/",
+        "models/",
+        "diffusion_models/",
+        "unet/",
+        "checkpoints/",
+        "clip/",
+        "text_encoders/",
+        "vae/",
+        "loras/",
+    )
+
     @staticmethod
     def _extract_comfyui_node_errors(
-        node_errors: Any, max_len: int = 800
+        node_errors: Any, max_len: int = 1200
     ) -> Tuple[str, set]:
-        """Format ComfyUI `node_errors` into a concise string and collect affected output node IDs."""
+        """Format ComfyUI `node_errors` into a concise, actionable string and collect affected output node IDs."""
         if not isinstance(node_errors, dict) or not node_errors:
             return ("", set())
 
@@ -179,15 +223,17 @@ class Tools:
                     if not isinstance(err, dict):
                         err_texts.append(str(err)[:200])
                         continue
-                    msg = str(err.get("message") or err.get("type") or "").strip()
+                    err_type = str(err.get("type") or "").strip()
+                    msg = str(err.get("message") or err_type or "").strip()
                     detail = str(err.get("details") or "").strip()
-                    if not detail and isinstance(err.get("extra_info"), dict):
-                        extra = err["extra_info"]
-                        inp = str(extra.get("input_name") or "").strip()
-                        if inp and "received_value" in extra:
-                            detail = f"{inp}={extra.get('received_value')!r}"
-                    if len(detail) > 240:
-                        detail = detail[:237] + "..."
+                    extra = err.get("extra_info") if isinstance(err.get("extra_info"), dict) else {}
+                    inp = str(extra.get("input_name") or "").strip()
+                    if err_type == "value_not_in_list" and inp and "received_value" in extra:
+                        detail = f"field '{inp}' rejected value {extra.get('received_value')!r} (not found in ComfyUI's available list)"
+                    elif not detail and inp and "received_value" in extra:
+                        detail = f"{inp}={extra.get('received_value')!r}"
+                    if len(detail) > 300:
+                        detail = detail[:297] + "..."
                     if msg and detail and detail not in msg:
                         err_texts.append(f"{msg} - {detail}")
                     elif detail or msg:
@@ -203,6 +249,475 @@ class Tools:
         if len(summary) > max_len:
             summary = summary[: max_len - 3] + "..."
         return (summary, affected_outputs)
+
+    def _describe_workflow_loaders(self, workflow: Dict[str, Any]) -> List[str]:
+        """List loader-like nodes present in a ComfyUI API workflow for diagnostic error messages."""
+        found: List[str] = []
+        candidate_keys = (
+            "unet_name",
+            "ckpt_name",
+            "clip_name",
+            "clip_name1",
+            "clip_name2",
+            "vae_name",
+            "model_name",
+        )
+        for nid, node in workflow.items():
+            if not isinstance(node, dict):
+                continue
+            cls = str(node.get("class_type") or "").strip()
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            matched_inputs = {k: inputs[k] for k in candidate_keys if k in inputs}
+            if cls in self._COMMON_LOADER_CLASS_TYPES or matched_inputs:
+                preview = ", ".join(f"{k}={v!r}" for k, v in matched_inputs.items())
+                found.append(f"Node #{nid} ({cls}: {preview or list(inputs.keys())})")
+        return found
+
+    def _parse_model_loader_overrides(
+        self, profile: Dict[str, Any], wf_name: str = ""
+    ) -> List[Dict[str, Any]]:
+        """
+        Parse optional `load_model`, `load_clip`, `load_vae` (and `model_loaders`) overrides
+        from a WORKFLOW_PROFILES entry into a normalized list of loader specs.
+        """
+        specs: List[Dict[str, Any]] = []
+        profile_label = f"WORKFLOW_PROFILES[{wf_name!r}]" if wf_name else "workflow profile"
+
+        def _expand_role_entries(role: str, raw_cfg: Any) -> List[Dict[str, Any]]:
+            if raw_cfg is None or raw_cfg == "" or raw_cfg == {} or raw_cfg == []:
+                return []
+            if isinstance(raw_cfg, str):
+                raise ValueError(
+                    f"Invalid '{role}' in {profile_label}: expected an object with 'node_id' and 'model_path' "
+                    f"(e.g. {{\"node_id\": \"12\", \"model_path\": \"ZImageBase/model.safetensors\"}}), got string {raw_cfg!r}."
+                )
+            if isinstance(raw_cfg, dict):
+                if "node_id" in raw_cfg:
+                    return [dict(raw_cfg)]
+                expanded: List[Dict[str, Any]] = []
+                for k, v in raw_cfg.items():
+                    nid = str(k or "").strip()
+                    if not nid:
+                        continue
+                    if isinstance(v, str):
+                        expanded.append({"node_id": nid, "model_path": v})
+                    elif isinstance(v, dict):
+                        item = dict(v)
+                        item.setdefault("node_id", nid)
+                        expanded.append(item)
+                    else:
+                        raise ValueError(
+                            f"Invalid '{role}[{nid!r}]' in {profile_label}: value must be a path string or config object."
+                        )
+                if expanded:
+                    return expanded
+                raise ValueError(
+                    f"Invalid '{role}' in {profile_label}: missing 'node_id' and weight path."
+                )
+            if isinstance(raw_cfg, list):
+                out: List[Dict[str, Any]] = []
+                for idx, elem in enumerate(raw_cfg):
+                    if not isinstance(elem, dict):
+                        raise ValueError(
+                            f"Invalid '{role}[{idx}]' in {profile_label}: expected an object with 'node_id' and 'model_path'."
+                        )
+                    out.append(dict(elem))
+                return out
+            raise ValueError(
+                f"Invalid '{role}' in {profile_label}: expected an object or list of objects, got {type(raw_cfg).__name__}."
+            )
+
+        role_sources: List[Tuple[str, Any]] = [
+            (role, profile.get(role)) for role in self._LOADER_ROLE_KEYS
+        ]
+        if profile.get("model_loaders"):
+            role_sources.append(("model_loaders", profile.get("model_loaders")))
+
+        for role, raw_cfg in role_sources:
+            for item in _expand_role_entries(role, raw_cfg):
+                eff_role = str(item.get("role") or role).strip()
+                node_id = str(item.get("node_id") or "").strip()
+                if not node_id:
+                    raise ValueError(
+                        f"Missing 'node_id' in {profile_label}['{role}']: every loader override must specify the ComfyUI node ID string (e.g. \"12\")."
+                    )
+
+                explicit_input_key = str(item.get("input_key") or "").strip()
+                explicit_inputs: Dict[str, Any] = {}
+                if isinstance(item.get("inputs"), dict):
+                    for ik, iv in item["inputs"].items():
+                        ik_clean = str(ik or "").strip()
+                        if ik_clean and iv is not None and str(iv).strip() != "":
+                            explicit_inputs[ik_clean] = iv
+
+                multi_paths: List[str] = []
+                if "paths" in item and item["paths"] is not None:
+                    if not isinstance(item["paths"], list) or not any(
+                        str(p or "").strip() for p in item["paths"]
+                    ):
+                        raise ValueError(
+                            f"Invalid 'paths' in {profile_label}['{role}'] (Node #{node_id}): expected a non-empty list of model weight paths."
+                        )
+                    multi_paths = [str(p or "").strip() for p in item["paths"]]
+
+                for ck in self._LOADER_MULTI_CLIP_KEYS:
+                    if ck in item and item[ck] is not None and str(item[ck]).strip():
+                        explicit_inputs[ck] = str(item[ck]).strip()
+
+                single_path = ""
+                for alias in self._LOADER_PATH_ALIAS_KEYS:
+                    val = item.get(alias)
+                    if isinstance(val, str) and val.strip():
+                        single_path = val.strip()
+                        if (
+                            not explicit_input_key
+                            and alias in ("unet_name", "ckpt_name", "clip_name", "vae_name")
+                        ):
+                            explicit_input_key = alias
+                        break
+
+                if not single_path and not multi_paths and not explicit_inputs:
+                    raise ValueError(
+                        f"Missing model weight path in {profile_label}['{role}'] (Node #{node_id}): "
+                        f"specify 'model_path' (or 'paths' / 'inputs')."
+                    )
+
+                specs.append(
+                    {
+                        "role": eff_role,
+                        "config_key": role,
+                        "node_id": node_id,
+                        "input_key": explicit_input_key,
+                        "single_path": single_path,
+                        "multi_paths": multi_paths,
+                        "explicit_inputs": explicit_inputs,
+                    }
+                )
+        return specs
+
+    def _get_comfy_object_info(
+        self, class_type: str, cache: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        if class_type in cache:
+            return cache[class_type]
+        quoted = urllib.parse.quote(class_type, safe="")
+        info = self._http_get_json(
+            f"{self.valves.COMFYUI_URL}/object_info/{quoted}", timeout=10
+        )
+        node_info = info.get(class_type) if isinstance(info, dict) else {}
+        if not isinstance(node_info, dict):
+            node_info = {}
+        cache[class_type] = node_info
+        return node_info
+
+    @staticmethod
+    def _extract_input_combo_options(
+        node_info: Dict[str, Any], input_key: str
+    ) -> Optional[List[str]]:
+        input_block = node_info.get("input")
+        if not isinstance(input_block, dict):
+            return None
+        for section in ("required", "optional"):
+            sec_map = input_block.get(section)
+            if isinstance(sec_map, dict) and input_key in sec_map:
+                spec = sec_map[input_key]
+                if (
+                    isinstance(spec, list)
+                    and spec
+                    and isinstance(spec[0], list)
+                ):
+                    return [str(x) for x in spec[0]]
+                return None
+        return None
+
+    def _match_or_diagnose_loader_path(
+        self,
+        raw_path: str,
+        valid_options: List[str],
+        wf_name: str,
+        config_key: str,
+        node_id: str,
+        class_type: str,
+        input_key: str,
+    ) -> str:
+        cleaned = raw_path.strip()
+        cand_norm = cleaned.replace("\\", "/")
+        while cand_norm.startswith("./"):
+            cand_norm = cand_norm[2:]
+        cand_stripped = cand_norm.lstrip("/")
+
+        exact_slash_map: Dict[str, str] = {}
+        lower_norm_map: Dict[str, str] = {}
+        for opt in valid_options:
+            opt_norm = opt.replace("\\", "/").lstrip("/")
+            exact_slash_map[opt_norm] = opt
+            lower_norm_map[opt_norm.lower()] = opt
+
+        if cand_stripped in exact_slash_map:
+            return exact_slash_map[cand_stripped]
+        if cand_stripped.lower() in lower_norm_map:
+            return lower_norm_map[cand_stripped.lower()]
+
+        hints: List[str] = []
+        if re.match(r"^[a-zA-Z]:[\\/]|^/", cleaned) or cand_stripped.lower().startswith(
+            self._PATH_PREFIX_HINTS
+        ):
+            hints.append(
+                "ComfyUI requires a path relative to its model subfolder (for example 'ZImageBase/model.safetensors'), "
+                "NOT an absolute filesystem path or a 'ComfyUI/models/<subfolder>/' prefix."
+            )
+
+        target_name = Path(cand_stripped).name.lower()
+        target_stem = Path(cand_stripped).stem.lower()
+        same_name_matches = [
+            opt
+            for opt in valid_options
+            if Path(opt.replace("\\", "/")).name.lower() == target_name
+        ]
+        if not same_name_matches and target_stem:
+            same_name_matches = [
+                opt
+                for opt in valid_options
+                if Path(opt.replace("\\", "/")).stem.lower() == target_stem
+            ]
+        if same_name_matches:
+            formatted = ", ".join(repr(m.replace("\\", "/")) for m in same_name_matches[:5])
+            hints.append(f"Did you mean (exact valid path(s) in ComfyUI): {formatted}?")
+
+        fuzzy_keys = difflib.get_close_matches(
+            cand_stripped.lower(), list(lower_norm_map.keys()), n=5, cutoff=0.45
+        )
+        fuzzy_matches = [
+            lower_norm_map[k]
+            for k in fuzzy_keys
+            if lower_norm_map[k] not in same_name_matches
+        ]
+        if fuzzy_matches:
+            formatted = ", ".join(repr(m.replace("\\", "/")) for m in fuzzy_matches[:5])
+            hints.append(f"Closest valid paths in ComfyUI: {formatted}.")
+
+        if not valid_options:
+            hints.append(
+                f"ComfyUI reported 0 files available for {class_type}.{input_key}. "
+                "Check that the weight file is placed in ComfyUI's corresponding models folder and refresh/restart ComfyUI."
+            )
+        elif not same_name_matches and not fuzzy_matches:
+            sample = ", ".join(repr(m.replace("\\", "/")) for m in valid_options[:5])
+            hints.append(
+                f"ComfyUI lists {len(valid_options)} available option(s); sample valid paths: {sample}."
+            )
+
+        hints_text = " ".join(hints)
+        raise ValueError(
+            f"Invalid model weight path in WORKFLOW_PROFILES[{wf_name!r}][{config_key!r}] "
+            f"for Node #{node_id} ({class_type}), field '{input_key}': {raw_path!r} was not found in ComfyUI. "
+            f"{hints_text} Update the path in Open WebUI Tool Valves (WORKFLOW_PROFILES) and retry."
+        )
+
+    def _apply_model_loader_overrides(
+        self,
+        workflow: Dict[str, Any],
+        profile: Dict[str, Any],
+        wf_name: str,
+        validate_with_comfyui: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Apply `load_model`, `load_clip`, and `load_vae` path overrides onto the ComfyUI workflow graph,
+        validating node IDs, input keys, and ComfyUI model path availability.
+        """
+        specs = self._parse_model_loader_overrides(profile, wf_name=wf_name)
+        if not specs:
+            return []
+
+        object_info_cache: Dict[str, Any] = {}
+        applied_records: List[Dict[str, Any]] = []
+
+        for spec in specs:
+            role = spec["role"]
+            config_key = spec["config_key"]
+            node_id = spec["node_id"]
+            node = workflow.get(node_id)
+            if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
+                avail_loaders = self._describe_workflow_loaders(workflow)
+                avail_hint = (
+                    f" Loader nodes found in this workflow: {'; '.join(avail_loaders)}."
+                    if avail_loaders
+                    else " No standard loader nodes were detected in this workflow."
+                )
+                raise ValueError(
+                    f"Configured Node #{node_id} for '{config_key}' in WORKFLOW_PROFILES[{wf_name!r}] "
+                    f"does not exist in workflow JSON.{avail_hint}"
+                )
+
+            class_type = str(node.get("class_type") or "").strip()
+            inputs = node["inputs"]
+            updates: Dict[str, Any] = {}
+
+            if spec["explicit_inputs"]:
+                for k, v in spec["explicit_inputs"].items():
+                    if k not in inputs:
+                        raise ValueError(
+                            f"Input field '{k}' in WORKFLOW_PROFILES[{wf_name!r}]['{config_key}'] "
+                            f"does not exist on Node #{node_id} ({class_type}). Available inputs: {list(inputs.keys())}."
+                        )
+                    updates[k] = v
+
+            if spec["multi_paths"]:
+                clip_keys = [k for k in self._LOADER_MULTI_CLIP_KEYS if k in inputs]
+                if not clip_keys and "clip_name" in inputs:
+                    clip_keys = ["clip_name"]
+                if len(spec["multi_paths"]) > len(clip_keys):
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES[{wf_name!r}]['{config_key}'] provided {len(spec['multi_paths'])} paths "
+                        f"for Node #{node_id} ({class_type}), but that node only exposes {clip_keys or list(inputs.keys())}."
+                    )
+                for idx, p_val in enumerate(spec["multi_paths"]):
+                    if p_val:
+                        updates[clip_keys[idx]] = p_val
+
+            if spec["single_path"]:
+                target_key = spec["input_key"]
+                if target_key:
+                    if target_key not in inputs:
+                        raise ValueError(
+                            f"Input field '{target_key}' in WORKFLOW_PROFILES[{wf_name!r}]['{config_key}'] "
+                            f"does not exist on Node #{node_id} ({class_type}). Available inputs: {list(inputs.keys())}."
+                        )
+                else:
+                    candidates = self._LOADER_DEFAULT_INPUT_KEYS.get(
+                        role,
+                        ("unet_name", "ckpt_name", "clip_name", "clip_name1", "vae_name", "model_name"),
+                    )
+                    target_key = next((c for c in candidates if c in inputs), "")
+                    if not target_key:
+                        raise ValueError(
+                            f"Could not infer which input field holds the model path on Node #{node_id} ({class_type}) "
+                            f"for WORKFLOW_PROFILES[{wf_name!r}]['{config_key}']. "
+                            f"Available inputs: {list(inputs.keys())}. Set 'input_key' explicitly."
+                        )
+                updates[target_key] = spec["single_path"]
+
+            node_info: Dict[str, Any] = {}
+            if validate_with_comfyui and class_type:
+                try:
+                    node_info = self._get_comfy_object_info(class_type, object_info_cache)
+                except Exception as e:
+                    raise ValueError(
+                        f"Could not query ComfyUI (/object_info/{class_type}) to validate '{config_key}' "
+                        f"on Node #{node_id} in workflow [{wf_name}]: {e}"
+                    ) from e
+
+            final_applied: Dict[str, Any] = {}
+            for inp_key, raw_val in updates.items():
+                val_str = str(raw_val).strip() if isinstance(raw_val, str) else raw_val
+                if validate_with_comfyui and node_info and isinstance(val_str, str):
+                    valid_opts = self._extract_input_combo_options(node_info, inp_key)
+                    if valid_opts is not None:
+                        if (
+                            inp_key.endswith("_name")
+                            or inp_key.startswith("clip_name")
+                            or inp_key in ("diffusion_model", "text_encoder", "model")
+                        ):
+                            val_str = self._match_or_diagnose_loader_path(
+                                raw_path=val_str,
+                                valid_options=valid_opts,
+                                wf_name=wf_name,
+                                config_key=config_key,
+                                node_id=node_id,
+                                class_type=class_type,
+                                input_key=inp_key,
+                            )
+                        elif val_str not in valid_opts:
+                            raise ValueError(
+                                f"Invalid option {val_str!r} for '{inp_key}' on Node #{node_id} ({class_type}) "
+                                f"in WORKFLOW_PROFILES[{wf_name!r}]['{config_key}']. Valid options: {valid_opts}."
+                            )
+                inputs[inp_key] = val_str
+                final_applied[inp_key] = val_str
+
+            applied_records.append(
+                {
+                    "role": role,
+                    "config_key": config_key,
+                    "node_id": node_id,
+                    "class_type": class_type,
+                    "applied": final_applied,
+                }
+            )
+
+        return applied_records
+
+    def _format_comfyui_execution_error(
+        self,
+        record: Dict[str, Any],
+        wf_name: str,
+        applied_loaders: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Turn ComfyUI /history execution_error status payloads into clear, actionable diagnostics."""
+        status = record.get("status") if isinstance(record.get("status"), dict) else {}
+        messages = status.get("messages") if isinstance(status.get("messages"), list) else []
+        loader_by_node = {
+            str(item.get("node_id")): item for item in (applied_loaders or []) if item.get("node_id")
+        }
+
+        for msg_item in messages:
+            if (
+                isinstance(msg_item, list)
+                and len(msg_item) >= 2
+                and msg_item[0] == "execution_error"
+                and isinstance(msg_item[1], dict)
+            ):
+                err = msg_item[1]
+                nid = str(err.get("node_id") or "").strip()
+                ntype = str(err.get("node_type") or "").strip()
+                exc_type = str(err.get("exception_type") or "").strip()
+                exc_msg = str(err.get("exception_message") or "").strip()
+                if len(exc_msg) > 600:
+                    exc_msg = exc_msg[:597] + "..."
+                cur_inputs = err.get("current_inputs") if isinstance(err.get("current_inputs"), dict) else {}
+
+                input_parts = []
+                for k in (
+                    "unet_name",
+                    "ckpt_name",
+                    "clip_name",
+                    "clip_name1",
+                    "clip_name2",
+                    "clip_name3",
+                    "clip_name4",
+                    "vae_name",
+                    "lora_name",
+                    "type",
+                    "weight_dtype",
+                ):
+                    if k in cur_inputs:
+                        input_parts.append(f"{k}={cur_inputs[k]!r}")
+
+                loader_hint = ""
+                if nid in loader_by_node:
+                    cfg_key = loader_by_node[nid].get("config_key", "load_model")
+                    loader_hint = f" (configured via WORKFLOW_PROFILES[{wf_name!r}][{cfg_key!r}])"
+
+                advice = ""
+                low_msg = f"{exc_type} {exc_msg}".lower()
+                if "filenotfound" in low_msg or "no such file" in low_msg:
+                    advice = " Check that the weight file exists at that relative path in ComfyUI and has no typo."
+                elif "safetensor" in low_msg or "gguf" in low_msg or "invalid header" in low_msg:
+                    advice = " The weight file may be corrupted, incomplete, or mismatched with this loader node type (e.g. GGUF vs safetensors)."
+                elif "shape" in low_msg or "size mismatch" in low_msg or "mat1 and mat2" in low_msg or "clip" in low_msg:
+                    advice = " The selected model/CLIP/VAE weights may be incompatible with each other or with this workflow's loader settings (e.g. CLIP `type` or base architecture)."
+                elif "out of memory" in low_msg or "oom" in low_msg:
+                    advice = " GPU ran out of VRAM; try freeing ComfyUI memory, using a quantized weight (e.g. fp8/GGUF), or lowering resolution."
+
+                inputs_text = f", inputs: {', '.join(input_parts)}" if input_parts else ""
+                return (
+                    f"ComfyUI execution failed in workflow [{wf_name}] at Node #{nid} ({ntype}){loader_hint}: "
+                    f"[{exc_type}] {exc_msg}{inputs_text}.{advice}"
+                )
+
+        return f"ComfyUI workflow [{wf_name}] execution failed: {status}"
 
     @staticmethod
     def _norm_base_name(name: str) -> str:
@@ -1409,18 +1924,19 @@ class Tools:
                 workflow_name, __user__
             )
             route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+            configured_loaders = self._parse_model_loader_overrides(profile, wf_name=wf_name)
         except ValueError as e:
             return str(e)
 
         if not route_map:
-            return json.dumps(
-                {
-                    "active_workflow": wf_name,
-                    "available_workflows": available_workflows,
-                    "message": "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only.",
-                },
-                ensure_ascii=False,
-            )
+            no_lora_payload: Dict[str, Any] = {
+                "active_workflow": wf_name,
+                "available_workflows": available_workflows,
+                "message": "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only.",
+            }
+            if configured_loaders:
+                no_lora_payload["configured_model_loaders"] = configured_loaders
+            return json.dumps(no_lora_payload, ensure_ascii=False)
 
         if __event_emitter__:
             await __event_emitter__(
@@ -1663,6 +2179,8 @@ class Tools:
             except Exception:
                 pass
         payload["sampler_tuning_info"] = sampler_info
+        if configured_loaders:
+            payload["configured_model_loaders"] = configured_loaders
 
         return json.dumps(payload, ensure_ascii=False)
 
@@ -2291,6 +2809,16 @@ class Tools:
                 return f"The JSON file for workflow [{wf_name}] does not exist: {wf_path}"
 
             base_workflow = json.loads(wf_path.read_text(encoding="utf-8"))
+            try:
+                applied_loaders = await asyncio.to_thread(
+                    self._apply_model_loader_overrides,
+                    base_workflow,
+                    profile,
+                    wf_name,
+                    True,
+                )
+            except ValueError as e:
+                return str(e)
             catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
 
             # 1. Inspect existing workflow LoRA slots and apply the selected LoRAs.
@@ -2807,7 +3335,12 @@ class Tools:
                                         },
                                     }
                                 )
-                            return f"ComfyUI workflow execution failed. Kept {len(all_native_files)} previously generated image(s): {record.get('status')}"
+                            err_msg = self._format_comfyui_execution_error(
+                                record, wf_name, applied_loaders
+                            )
+                            if all_native_files:
+                                return f"{err_msg} Kept {len(all_native_files)} previously generated image(s)."
+                            return err_msg
 
                         outputs = record.get("outputs", {})
                         target_node_ids = (
@@ -3062,11 +3595,23 @@ class Tools:
                         }
                     )
 
+                loader_notes = []
+                for ldr in applied_loaders:
+                    applied_str = ", ".join(
+                        f"{k}={v}" for k, v in ldr.get("applied", {}).items()
+                    )
+                    loader_notes.append(
+                        f"{ldr.get('config_key')}#{ldr.get('node_id')}({applied_str})"
+                    )
+                model_loader_suffix = (
+                    f", Models: {'; '.join(loader_notes)}" if loader_notes else ""
+                )
+
                 return (
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
                     f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, pipeline: {' -> '.join(all_node_notes)}, "
                     f"verbatim: {bool(verbatim)}, used_prompt: {used_prompt_text}, used_negative_prompt: {used_neg_text}{neg_ignore_suffix}, "
-                    f"LoRAs: {lora_text}{trigger_note}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
+                    f"LoRAs: {lora_text}{trigger_note}{model_loader_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
                     f"otherwise do NOT call any more tools and reply directly to the user in the user's language to confirm completion."
                 )

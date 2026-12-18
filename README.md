@@ -193,6 +193,7 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 | **Sampler** (`KSampler`) | `ksampler_nodes` | Optional; enables seed locking and sampler overrides (e.g., `"3"`). |
 | **Output Image** (`SaveImage` or `PreviewImage`) | `output_node_whitelist` | Optional; returns images only from the listed node IDs (e.g., `"9"`, comma-separated). Using `PreviewImage` avoids cluttering ComfyUI's `output` folder. |
 | **Load Image** (`LoadImage`) | `load_image_node_id` | Required only for reference / `img2img` workflows (e.g., `"12"`). |
+| **Model / CLIP / VAE Loaders** (`UNETLoader`, `CheckpointLoaderSimple`, `CLIPLoader`, `DualCLIPLoader`, `VAELoader`) | `load_model`, `load_clip`, `load_vae` | Optional; manually override model weight paths in `WORKFLOW_PROFILES` (`{"node_id": "12", "model_path": "ZImageBase/model.safetensors"}`) with pre-flight path validation and clear error diagnostics. |
 
 #### 3. Paste a Template into `WORKFLOW_PROFILES` and Replace the Node IDs
 
@@ -291,6 +292,7 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
     1. **Use folder paths (most intuitive)**: Enter the subfolder path relative to `ComfyUI/models/loras/` (e.g., `"Flux/"` or `"wan2.2/high_noise/"`). Any LoRA inside that folder goes to the specified node (more specific subfolders take priority over parent folders).
     2. **Use base model names (if you don't use folders)**: If all your LoRAs sit unsorted in the root folder, as long as you built the `lora_organizer` index, you can enter the base model name instead (e.g., `"Illustrious"` or `"Flux.1 D"`).
     3. **Keep a `"*"` entry at the end** as a fallback so any unmatched LoRA still has a node to load into.
+* **Optional `load_model`, `load_clip`, `load_vae` overrides**: If you want one exported workflow JSON to drive different model/CLIP/VAE weights across profiles in `WORKFLOW_PROFILES`, add `"load_model"`, `"load_clip"`, or `"load_vae"` with `{"node_id": "<id>", "model_path": "<relative_path_in_comfyui>"}` (also supports `"input_key"`, `"paths": ["clip1", "clip2"]` for `DualCLIPLoader`, or a list of loader objects when a workflow uses multiple loaders). Before running, the tool validates node IDs, input keys, and live ComfyUI `/object_info` paths, returning exact correction hints if a path is malformed or moved.
 
 #### Example Code (Not Recommended)
 

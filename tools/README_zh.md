@@ -9,7 +9,7 @@
 | 文件 | 名称与版本 | 核心功能 | 关键备注 |
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | 提供 `clear_comfyui_memory` 方法，通过 `/free` 接口卸载空闲 ComfyUI 模型并释放显存。 | 依赖 `requests`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`COMFYUI_URL`、`UNLOAD_MODELS`、`FREE_MEMORY`。 |
-| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`1.1.0`) | 提供 `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe` 和 `read_lora_recipe`，支持 ComfyUI 生图与 `.recipe.json` 配方流转。 | 依赖 `Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。**必须配置 `WORKFLOW_PROFILES`**（Valves）；存在时自动读取 `/loras/.pairing_catalog.json`（由 `lora_organizer` 生成）；支持 `UserValves.PREFERRED_WORKFLOW`。 |
+| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`1.3.0`) | 提供 `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe` 和 `read_lora_recipe`，支持 ComfyUI 生图与 `.recipe.json` 配方流转。 | 依赖 `Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。**必须配置 `WORKFLOW_PROFILES`**（Valves）；支持在配置中通过 `load_model`、`load_clip`、`load_vae` 手动覆盖模型权重路径并提供路径错误诊断；存在时自动读取 `/loras/.pairing_catalog.json`（由 `lora_organizer` 生成）；支持 `UserValves.PREFERRED_WORKFLOW`。 |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.0.0`) | 提供 `inspect_image` 方法，检查生成图是否存在严重肢体/道具缺陷，并允许最多一次锁定种子的重试。 | 依赖 `requests`、`Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`api_url`、`model_name`（必填视觉模型 ID）、`api_key`、`max_image_side`（`1280`）。需配合 `comfyui_image_generator.py` 使用。 |
 
 ## 使用提示

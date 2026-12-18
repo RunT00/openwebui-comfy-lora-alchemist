@@ -60,7 +60,10 @@ Do **not** guess node IDs solely by `class_type` (workflows often have multiple 
    - Trace upstream from the main sampler's `"latent_image"` input to find `EmptyLatentImage`, `EmptySD3LatentImage`, `EmptyHunyuanLatentVideo`, etc. Omit if this is purely an `img2img` workflow without an empty latent node.
 6. **Reference / Input Image (`load_image_node_id`, optional)**:
    - For `img2img`, inpaint, or image-editing workflows, locate the `LoadImage` node ID. Omit for pure text-to-image workflows.
-7. **Output Images (`output_node_whitelist`, optional)**:
+7. **Model / CLIP / VAE Loader Overrides (`load_model`, `load_clip`, `load_vae`, optional)**:
+   - Only add these if the user explicitly wants `WORKFLOW_PROFILES` to override weight paths on `UNETLoader` / `CheckpointLoaderSimple`, `CLIPLoader` / `DualCLIPLoader`, or `VAELoader` nodes without modifying the exported workflow JSON.
+   - Each entry accepts `{"node_id": "<id>", "model_path": "<relative_path_in_comfyui>"}` (plus optional `"input_key"` when the node does not use standard `unet_name`/`ckpt_name`/`clip_name`/`vae_name`, or `"paths": [...]` for `DualCLIPLoader`), or a list of objects for multiple loaders.
+8. **Output Images (`output_node_whitelist`, optional)**:
    - Locate final `SaveImage` or `PreviewImage` node IDs. If there are intermediate debug previews that should not be sent to chat, list only the final output node ID(s) as a comma-separated string (e.g., `"9"` or `"9, 14"`).
 
 ### Step 3: Check Container Paths & Multi-Workflow Keys
