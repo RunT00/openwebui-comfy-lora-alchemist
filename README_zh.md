@@ -130,6 +130,7 @@ services:
 |  | `LORA_DIR` | `/loras` | **🔍 建议核对** | 容器内挂载的 LoRA 根目录路径。 |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | 容器内挂载的 ComfyUI 输出目录路径。 |
 |  | `DEFAULT_WORKFLOW` | `default` | **🔍 建议核对** | 默认使用的工作流名称（须与 `WORKFLOW_PROFILES` 里的键一致）。 |
+|  | `AUTO_FREE_MEMORY` | `true` | ⚪ 保持默认 | 生图批次完成且队列空闲时，自动调用 ComfyUI `POST /free` 卸载模型并释放显存/内存（设为 `false` 可保留热模型缓存）。 |
 |  | `ENABLE_NSFW_LORAS` | `false` | **🔍 建议核对** | 是否允许检索索引中标记为 NSFW 的 LoRA。 |
 |  | `LORA_CATALOG_PATH` | 空 | ⚪ 保持默认 | 留空会自动读取 `/loras/.pairing_catalog.json`。 |
 |  | `PUBLIC_COMFYUI_URL` | `http://127.0.0.1:8188` | ⚪ 保持默认 | 浏览器直接访问 ComfyUI 的备用地址。 |

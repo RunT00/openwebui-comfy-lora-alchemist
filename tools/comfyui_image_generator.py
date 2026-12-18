@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.3.0
+version: 1.4.0
 license: MIT
 """
 
@@ -17,6 +17,7 @@ import difflib
 import hashlib
 import io
 import json
+import logging
 import random
 import re
 import struct
@@ -42,6 +43,8 @@ except ImportError:
     FileForm = None
     Files = None
     Storage = None
+
+logger = logging.getLogger(__name__)
 
 
 class Tools:
@@ -90,6 +93,10 @@ class Tools:
             default="",
             description="Default seed mode. Random: default (leave blank) or any negative integer (e.g. -1) generates a random seed each time. Fixed: 0 or any positive integer uses that fixed seed by default.",
         )
+        AUTO_FREE_MEMORY: bool = Field(
+            default=True,
+            description="Automatically request ComfyUI to unload models and free GPU/RAM memory (POST /free) once a generation job or batch finishes and the queue is idle.",
+        )
         WORKFLOW_PROFILES: str = Field(
             default=json.dumps(
                 {
@@ -134,7 +141,43 @@ class Tools:
             headers.update(extra_headers)
         req = urllib.request.Request(url, data=data, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            raw = resp.read().decode("utf-8").strip()
+            return json.loads(raw) if raw else {}
+
+    async def _free_comfyui_memory(self) -> None:
+        """Best-effort request to unload ComfyUI models and free GPU/RAM memory when idle."""
+        if not getattr(self.valves, "AUTO_FREE_MEMORY", True):
+            return
+        base_url = str(getattr(self.valves, "COMFYUI_URL", "") or "").strip().rstrip("/")
+        if not base_url:
+            return
+
+        try:
+            queue_data = await asyncio.to_thread(
+                self._http_get_json, f"{base_url}/queue", 5
+            )
+            if isinstance(queue_data, dict):
+                running = queue_data.get("queue_running") or []
+                pending = queue_data.get("queue_pending") or []
+                if running or pending:
+                    logger.debug(
+                        "Skipping ComfyUI /free cleanup while queue is active (running=%d, pending=%d).",
+                        len(running),
+                        len(pending),
+                    )
+                    return
+        except Exception as e:
+            logger.debug("ComfyUI /queue check failed before /free cleanup: %s", e)
+
+        try:
+            await asyncio.to_thread(
+                self._http_post_json,
+                f"{base_url}/free",
+                {"unload_models": True, "free_memory": True},
+                10,
+            )
+        except Exception as e:
+            logger.warning("ComfyUI /free memory cleanup failed (non-fatal): %s", e)
 
     # -------------------------------------------------------------------------
     # Distilled pairing_catalog.json resolution & helpers
@@ -2802,6 +2845,7 @@ class Tools:
 
         self._consecutive_blocks = 0
         self._is_generating = True
+        submitted = False
 
         try:
             wf_path = Path(str(profile.get("workflow_path", "")))
@@ -3232,6 +3276,7 @@ class Tools:
                         {"prompt": iter_workflow},
                         15,
                     )
+                    submitted = True
                     prompt_id = res["prompt_id"]
                     node_err_summary, failed_outputs = (
                         self._extract_comfyui_node_errors(res.get("node_errors"))
@@ -3618,4 +3663,8 @@ class Tools:
 
             return f"The job ended without saving any output images (workflow: {wf_name})."
         finally:
-            self._is_generating = False
+            try:
+                if submitted:
+                    await self._free_comfyui_memory()
+            finally:
+                self._is_generating = False
