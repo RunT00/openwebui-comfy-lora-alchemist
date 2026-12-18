@@ -125,7 +125,7 @@ services:
 
 | 所属插件 | 参数名 | 默认值 | 配置建议 | 作用说明 |
 | --- | --- | --- | --- | --- |
-| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | `{}` | **⚠️ 必改** | 工作流配置文件（按下方第四步模板填写）。 |
+| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | INI 填空模板 | **⚠️ 必改** | 工作流配置（默认极简 `key = value` INI 模板，也兼容 `{` 开头的旧版 JSON；按下方第四步填写）。 |
 |  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | Open WebUI 访问 ComfyUI 的地址。 |
 |  | `LORA_DIR` | `/loras` | **🔍 建议核对** | 容器内挂载的 LoRA 根目录路径。 |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | 容器内挂载的 ComfyUI 输出目录路径。 |
@@ -169,7 +169,7 @@ services:
 
 > **AI 自动生成配置**：如果你不想自己找节点、改 JSON，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
 
-刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认是 `{}`，**必须填入你自己的工作流配置才能生图**。
+刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认自带一份**挖空 INI 模板**（不需要写 JSON 引号或花括号），**至少填好 `workflow_path` 和 `positive_node_id` 才能生图**。同时 100% 向后兼容以 `{` 开头的旧版 JSON 格式。
 
 #### 1. 开启节点 ID 显示并导出 API 格式工作流
 
@@ -196,104 +196,65 @@ services:
 | **参考图加载节点**（`LoadImage`） | `load_image_node_id` | 仅图生图/参考图工作流需要（如 `"12"`） |
 | **模型 / CLIP / VAE 加载节点**（`UNETLoader`、`CheckpointLoaderSimple`、`CLIPLoader`、`DualCLIPLoader`、`VAELoader`） | `load_model`、`load_clip`、`load_vae` | 选填，可在 `WORKFLOW_PROFILES` 中手动传入权重路径（如 `{"node_id": "12", "model_path": "ZImageBase/model.safetensors"}`），提交前会自动校验并给出清晰报错提示 |
 
-#### 3. 复制下面模板，替换数字后粘贴进 `WORKFLOW_PROFILES`
+#### 3. 按 INI 模板填空并填入 `WORKFLOW_PROFILES`
 
-> **注意**：两段模板都是**标准纯 JSON**（不含注释），直接复制粘贴进 Open WebUI 设置输入框并修改里面的路径和数字 ID 即可，不要在 JSON 里写 `//` 注释。
+> **零 JSON 格式**：`WORKFLOW_PROFILES` 支持极简的 `key = value` INI 写法，支持 `#` 整行注释，每个 `[段落]` 代表一个工作流；选填项留空即可自动忽略。（也继续兼容以 `{` 开头的纯 JSON 格式，但 JSON 里不要写 `//` 注释。）
 
-**模板 A：单工作流极简版（新手推荐，复制即用）**
+**模板 A：单工作流极简版（新手推荐，直接填空）**
 
-```json
-{
-  "default": {
-    "desc": "默认文生图工作流",
-    "workflow_path": "/workflows/txt2img_api.json",
-    "positive_node_id": "6",
-    "positive_input_key": "text",
-    "latent_node_id": "5",
-    "output_node_whitelist": "9",
-    "ksampler_nodes": {
-      "base": {
-        "node_id": "3",
-        "desc": "主采样器"
-      }
-    },
-    "lora_node_map": {
-      "*": {
-        "node_id": "10",
-        "desc": "默认 LoRA 加载器"
-      }
-    }
-  }
-}
-
+```ini
+[default]
+desc = 默认文生图工作流
+workflow_path = /workflows/txt2img_api.json
+positive_node_id = 6
+positive_input_key = text
+latent_node_id = 5
+output_node_whitelist = 9
+ksampler = base:3
+# 格式：<文件夹或底模名>:<节点ID> | 可选说明
+# 建议明确填写 LoRA 文件夹或底模名（如 Flux/:10 或 SDXL:10），防止模型挑错底模文件夹。
+# 仅当整个 LORA_DIR 都是同一底模时，才使用 *:10。
+lora = Flux/:10 | Flux LoRA 加载器
 ```
 
 **模板 B：多工作流进阶版（文生图 + 参考图编辑 + 按文件夹路由 LoRA）**
 
-```json
-{
-  "default": {
-    "desc": "标准文生图工作流",
-    "workflow_path": "/workflows/txt2img_api.json",
-    "positive_node_id": "6",
-    "positive_input_key": "text",
-    "latent_node_id": "5",
-    "output_node_whitelist": "9",
-    "ksampler_nodes": {
-      "base": {
-        "node_id": "3",
-        "desc": "主采样器"
-      }
-    },
-    "lora_node_map": {
-      "wan2.2/high_noise/": {
-        "node_id": "10",
-        "desc": "Wan 高噪 LoRA 加载器"
-      },
-      "Flux/": {
-        "node_id": "22",
-        "desc": "Flux LoRA 加载器"
-      },
-      "*": {
-        "node_id": "10",
-        "desc": "兜底默认 LoRA 加载器"
-      }
-    }
-  },
-  "img2img_ref": {
-    "desc": "参考图修改与垫图工作流（需要用户上传参考图）",
-    "workflow_path": "/workflows/img2img_api.json",
-    "positive_node_id": "6",
-    "positive_input_key": "text",
-    "load_image_node_id": "12",
-    "output_node_whitelist": "9",
-    "ksampler_nodes": {
-      "base": {
-        "node_id": "3",
-        "desc": "图生图采样器"
-      }
-    },
-    "lora_node_map": {
-      "*": {
-        "node_id": "10",
-        "desc": "默认 LoRA 加载器"
-      }
-    }
-  }
-}
+```ini
+[default]
+desc = 标准文生图工作流
+workflow_path = /workflows/txt2img_api.json
+positive_node_id = 6
+positive_input_key = text
+latent_node_id = 5
+output_node_whitelist = 9
+ksampler = base:3 | 主采样器
+lora = wan2.2/high_noise/:10 | Wan 高噪 LoRA 加载器
+lora = Flux/:22 | Flux LoRA 加载器
+# 可选覆盖模型权重（格式：<节点ID>:<相对路径>；DualCLIPLoader 用 | 分隔多个路径）：
+# load_model = 12:ZImageBase/model.safetensors
+# load_clip = 11:clip_l.safetensors | t5xxl.safetensors
+# load_vae = 13:ae.safetensors
 
+[img2img_ref]
+desc = 参考图修改与垫图工作流（需要用户上传参考图）
+workflow_path = /workflows/img2img_api.json
+positive_node_id = 6
+positive_input_key = text
+load_image_node_id = 12
+output_node_whitelist = 9
+ksampler = base:3 | 图生图采样器
+lora = SDXL/:10 | SDXL LoRA 加载器
 ```
 
 **配置项解释：**
 
-* **`ksampler_nodes` 里的 `"base"`**：只是你给采样器起的**阶段外号**（不是模型名，可任意），单采样器工作流直接保留 `"base"` 不用改；如果你有「初绘 + 高清放大」两个采样器，可以再加一个 `"hires"`。
-* **`lora_node_map` 怎么填？**
-  * **默认情况（工作流里只有一个 LoRA 加载器）**：直接留 `"*"` 不用改，意思是“不管挑中哪个 LoRA，统统塞进这一个节点”。
-  * **进阶情况（同一个工作流里放了多个 LoRA 加载器）**：比如一个工作流同时接了 `Flux` 和 `SDXL` 两个加载器，或者 `Wan2.2` 分了高噪、低噪两个加载器，才需要把 `"*"` 换成具体名字来分开加载：
-    1. **写文件夹路径（最直观）**：直接填 `ComfyUI/models/loras/` 下面的子文件夹路径（如 `"Flux/"` 或 `"wan2.2/high_noise/"`）。放在该文件夹里的 LoRA 会自动进对应节点（如果同时写了父文件夹和子文件夹，优先匹配更具体的子文件夹）。
-    2. **写底模名字（没整理文件夹时用）**：如果你把几百个 LoRA 全堆在根目录没建文件夹，只要跑过 `lora_organizer` 建了索引，直接填底模名（如 `"Illustrious"`、`"Flux.1 D"`）也能自动分开加载。
-    3. **建议在最后保留一个 `"*"`**：用来兜底，防止没匹配上的 LoRA 找不到节点。
-* **可选 `load_model` / `load_clip` / `load_vae` 手动权重路径控制**：如果你想用同一份导出的工作流 JSON，在不同配置档里切换不同的底模 / CLIP / VAE 权重，可以在 `WORKFLOW_PROFILES` 中补充 `"load_model"`、`"load_clip"` 或 `"load_vae"`，格式为 `{"node_id": "<节点ID>", "model_path": "<ComfyUI相对路径>"}`（也支持 `"input_key"`、供 `DualCLIPLoader` 使用的 `"paths": ["clip1", "clip2"]`，或传入多个对象组成的数组）。执行前会自动对照 ComfyUI 节点列表校验节点 ID、字段名与权重路径，路径写错、带了多余前缀或被整理移动时都会直接返回明确修改建议。
+* **`ksampler`**：支持 `base:3`、直接写数字 `3`（自动归为 `base`），或用逗号 / 重复多行配置多个阶段（如 `base:3 | 主采样, hires:15 | 高清放大`）。`"base"` 只是阶段外号，不是模型名。
+* **`lora`（对应 `lora_node_map`）怎么填？** 每条**必须**写成 `<文件夹或底模名>:<节点ID>`（可选在后面加 `| 说明`）；直接写裸数字 `lora = 10` 会被拒绝，以防模型挑错底模文件夹：
+  1. **写文件夹路径（最直观）**：填 `ComfyUI/models/loras/` 下的子文件夹路径（如 `Flux/:22`、`wan2.2/high_noise/:10`），子文件夹优先级高于父文件夹。
+  2. **写底模名字（没整理文件夹时用）**：只要跑过 `lora_organizer` 建了索引，可直接填底模名（如 `Illustrious:10`、`Flux.1 D:22`）。
+  3. **慎用 `*:10`**：只有当 `LORA_DIR` 下全部 LoRA 都属于同一底模或确实需要兜底时才写 `*`；不写 `*` 时，其他底模的 LoRA 会被代码直接拦截屏蔽，更不容易选错。
+* **可选 `load_model` / `load_clip` / `load_vae` 手动权重路径控制**：格式为 `<节点ID>:<ComfyUI相对路径>`（也支持 `<节点ID>.<input_key>:<路径>`），`DualCLIPLoader` 可用 `|` 分隔多个路径（如 `11:clip_l.safetensors | t5xxl.safetensors`），多个加载节点用逗号或重复多行填写。执行前会自动对照 ComfyUI 节点列表校验节点 ID、字段名与权重路径，路径写错、带了多余前缀或被整理移动时都会返回明确修改建议。
+* **兼容旧版 JSON 格式**：如果 `WORKFLOW_PROFILES` 以 `{` 开头，仍按原有纯 JSON 格式解析，老用户无需迁移。
 
 #### 示例代码（不推荐）
 

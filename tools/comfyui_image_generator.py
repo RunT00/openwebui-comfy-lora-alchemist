@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.4.0
+version: 1.5.0
 license: MIT
 """
 
@@ -45,6 +45,29 @@ except ImportError:
     Storage = None
 
 logger = logging.getLogger(__name__)
+
+
+_DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one [section] per ComfyUI API workflow (no JSON quotes or braces needed).
+# Existing JSON format starting with '{' is still fully supported.
+# Optional blank fields can be left empty. Full-line comments start with '#'.
+
+[default]
+desc = Default text-to-image workflow
+workflow_path =
+positive_node_id =
+positive_input_key = text
+negative_node_id =
+latent_node_id =
+output_node_whitelist =
+ksampler = base:
+# LoRA format: <folder_or_base_model>:<node_id> | optional description
+# Repeat the 'lora =' line for multiple loaders (use '*:<node_id>' only if all LoRAs share one base model).
+lora =
+load_image_node_id =
+# Optional model loader overrides (format: <node_id>:<relative_path>, or use '|' for DualCLIPLoader):
+load_model =
+load_clip =
+load_vae ="""
 
 
 class Tools:
@@ -98,14 +121,8 @@ class Tools:
             description="Automatically request ComfyUI to unload models and free GPU/RAM memory (POST /free) once a generation job or batch finishes and the queue is idle.",
         )
         WORKFLOW_PROFILES: str = Field(
-            default=json.dumps(
-                {
-                    # Route by longest relative folder prefix, then indexed base_model, then "*".
-                    # Add profiles that match the node IDs in your own ComfyUI API workflow JSON.
-                },
-                ensure_ascii=False,
-            ),
-            description="JSON object mapping workflow names to paths and node IDs. Supports optional load_model, load_clip, and load_vae overrides with explicit node_id and model_path. lora_node_map matches the longest relative folder prefix first, then indexed base_model names, then the * wildcard.",
+            default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
+            description="Workflow profiles in simple key=value INI format (recommended; supports '#' comments and one [section] per workflow) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional load_model, load_clip, and load_vae overrides (<node_id>:<relative_path>).",
         )
 
     class UserValves(BaseModel):
@@ -945,17 +962,275 @@ class Tools:
     # Workflow profile & node inspection helpers
     # -------------------------------------------------------------------------
 
+    _INI_SIMPLE_KEY_ALIASES = {
+        "desc": "desc",
+        "description": "desc",
+        "workflow_path": "workflow_path",
+        "workflow": "workflow_path",
+        "positive_node_id": "positive_node_id",
+        "positive_node": "positive_node_id",
+        "positive": "positive_node_id",
+        "positive_input_key": "positive_input_key",
+        "positive_key": "positive_input_key",
+        "negative_node_id": "negative_node_id",
+        "negative_node": "negative_node_id",
+        "negative": "negative_node_id",
+        "negative_input_key": "negative_input_key",
+        "negative_key": "negative_input_key",
+        "latent_node_id": "latent_node_id",
+        "latent_node": "latent_node_id",
+        "latent": "latent_node_id",
+        "load_image_node_id": "load_image_node_id",
+        "load_image_node": "load_image_node_id",
+        "load_image": "load_image_node_id",
+        "reference_node_id": "load_image_node_id",
+        "output_node_whitelist": "output_node_whitelist",
+        "output_node_ids": "output_node_whitelist",
+        "output_node_id": "output_node_whitelist",
+        "output": "output_node_whitelist",
+    }
+    _INI_KSAMPLER_KEYS = {"ksampler_nodes", "ksampler", "ksamplers", "sampler", "samplers"}
+    _INI_LORA_KEYS = {"lora_node_map", "lora", "loras", "lora_map"}
+    _INI_LOADER_KEY_ALIASES = {
+        "load_model": "load_model",
+        "model_loader": "load_model",
+        "load_clip": "load_clip",
+        "clip_loader": "load_clip",
+        "load_vae": "load_vae",
+        "vae_loader": "load_vae",
+    }
+
+    @staticmethod
+    def _parse_ini_ksampler_entries(
+        raw_val: str, section_name: str, raw_key: str
+    ) -> Dict[str, Dict[str, str]]:
+        entries: Dict[str, Dict[str, str]] = {}
+        for chunk in raw_val.split(","):
+            item = chunk.strip()
+            if not item:
+                continue
+            main_part, _, desc = item.partition("|")
+            main_part = main_part.strip()
+            desc = desc.strip()
+            if ":" in main_part:
+                stage, _, node_id = main_part.rpartition(":")
+                stage = stage.strip() or "base"
+                node_id = node_id.strip()
+                if not node_id:
+                    continue
+            else:
+                stage = "base"
+                node_id = main_part
+                if not node_id:
+                    continue
+            node_cfg: Dict[str, str] = {"node_id": node_id}
+            if desc:
+                node_cfg["desc"] = desc
+            entries[stage] = node_cfg
+        return entries
+
+    @staticmethod
+    def _parse_ini_lora_entries(
+        raw_val: str, section_name: str, raw_key: str
+    ) -> Dict[str, Dict[str, str]]:
+        entries: Dict[str, Dict[str, str]] = {}
+        for chunk in raw_val.split(","):
+            item = chunk.strip()
+            if not item:
+                continue
+            main_part, _, desc = item.partition("|")
+            main_part = main_part.strip()
+            desc = desc.strip()
+            if ":" not in main_part:
+                raise ValueError(
+                    f"Invalid '{raw_key}' entry {item!r} in WORKFLOW_PROFILES[{section_name}]: "
+                    "missing routing key. Use '<folder_or_base_model>:<node_id>' "
+                    "(for example 'Flux/:10' or 'SDXL:10') so the model does not pick the wrong LoRA folder. "
+                    "Use '*:<node_id>' only if every LoRA in LORA_DIR shares the same base model."
+                )
+            route_key, _, node_id = main_part.rpartition(":")
+            route_key = route_key.strip()
+            node_id = node_id.strip()
+            if not route_key:
+                raise ValueError(
+                    f"Invalid '{raw_key}' entry {item!r} in WORKFLOW_PROFILES[{section_name}]: "
+                    "routing key before ':' is empty. Specify a folder prefix (e.g. 'Flux/'), "
+                    "an indexed base_model name (e.g. 'SDXL'), or '*'."
+                )
+            if not node_id:
+                continue
+            node_cfg: Dict[str, str] = {"node_id": node_id}
+            if desc:
+                node_cfg["desc"] = desc
+            entries[route_key] = node_cfg
+        return entries
+
+    @staticmethod
+    def _parse_ini_loader_entries(
+        raw_val: str, section_name: str, raw_key: str
+    ) -> List[Dict[str, Any]]:
+        specs: List[Dict[str, Any]] = []
+        for chunk in raw_val.split(","):
+            item = chunk.strip()
+            if not item:
+                continue
+            if ":" not in item:
+                raise ValueError(
+                    f"Invalid '{raw_key}' entry {item!r} in WORKFLOW_PROFILES[{section_name}]: "
+                    "expected '<node_id>:<relative_path>' (or '<node_id>.<input_key>:<relative_path>')."
+                )
+            left, _, right = item.partition(":")
+            left = left.strip()
+            right = right.strip()
+            if not left:
+                raise ValueError(
+                    f"Invalid '{raw_key}' entry {item!r} in WORKFLOW_PROFILES[{section_name}]: missing node ID before ':'."
+                )
+            if not right:
+                continue
+            if "." in left:
+                node_id, input_key = left.split(".", 1)
+                node_id = node_id.strip()
+                input_key = input_key.strip()
+            else:
+                node_id = left
+                input_key = ""
+            if not node_id:
+                raise ValueError(
+                    f"Invalid '{raw_key}' entry {item!r} in WORKFLOW_PROFILES[{section_name}]: missing node ID."
+                )
+            spec: Dict[str, Any] = {"node_id": node_id}
+            if input_key:
+                spec["input_key"] = input_key
+            if "|" in right:
+                paths = [p.strip() for p in right.split("|") if p.strip()]
+                if not paths:
+                    continue
+                spec["paths"] = paths
+            else:
+                spec["model_path"] = right
+            specs.append(spec)
+        return specs
+
+    @classmethod
+    def _parse_ini_workflow_profiles(cls, raw_str: str) -> Dict[str, Dict[str, Any]]:
+        """
+        Parse simplified key=value INI workflow profiles into the same dict schema
+        used by JSON WORKFLOW_PROFILES so all downstream helpers remain unchanged.
+        """
+        profiles: Dict[str, Dict[str, Any]] = {}
+        loader_lists: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+        current_section: Optional[str] = None
+        valid_keys_hint = ", ".join(
+            sorted(
+                set(cls._INI_SIMPLE_KEY_ALIASES.keys())
+                | {"ksampler", "lora", "load_model", "load_clip", "load_vae"}
+            )
+        )
+
+        for line_no, raw_line in enumerate(raw_str.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#") or stripped.startswith(";"):
+                continue
+
+            if stripped.startswith("["):
+                m = re.match(r"^\[([^\[\]{}:\"',]+)\]$", stripped)
+                if not m:
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES line {line_no} is invalid: {stripped!r}. "
+                        "Use '[profile_name]' for INI sections, or start with '{' for legacy JSON."
+                    )
+                sec_name = m.group(1).strip()
+                if not sec_name:
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES line {line_no} has an empty section name '[]'."
+                    )
+                if sec_name in profiles:
+                    raise ValueError(
+                        f"Duplicate workflow profile section [{sec_name}] in WORKFLOW_PROFILES (line {line_no})."
+                    )
+                current_section = sec_name
+                profiles[current_section] = {}
+                loader_lists[current_section] = {}
+                continue
+
+            if "=" not in stripped:
+                raise ValueError(
+                    f"WORKFLOW_PROFILES line {line_no} is not a valid 'key = value' line: {stripped!r}. "
+                    "Start with '{' if using legacy JSON format, or wrap profile names in [brackets]."
+                )
+
+            if current_section is None:
+                raise ValueError(
+                    f"WORKFLOW_PROFILES line {line_no} appears before any [profile_name] section header: {stripped!r}."
+                )
+
+            raw_key, raw_val = stripped.split("=", 1)
+            norm_key = raw_key.strip().lower().replace("-", "_")
+            val = raw_val.strip()
+            if not norm_key:
+                raise ValueError(
+                    f"WORKFLOW_PROFILES line {line_no} has an empty field name before '='."
+                )
+
+            profile = profiles[current_section]
+            if norm_key in cls._INI_SIMPLE_KEY_ALIASES:
+                canon_key = cls._INI_SIMPLE_KEY_ALIASES[norm_key]
+                if val:
+                    profile[canon_key] = val
+            elif norm_key in cls._INI_KSAMPLER_KEYS:
+                if val:
+                    parsed = cls._parse_ini_ksampler_entries(val, current_section, raw_key.strip())
+                    if parsed:
+                        profile.setdefault("ksampler_nodes", {}).update(parsed)
+            elif norm_key in cls._INI_LORA_KEYS:
+                if val:
+                    parsed = cls._parse_ini_lora_entries(val, current_section, raw_key.strip())
+                    if parsed:
+                        profile.setdefault("lora_node_map", {}).update(parsed)
+            elif norm_key in cls._INI_LOADER_KEY_ALIASES:
+                canon_role = cls._INI_LOADER_KEY_ALIASES[norm_key]
+                if val:
+                    parsed_specs = cls._parse_ini_loader_entries(
+                        val, current_section, raw_key.strip()
+                    )
+                    if parsed_specs:
+                        loader_lists[current_section].setdefault(canon_role, []).extend(
+                            parsed_specs
+                        )
+            else:
+                raise ValueError(
+                    f"Unknown field '{raw_key.strip()}' in WORKFLOW_PROFILES[{current_section}] (line {line_no}). "
+                    f"Supported fields include: {valid_keys_hint}."
+                )
+
+        if not profiles:
+            raise ValueError(
+                "WORKFLOW_PROFILES has no [profile_name] sections. Configure at least one workflow profile in the Valves."
+            )
+
+        for sec_name, role_map in loader_lists.items():
+            for canon_role, specs in role_map.items():
+                if len(specs) == 1:
+                    profiles[sec_name][canon_role] = specs[0]
+                elif len(specs) > 1:
+                    profiles[sec_name][canon_role] = specs
+
+        return profiles
+
     def _get_all_profiles(self) -> Dict[str, Dict[str, Any]]:
         raw_str = (self.valves.WORKFLOW_PROFILES or "").strip()
         if not raw_str:
             raise ValueError("WORKFLOW_PROFILES is empty. Configure at least one workflow profile in the Valves.")
-        try:
-            profiles = json.loads(raw_str)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"WORKFLOW_PROFILES is not valid JSON: {e}")
-        if not isinstance(profiles, dict) or not profiles:
-            raise ValueError("WORKFLOW_PROFILES must be a non-empty JSON object.")
-        return profiles
+        if raw_str.startswith("{"):
+            try:
+                profiles = json.loads(raw_str)
+            except json.JSONDecodeError as e:
+                raise ValueError(f"WORKFLOW_PROFILES is not valid JSON: {e}")
+            if not isinstance(profiles, dict) or not profiles:
+                raise ValueError("WORKFLOW_PROFILES must be a non-empty JSON object.")
+            return profiles
+        return self._parse_ini_workflow_profiles(raw_str)
 
     def _resolve_workflow_profile(
         self,
@@ -969,6 +1244,7 @@ class Tools:
             for k, v in profiles.items()
         }
 
+        chosen_key = ""
         req_clean = (requested_name or "").strip().lower()
         if req_clean:
             if req_clean not in lower_lookup:
@@ -977,34 +1253,43 @@ class Tools:
                     f"Available profiles: {json.dumps(available_summary, ensure_ascii=False)}"
                 )
             chosen_key = lower_lookup[req_clean]
-            return chosen_key, profiles[chosen_key], available_summary
 
-        user_pref = ""
-        if isinstance(user_obj, dict):
-            u_valves = user_obj.get("valves")
-            if isinstance(u_valves, dict):
-                user_pref = str(u_valves.get("PREFERRED_WORKFLOW", "")).strip().lower()
-            elif u_valves is not None:
-                user_pref = (
-                    str(getattr(u_valves, "PREFERRED_WORKFLOW", "")).strip().lower()
-                )
+        if not chosen_key:
+            user_pref = ""
+            if isinstance(user_obj, dict):
+                u_valves = user_obj.get("valves")
+                if isinstance(u_valves, dict):
+                    user_pref = str(u_valves.get("PREFERRED_WORKFLOW", "")).strip().lower()
+                elif u_valves is not None:
+                    user_pref = (
+                        str(getattr(u_valves, "PREFERRED_WORKFLOW", "")).strip().lower()
+                    )
 
-        if user_pref and user_pref in lower_lookup:
-            chosen_key = lower_lookup[user_pref]
-            return chosen_key, profiles[chosen_key], available_summary
+            if user_pref and user_pref in lower_lookup:
+                chosen_key = lower_lookup[user_pref]
 
-        default_clean = (self.valves.DEFAULT_WORKFLOW or "").strip().lower()
-        if default_clean:
-            if default_clean not in lower_lookup:
-                raise ValueError(
-                    f"Configured DEFAULT_WORKFLOW '{self.valves.DEFAULT_WORKFLOW}' was not found in WORKFLOW_PROFILES. "
-                    f"Available profiles: {json.dumps(available_summary, ensure_ascii=False)}"
-                )
-            chosen_key = lower_lookup[default_clean]
-            return chosen_key, profiles[chosen_key], available_summary
+        if not chosen_key:
+            default_clean = (self.valves.DEFAULT_WORKFLOW or "").strip().lower()
+            if default_clean:
+                if default_clean not in lower_lookup:
+                    raise ValueError(
+                        f"Configured DEFAULT_WORKFLOW '{self.valves.DEFAULT_WORKFLOW}' was not found in WORKFLOW_PROFILES. "
+                        f"Available profiles: {json.dumps(available_summary, ensure_ascii=False)}"
+                    )
+                chosen_key = lower_lookup[default_clean]
+            else:
+                chosen_key = next(iter(profiles.keys()))
 
-        first_key = next(iter(profiles.keys()))
-        return first_key, profiles[first_key], available_summary
+        chosen_profile = profiles[chosen_key]
+        if not isinstance(chosen_profile, dict):
+            raise ValueError(f"Workflow profile [{chosen_key}] must be a configuration mapping.")
+        if not str(chosen_profile.get("workflow_path") or "").strip():
+            raise ValueError(
+                f"Workflow profile [{chosen_key}] is missing 'workflow_path'. "
+                "Open Tool Settings (Valves) -> WORKFLOW_PROFILES and fill in 'workflow_path' "
+                "(e.g. /workflows/txt2img_api.json) and 'positive_node_id'."
+            )
+        return chosen_key, chosen_profile, available_summary
 
     def _parse_lora_node_map(self, raw_map: Any) -> Dict[str, Dict[str, str]]:
         if not raw_map:
@@ -1999,8 +2284,9 @@ class Tools:
         catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
 
         wf_loras: Dict[str, Dict[str, Any]] = {}
-        wf_path = Path(str(profile.get("workflow_path", "")))
-        if wf_path.exists():
+        wf_path_str = str(profile.get("workflow_path") or "").strip()
+        wf_path = Path(wf_path_str) if wf_path_str else None
+        if wf_path is not None and wf_path.is_file():
             try:
                 wf_json = json.loads(wf_path.read_text(encoding="utf-8"))
                 wf_loras = self._inspect_workflow_loras(wf_json, route_map)
@@ -2848,7 +3134,10 @@ class Tools:
         submitted = False
 
         try:
-            wf_path = Path(str(profile.get("workflow_path", "")))
+            wf_path_str = str(profile.get("workflow_path") or "").strip()
+            if not wf_path_str:
+                return f"Workflow [{wf_name}] has no workflow_path configured."
+            wf_path = Path(wf_path_str)
             if not wf_path.exists():
                 return f"The JSON file for workflow [{wf_name}] does not exist: {wf_path}"
 

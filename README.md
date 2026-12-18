@@ -125,7 +125,7 @@ Click the **gear icon (Settings / Valves)** next to any installed tool or functi
 
 | Plugin | Setting | Default | Priority | Purpose |
 | --- | --- | --- | --- | --- |
-| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | `{}` | **⚠️ Required** | Workflow profile JSON (paste and customize Template A or B in Step 4 below). |
+| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | Fill-in-the-blank INI template | **⚠️ Required** | Workflow profiles in simple `key = value` INI format (or legacy JSON starting with `{`); see Step 4 below. |
 |  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI URL reachable from the Open WebUI container. |
 |  | `LORA_DIR` | `/loras` | **🔍 Check** | Mounted LoRA root directory inside the container. |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 Check** | Mounted ComfyUI output directory inside the container. |
@@ -169,7 +169,7 @@ The filter checks `num_ctx` in the active request and model settings. If your Op
 
 > **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` JSON for you.
 
-When you first import `comfyui_image_generator.py`, `WORKFLOW_PROFILES` in its Settings defaults to `{}`. **You must add at least one workflow profile before generating images.**
+When you first import `comfyui_image_generator.py`, `WORKFLOW_PROFILES` in its Settings comes pre-filled with a **blank INI template** (no JSON braces or quotes needed). **Fill in at least `workflow_path` and `positive_node_id` before generating images.** Legacy JSON format starting with `{` is also still fully supported.
 
 #### 1. Show Node IDs on Canvas & Export API-Format Workflow
 
@@ -196,104 +196,65 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 | **Load Image** (`LoadImage`) | `load_image_node_id` | Required only for reference / `img2img` workflows (e.g., `"12"`). |
 | **Model / CLIP / VAE Loaders** (`UNETLoader`, `CheckpointLoaderSimple`, `CLIPLoader`, `DualCLIPLoader`, `VAELoader`) | `load_model`, `load_clip`, `load_vae` | Optional; manually override model weight paths in `WORKFLOW_PROFILES` (`{"node_id": "12", "model_path": "ZImageBase/model.safetensors"}`) with pre-flight path validation and clear error diagnostics. |
 
-#### 3. Paste a Template into `WORKFLOW_PROFILES` and Replace the Node IDs
+#### 3. Fill in the INI Template in `WORKFLOW_PROFILES`
 
-> **Important**: Both templates below are **strict, valid JSON** (no comments). Copy and paste directly into the `WORKFLOW_PROFILES` field in Open WebUI Settings and replace the paths and node IDs with yours—do not put `//` comments inside the JSON.
+> **Zero-JSON format**: `WORKFLOW_PROFILES` supports a simple `key = value` INI format with `#` full-line comments and one `[section]` per workflow. Blank optional fields are ignored automatically. (Legacy strict JSON starting with `{` is still supported—just don't mix `//` comments inside JSON.)
 
 **Template A: Minimal Single-Workflow Config (Recommended for Beginners)**
 
-```json
-{
-  "default": {
-    "desc": "Default text-to-image workflow",
-    "workflow_path": "/workflows/txt2img_api.json",
-    "positive_node_id": "6",
-    "positive_input_key": "text",
-    "latent_node_id": "5",
-    "output_node_whitelist": "9",
-    "ksampler_nodes": {
-      "base": {
-        "node_id": "3",
-        "desc": "Main KSampler"
-      }
-    },
-    "lora_node_map": {
-      "*": {
-        "node_id": "10",
-        "desc": "Default LoRA loader"
-      }
-    }
-  }
-}
-
+```ini
+[default]
+desc = Default text-to-image workflow
+workflow_path = /workflows/txt2img_api.json
+positive_node_id = 6
+positive_input_key = text
+latent_node_id = 5
+output_node_whitelist = 9
+ksampler = base:3
+# Format: <folder_or_base_model>:<node_id> | optional description
+# Specify your LoRA folder or base model name (e.g. Flux/:10 or SDXL:10) so the model does not pick the wrong LoRA folder.
+# Use '*:10' only if every LoRA in LORA_DIR shares the same base model.
+lora = Flux/:10 | Flux LoRA loader
 ```
 
 **Template B: Multi-Workflow Config (Text-to-Image + Reference Image + Multi-Folder LoRA Routing)**
 
-```json
-{
-  "default": {
-    "desc": "Standard text-to-image workflow",
-    "workflow_path": "/workflows/txt2img_api.json",
-    "positive_node_id": "6",
-    "positive_input_key": "text",
-    "latent_node_id": "5",
-    "output_node_whitelist": "9",
-    "ksampler_nodes": {
-      "base": {
-        "node_id": "3",
-        "desc": "Main KSampler"
-      }
-    },
-    "lora_node_map": {
-      "wan2.2/high_noise/": {
-        "node_id": "10",
-        "desc": "Wan high-noise LoRA loader"
-      },
-      "Flux/": {
-        "node_id": "22",
-        "desc": "Flux LoRA loader"
-      },
-      "*": {
-        "node_id": "10",
-        "desc": "Fallback LoRA loader"
-      }
-    }
-  },
-  "img2img_ref": {
-    "desc": "Reference image editing workflow (requires an uploaded image)",
-    "workflow_path": "/workflows/img2img_api.json",
-    "positive_node_id": "6",
-    "positive_input_key": "text",
-    "load_image_node_id": "12",
-    "output_node_whitelist": "9",
-    "ksampler_nodes": {
-      "base": {
-        "node_id": "3",
-        "desc": "Img2Img KSampler"
-      }
-    },
-    "lora_node_map": {
-      "*": {
-        "node_id": "10",
-        "desc": "Default LoRA loader"
-      }
-    }
-  }
-}
+```ini
+[default]
+desc = Standard text-to-image workflow
+workflow_path = /workflows/txt2img_api.json
+positive_node_id = 6
+positive_input_key = text
+latent_node_id = 5
+output_node_whitelist = 9
+ksampler = base:3 | Main KSampler
+lora = wan2.2/high_noise/:10 | Wan high-noise LoRA loader
+lora = Flux/:22 | Flux LoRA loader
+# Optional model weight overrides (format: <node_id>:<relative_path>, or use '|' for DualCLIPLoader):
+# load_model = 12:ZImageBase/model.safetensors
+# load_clip = 11:clip_l.safetensors | t5xxl.safetensors
+# load_vae = 13:ae.safetensors
 
+[img2img_ref]
+desc = Reference image editing workflow (requires an uploaded image)
+workflow_path = /workflows/img2img_api.json
+positive_node_id = 6
+positive_input_key = text
+load_image_node_id = 12
+output_node_whitelist = 9
+ksampler = base:3 | Img2Img KSampler
+lora = SDXL/:10 | SDXL LoRA loader
 ```
 
 **Plain-English Guide to Key Names:**
 
-* **`"base"` inside `ksampler_nodes`**: This is just a **stage label** you pick for your sampler (not a model name, can be arbitrary). Keep `"base"` as-is for single-sampler workflows; if your workflow has two stages (such as base generation + high-res fix), you can add a second entry like `"hires"`.
-* **How to configure `lora_node_map`:**
-  * **Default (single LoRA loader in your workflow)**: Keep `"*"` as-is. It means **"send every selected LoRA to this one loader node."**
-  * **Advanced (multiple LoRA loaders in one workflow)**: Only replace `"*"` if a single workflow has separate loader nodes (for example, one loader for `Flux` and another for `SDXL`, or separate `high_noise` and `low_noise` loaders for `Wan2.2`):
-    1. **Use folder paths (most intuitive)**: Enter the subfolder path relative to `ComfyUI/models/loras/` (e.g., `"Flux/"` or `"wan2.2/high_noise/"`). Any LoRA inside that folder goes to the specified node (more specific subfolders take priority over parent folders).
-    2. **Use base model names (if you don't use folders)**: If all your LoRAs sit unsorted in the root folder, as long as you built the `lora_organizer` index, you can enter the base model name instead (e.g., `"Illustrious"` or `"Flux.1 D"`).
-    3. **Keep a `"*"` entry at the end** as a fallback so any unmatched LoRA still has a node to load into.
-* **Optional `load_model`, `load_clip`, `load_vae` overrides**: If you want one exported workflow JSON to drive different model/CLIP/VAE weights across profiles in `WORKFLOW_PROFILES`, add `"load_model"`, `"load_clip"`, or `"load_vae"` with `{"node_id": "<id>", "model_path": "<relative_path_in_comfyui>"}` (also supports `"input_key"`, `"paths": ["clip1", "clip2"]` for `DualCLIPLoader`, or a list of loader objects when a workflow uses multiple loaders). Before running, the tool validates node IDs, input keys, and live ComfyUI `/object_info` paths, returning exact correction hints if a path is malformed or moved.
+* **`ksampler`**: Accepts `base:3`, a bare node ID `3` (defaults to `base`), or multiple stages separated by commas or repeated lines (e.g., `base:3 | Main, hires:15 | HiRes`). `"base"` is just a stage label you pick—not a model name.
+* **`lora` (mapped to `lora_node_map`)**: Each entry **must** include its routing key in `<folder_or_base_model>:<node_id>` format (optional `| description` after it). Bare node IDs like `lora = 10` are rejected to prevent routing LoRAs from the wrong base model folder:
+  1. **Use folder paths (most intuitive)**: e.g., `Flux/:22` or `wan2.2/high_noise/:10` (relative to `ComfyUI/models/loras/`). Longer/more specific subfolders win over parent folders.
+  2. **Use base model names (if you don't use folders)**: If you built the `lora_organizer` index, you can write the indexed base model name (e.g., `Illustrious:10` or `Flux.1 D:22`).
+  3. **Use `*:10` only as an explicit fallback** (or when every LoRA in `LORA_DIR` shares one base model)—without `*`, LoRAs from other folders/base models are safely hidden and blocked from that workflow.
+* **Optional `load_model`, `load_clip`, `load_vae` overrides**: Use `<node_id>:<relative_path>` (or `<node_id>.<input_key>:<relative_path>`), separate multiple CLIPs with `|` (e.g., `11:clip_l.safetensors | t5xxl.safetensors`), and separate multiple loader nodes with commas or repeated lines. Before running, the tool validates node IDs, input keys, and live ComfyUI `/object_info` paths, returning exact correction hints if a path is malformed or moved.
+* **Legacy JSON format**: If `WORKFLOW_PROFILES` starts with `{`, it is parsed as the original JSON object format with 100% backward compatibility.
 
 #### Example Code (Not Recommended)
 
