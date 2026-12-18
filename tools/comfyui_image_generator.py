@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.5.0
+version: 1.5.1
 license: MIT
 """
 
@@ -54,9 +54,11 @@ _DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one [section] per ComfyUI API
 [default]
 desc = Default text-to-image workflow
 workflow_path =
+# Supports multiple nodes (e.g. '6, 7' with shared key, matching comma-separated keys, or '6.text, 7.prompt').
 positive_node_id =
 positive_input_key = text
 negative_node_id =
+negative_input_key = text
 latent_node_id =
 output_node_whitelist =
 ksampler = base:
@@ -64,7 +66,7 @@ ksampler = base:
 # Repeat the 'lora =' line for multiple loaders (use '*:<node_id>' only if all LoRAs share one base model).
 lora =
 load_image_node_id =
-# Optional model loader overrides (format: <node_id>:<relative_path>, or use '|' for DualCLIPLoader):
+# Optional model loader overrides (no quotes needed; format: <node_id>:<relative_path>, or '|' for DualCLIPLoader):
 load_model =
 load_clip =
 load_vae ="""
@@ -1066,8 +1068,69 @@ class Tools:
         return entries
 
     @staticmethod
+    def _strip_wrapping_quotes(value: str) -> str:
+        """Strip one matching pair of surrounding single or double quotes if present."""
+        text = str(value or "").strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+            return text[1:-1].strip()
+        return text
+
+    @classmethod
+    def _resolve_prompt_node_targets(
+        cls,
+        node_cfg: str,
+        key_cfg: Optional[str],
+        default_key: str = "text",
+        label: str = "positive",
+        wf_name: str = "",
+    ) -> List[Tuple[str, str]]:
+        """
+        Parse positive/negative node IDs and input key(s) into (node_id, input_key) pairs.
+        Supports:
+          - Single shared key: nodes='6, 7', keys='text' -> [('6','text'), ('7','text')]
+          - Positional 1-to-1 keys: nodes='6, 7', keys='text, prompt' -> [('6','text'), ('7','prompt')]
+          - Inline per-node keys: nodes='6.text, 7.prompt' -> [('6','text'), ('7','prompt')]
+        """
+        raw_nodes = [x.strip() for x in str(node_cfg or "").split(",") if x.strip()]
+        if not raw_nodes:
+            return []
+        keys = [
+            cls._strip_wrapping_quotes(k)
+            for k in str(key_cfg or "").split(",")
+            if k.strip()
+        ]
+        if len(keys) > 1 and len(keys) != len(raw_nodes):
+            raise ValueError(
+                f"Workflow [{wf_name}] {label}_input_key has {len(keys)} entries ({keys}), "
+                f"which does not match the {len(raw_nodes)} {label}_node_id entries ({raw_nodes}). "
+                f"Provide one shared key, matching comma-separated keys, or inline '<node_id>.<input_key>'."
+            )
+
+        targets: List[Tuple[str, str]] = []
+        for idx, raw_node in enumerate(raw_nodes):
+            if "." in raw_node:
+                nid_part, key_part = raw_node.split(".", 1)
+                nid = cls._strip_wrapping_quotes(nid_part)
+                ikey = cls._strip_wrapping_quotes(key_part)
+                if not nid or not ikey:
+                    raise ValueError(
+                        f"Invalid {label}_node_id entry {raw_node!r} in workflow [{wf_name}]: "
+                        "expected '<node_id>' or '<node_id>.<input_key>'."
+                    )
+            else:
+                nid = cls._strip_wrapping_quotes(raw_node)
+                if len(keys) == len(raw_nodes) and keys:
+                    ikey = keys[idx]
+                elif len(keys) == 1:
+                    ikey = keys[0]
+                else:
+                    ikey = default_key
+            targets.append((nid, ikey))
+        return targets
+
+    @classmethod
     def _parse_ini_loader_entries(
-        raw_val: str, section_name: str, raw_key: str
+        cls, raw_val: str, section_name: str, raw_key: str
     ) -> List[Dict[str, Any]]:
         specs: List[Dict[str, Any]] = []
         for chunk in raw_val.split(","):
@@ -1081,7 +1144,7 @@ class Tools:
                 )
             left, _, right = item.partition(":")
             left = left.strip()
-            right = right.strip()
+            right = cls._strip_wrapping_quotes(right)
             if not left:
                 raise ValueError(
                     f"Invalid '{raw_key}' entry {item!r} in WORKFLOW_PROFILES[{section_name}]: missing node ID before ':'."
@@ -1090,10 +1153,10 @@ class Tools:
                 continue
             if "." in left:
                 node_id, input_key = left.split(".", 1)
-                node_id = node_id.strip()
-                input_key = input_key.strip()
+                node_id = cls._strip_wrapping_quotes(node_id)
+                input_key = cls._strip_wrapping_quotes(input_key)
             else:
-                node_id = left
+                node_id = cls._strip_wrapping_quotes(left)
                 input_key = ""
             if not node_id:
                 raise ValueError(
@@ -1103,7 +1166,11 @@ class Tools:
             if input_key:
                 spec["input_key"] = input_key
             if "|" in right:
-                paths = [p.strip() for p in right.split("|") if p.strip()]
+                paths = [
+                    cls._strip_wrapping_quotes(p)
+                    for p in right.split("|")
+                    if cls._strip_wrapping_quotes(p)
+                ]
                 if not paths:
                     continue
                 spec["paths"] = paths
@@ -1176,6 +1243,8 @@ class Tools:
             profile = profiles[current_section]
             if norm_key in cls._INI_SIMPLE_KEY_ALIASES:
                 canon_key = cls._INI_SIMPLE_KEY_ALIASES[norm_key]
+                if canon_key == "workflow_path":
+                    val = cls._strip_wrapping_quotes(val)
                 if val:
                     profile[canon_key] = val
             elif norm_key in cls._INI_KSAMPLER_KEYS:
@@ -3370,13 +3439,20 @@ class Tools:
                 final_prompt = base_prompt
 
             # 1.5 Set the positive prompt on configured nodes.
-            pos_node_cfg = str(profile.get("positive_node_id", "")).strip()
-            pos_ids = [x.strip() for x in pos_node_cfg.split(",") if x.strip()]
-            if not pos_ids:
+            try:
+                pos_targets = self._resolve_prompt_node_targets(
+                    str(profile.get("positive_node_id", "")),
+                    profile.get("positive_input_key", "text"),
+                    default_key="text",
+                    label="positive",
+                    wf_name=wf_name,
+                )
+            except ValueError as e:
+                return str(e)
+            if not pos_targets:
                 return f"Workflow [{wf_name}] has no positive_node_id configured."
 
-            pos_key = str(profile.get("positive_input_key", "text")).strip()
-            for pid in pos_ids:
+            for pid, pos_key in pos_targets:
                 pos_node = base_workflow.get(pid)
                 if not pos_node or not isinstance(pos_node.get("inputs"), dict):
                     return f"Positive prompt node ID {pid} is missing from workflow [{wf_name}]."
@@ -3389,18 +3465,22 @@ class Tools:
                 pos_node["inputs"][pos_key] = final_prompt
 
             # 1.6 Set the negative prompt on configured nodes when negative_prompt is provided.
-            neg_node_cfg = str(profile.get("negative_node_id") or "").strip()
-            neg_ids = [x.strip() for x in neg_node_cfg.split(",") if x.strip()]
-            neg_key_raw = profile.get("negative_input_key")
-            neg_key = str(neg_key_raw).strip() if neg_key_raw is not None else ""
+            try:
+                neg_targets = self._resolve_prompt_node_targets(
+                    str(profile.get("negative_node_id") or ""),
+                    profile.get("negative_input_key"),
+                    default_key="text",
+                    label="negative",
+                    wf_name=wf_name,
+                )
+            except ValueError as e:
+                return str(e)
             used_negative_prompt: Optional[str] = None
             neg_ignored_notice = ""
 
-            if neg_ids:
-                if not neg_key:
-                    neg_key = "text"
+            if neg_targets:
                 existing_neg_values: List[str] = []
-                for nid in neg_ids:
+                for nid, neg_key in neg_targets:
                     neg_node = base_workflow.get(nid)
                     if not neg_node or not isinstance(neg_node.get("inputs"), dict):
                         return f"Negative prompt node ID {nid} is missing from workflow [{wf_name}]."

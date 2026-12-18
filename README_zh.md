@@ -208,6 +208,8 @@ desc = 默认文生图工作流
 workflow_path = /workflows/txt2img_api.json
 positive_node_id = 6
 positive_input_key = text
+negative_node_id =
+negative_input_key = text
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3
@@ -225,6 +227,8 @@ desc = 标准文生图工作流
 workflow_path = /workflows/txt2img_api.json
 positive_node_id = 6
 positive_input_key = text
+negative_node_id =
+negative_input_key = text
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3 | 主采样器
@@ -248,12 +252,13 @@ lora = SDXL/:10 | SDXL LoRA 加载器
 
 **配置项解释：**
 
+* **多节点 `positive_node_id` / `negative_node_id`**：支持三种写法——共用一个字段名（如 `6, 7` + `text`）、逗号分隔按顺序一一对应（如 `6, 7` + `text, prompt`），或直接写节点绑定字段名（如 `6.text, 7.prompt`）。
 * **`ksampler`**：支持 `base:3`、直接写数字 `3`（自动归为 `base`），或用逗号 / 重复多行配置多个阶段（如 `base:3 | 主采样, hires:15 | 高清放大`）。`"base"` 只是阶段外号，不是模型名。
 * **`lora`（对应 `lora_node_map`）怎么填？** 每条**必须**写成 `<文件夹或底模名>:<节点ID>`（可选在后面加 `| 说明`）；直接写裸数字 `lora = 10` 会被拒绝，以防模型挑错底模文件夹：
   1. **写文件夹路径（最直观）**：填 `ComfyUI/models/loras/` 下的子文件夹路径（如 `Flux/:22`、`wan2.2/high_noise/:10`），子文件夹优先级高于父文件夹。
   2. **写底模名字（没整理文件夹时用）**：只要跑过 `lora_organizer` 建了索引，可直接填底模名（如 `Illustrious:10`、`Flux.1 D:22`）。
   3. **慎用 `*:10`**：只有当 `LORA_DIR` 下全部 LoRA 都属于同一底模或确实需要兜底时才写 `*`；不写 `*` 时，其他底模的 LoRA 会被代码直接拦截屏蔽，更不容易选错。
-* **可选 `load_model` / `load_clip` / `load_vae` 手动权重路径控制**：格式为 `<节点ID>:<ComfyUI相对路径>`（也支持 `<节点ID>.<input_key>:<路径>`），`DualCLIPLoader` 可用 `|` 分隔多个路径（如 `11:clip_l.safetensors | t5xxl.safetensors`），多个加载节点用逗号或重复多行填写。执行前会自动对照 ComfyUI 节点列表校验节点 ID、字段名与权重路径，路径写错、带了多余前缀或被整理移动时都会返回明确修改建议。
+* **可选 `load_model` / `load_clip` / `load_vae` 手动权重路径控制**：格式为 `<节点ID>:<ComfyUI相对路径>`，**不需要加双引号**（也支持 `<节点ID>.<input_key>:<路径>`；若误加首尾 `"..."`/`'...'` 引号也会自动剥离）。`DualCLIPLoader` 可用 `|` 分隔多个路径（如 `11:clip_l.safetensors | t5xxl.safetensors`），多个加载节点用逗号或重复多行填写。执行前会自动对照 ComfyUI 节点列表校验节点 ID、字段名与权重路径，路径写错、带了多余前缀或被整理移动时都会返回明确修改建议。
 * **兼容旧版 JSON 格式**：如果 `WORKFLOW_PROFILES` 以 `{` 开头，仍按原有纯 JSON 格式解析，老用户无需迁移。
 
 #### 示例代码（不推荐）

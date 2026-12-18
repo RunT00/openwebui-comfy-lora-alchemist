@@ -208,6 +208,8 @@ desc = Default text-to-image workflow
 workflow_path = /workflows/txt2img_api.json
 positive_node_id = 6
 positive_input_key = text
+negative_node_id =
+negative_input_key = text
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3
@@ -225,6 +227,8 @@ desc = Standard text-to-image workflow
 workflow_path = /workflows/txt2img_api.json
 positive_node_id = 6
 positive_input_key = text
+negative_node_id =
+negative_input_key = text
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3 | Main KSampler
@@ -248,12 +252,13 @@ lora = SDXL/:10 | SDXL LoRA loader
 
 **Plain-English Guide to Key Names:**
 
+* **`positive_node_id` / `negative_node_id` with multiple nodes**: You can pass a single shared `*_input_key` (e.g., `6, 7` + `text`), matching comma-separated keys in order (e.g., `6, 7` + `text, prompt`), or inline `<node_id>.<input_key>` bindings (e.g., `6.text, 7.prompt`).
 * **`ksampler`**: Accepts `base:3`, a bare node ID `3` (defaults to `base`), or multiple stages separated by commas or repeated lines (e.g., `base:3 | Main, hires:15 | HiRes`). `"base"` is just a stage label you pick—not a model name.
 * **`lora` (mapped to `lora_node_map`)**: Each entry **must** include its routing key in `<folder_or_base_model>:<node_id>` format (optional `| description` after it). Bare node IDs like `lora = 10` are rejected to prevent routing LoRAs from the wrong base model folder:
   1. **Use folder paths (most intuitive)**: e.g., `Flux/:22` or `wan2.2/high_noise/:10` (relative to `ComfyUI/models/loras/`). Longer/more specific subfolders win over parent folders.
   2. **Use base model names (if you don't use folders)**: If you built the `lora_organizer` index, you can write the indexed base model name (e.g., `Illustrious:10` or `Flux.1 D:22`).
   3. **Use `*:10` only as an explicit fallback** (or when every LoRA in `LORA_DIR` shares one base model)—without `*`, LoRAs from other folders/base models are safely hidden and blocked from that workflow.
-* **Optional `load_model`, `load_clip`, `load_vae` overrides**: Use `<node_id>:<relative_path>` (or `<node_id>.<input_key>:<relative_path>`), separate multiple CLIPs with `|` (e.g., `11:clip_l.safetensors | t5xxl.safetensors`), and separate multiple loader nodes with commas or repeated lines. Before running, the tool validates node IDs, input keys, and live ComfyUI `/object_info` paths, returning exact correction hints if a path is malformed or moved.
+* **Optional `load_model`, `load_clip`, `load_vae` overrides**: Use `<node_id>:<relative_path>` without quotes (or `<node_id>.<input_key>:<relative_path>`; accidental outer `"..."`/`'...'` quotes on paths are stripped automatically). Separate multiple CLIPs with `|` (e.g., `11:clip_l.safetensors | t5xxl.safetensors`), and separate multiple loader nodes with commas or repeated lines. Before running, the tool validates node IDs, input keys, and live ComfyUI `/object_info` paths, returning exact correction hints if a path is malformed or moved.
 * **Legacy JSON format**: If `WORKFLOW_PROFILES` starts with `{`, it is parsed as the original JSON object format with 100% backward compatibility.
 
 #### Example Code (Not Recommended)
