@@ -65,7 +65,7 @@ if not exist "%CHECK_DIR%." (
 
 echo.
 set "INPUT_URL="
-set /p "INPUT_URL=请输入本地模型 API 地址 (直接回车默认 http://127.0.0.1:11434/v1): "
+set /p "INPUT_URL=请输入本地模型接口地址 (直接回车默认 http://127.0.0.1:11434/v1): "
 set "LLM_URL="
 if defined INPUT_URL set "LLM_URL=%INPUT_URL:"=%"
 if not defined LLM_URL set "LLM_URL=http://127.0.0.1:11434/v1"
@@ -80,9 +80,9 @@ if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
 echo.
 set "INPUT_CIVITAI_KEY="
 if defined CIVITAI_API_KEY (
-    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，直接回车保留当前配置，输入 CLEAR 清除): "
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，直接回车保留当前配置，输入 CLEAR 清除): "
 ) else (
-    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，用于拉取 NSFW 元数据，直接回车跳过): "
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，用于拉取受限/成人模型元数据，直接回车跳过): "
 )
 if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
 if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
@@ -102,12 +102,12 @@ echo ============================================================
 echo   修改配置（将保存至 workspace\user_config.bat）
 echo ============================================================
 echo   [1] LoRA 目录      : %LORA_DIR%
-echo   [2] 本地模型 API   : %LLM_URL%
+echo   [2] 本地模型接口   : %LLM_URL%
 echo   [3] 本地模型名称   : %LLM_MODEL%
 if defined CIVITAI_API_KEY (
-    echo   [4] Civitai Key    : 已配置
+    echo   [4] Civitai 密钥   : 已配置
 ) else (
-    echo   [4] Civitai Key    : 未配置 ^(可选^)
+    echo   [4] Civitai 密钥   : 未配置 ^(可选^)
 )
 echo   [5] 重新运行完整配置向导
 echo   [0] 返回主菜单
@@ -148,7 +148,7 @@ goto :settings_menu
 :edit_llm_url
 echo.
 set "INPUT_URL="
-set /p "INPUT_URL=请输入新的本地模型 API 地址 (直接回车保留 %LLM_URL%): "
+set /p "INPUT_URL=请输入新的本地模型接口地址 (直接回车保留 %LLM_URL%): "
 if defined INPUT_URL set "INPUT_URL=%INPUT_URL:"=%"
 if not defined INPUT_URL goto :settings_menu
 set "LLM_URL=%INPUT_URL%"
@@ -169,9 +169,9 @@ goto :settings_menu
 echo.
 set "INPUT_CIVITAI_KEY="
 if defined CIVITAI_API_KEY (
-    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，直接回车保留当前配置，输入 CLEAR 清除): "
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，直接回车保留当前配置，输入 CLEAR 清除): "
 ) else (
-    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API Key (可选，用于拉取 NSFW 元数据，直接回车跳过): "
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，用于拉取受限/成人模型元数据，直接回车跳过): "
 )
 if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
 if not defined INPUT_CIVITAI_KEY goto :settings_menu
@@ -194,16 +194,16 @@ echo   当前 LoRA 目录 : %LORA_DIR%
 echo   本地模型接口   : %LLM_URL% (%LLM_MODEL%)
 echo   Python 解释器  : %PYTHON_EXE%
 if defined CIVITAI_API_KEY (
-    echo   Civitai Key    : 已配置
+    echo   Civitai 密钥   : 已配置
 ) else (
-    echo   Civitai Key    : 未配置 ^(可选^)
+    echo   Civitai 密钥   : 未配置 ^(可选^)
 )
 echo ------------------------------------------------------------
 echo   [1] 生成 / 更新 LoRA 搭配索引 (默认模式：不改动任何文件夹，推荐)
 echo   [2] [可选] 预览文件夹自动归类方案 (仅查看规划，不移动文件)
 echo   [3] [可选] 执行物理移动，按分类重新整理文件夹
 echo   [4] 一键撤销上一次文件移动 (还原目录结构)
-echo   [5] 修改 LoRA 目录、本地模型或 Civitai API Key 配置
+echo   [5] 修改 LoRA 目录、本地模型或 Civitai 密钥配置
 echo   [0] 退出
 echo ============================================================
 echo.
@@ -233,7 +233,7 @@ if %errorlevel% neq 0 (
 echo.
 echo [完成] 原 LoRA 文件及目录结构均已保留。
 echo [Open WebUI] 镜像索引目标：%LORA_DIR%\.pairing_catalog.json
-echo 请检查上方 CLI 输出确认同步状态；同步成功后将此目录挂载到 /loras。
+echo 请检查上方命令行输出确认同步状态；同步成功后将此目录挂载到 /loras。
 echo 无需挂载 LoRA_Organizer/workspace。
 echo 镜像索引同步成功后，即可在 Open WebUI 生图工具中使用 LoRA。
 pause
