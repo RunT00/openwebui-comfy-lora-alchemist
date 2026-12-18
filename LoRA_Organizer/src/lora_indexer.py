@@ -26,6 +26,8 @@ CATALOG_AGGREGATION_PROMPT = ""
 SUPPORTED_LORA_EXTENSIONS = (".safetensors",)
 SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", ".png")
 EDGE_HASH_BYTES = 64 * 1024
+LLM_TEMPERATURE = 0.0
+LLM_SEED = 42
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
 WORKSPACE_DIR = ROOT_DIR / "workspace"
@@ -628,7 +630,8 @@ def _call_local_llm_json(
     """Send a chat completion request to the local LLM and parse its JSON object response."""
     req_body = json.dumps({
         "model": llm_model,
-        "temperature": 0.1,
+        "temperature": LLM_TEMPERATURE,
+        "seed": LLM_SEED,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -953,7 +956,8 @@ def _compute_source_fingerprint(
         "llm_config": {
             "model": llm_model,
             "lang": target_lang,
-            "temperature": 0.1,
+            "temperature": LLM_TEMPERATURE,
+            "seed": LLM_SEED,
             "response_format": "json_object",
         },
     }
@@ -1125,7 +1129,8 @@ def build_pairing_catalog(
         "llm_config": {
             "model": llm_model,
             "lang": target_lang,
-            "temperature": 0.1,
+            "temperature": LLM_TEMPERATURE,
+            "seed": LLM_SEED,
             "response_format": "json_object",
         },
     }
