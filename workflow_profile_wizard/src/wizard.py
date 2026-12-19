@@ -87,7 +87,8 @@ TEXT_EN = {
     "pick_multi_hint": "Enter number(s) separated by commas, '0' for none, or manual '<id>.<key>' [{default}]: ",
     "pick_single_hint": "Enter number, '0' for none, or manual node ID [{default}]: ",
     "pick_stage_alias": "  Stage alias for KSampler #{nid} ({cls}) [{default}]: ",
-    "pick_stage_desc": "  Optional description for #{nid} [{default}] (Enter to keep, 'b' to go back): ",
+    "pick_stage_desc": "  Optional note for #{nid} (Enter to skip, 'b' back): ",
+    "pick_stage_desc_default": "  Optional note for #{nid} (Enter to keep [{default}], 'b' back): ",
     "lora_node_info": "\n  LoRA Node #{nid} ({cls})",
     "lora_upstream": "    Upstream base model: {model}",
     "lora_existing": "    Existing lora_name folder: {folder}",
@@ -105,8 +106,8 @@ TEXT_EN = {
     "err_lora_bad_num": "  [Invalid] Number '{num}' is out of range (valid: 1-{max_num}, or 0 to skip).",
     "confirm_lora_wild": "  [Confirm] '*' routes ALL LoRAs to node #{nid}, even wrong base models. Are you sure? [y/N]: ",
     "confirm_lora_unknown": "  [Confirm] '{key}' was not found in scanned folders/base_models. Keep it anyway? [y/N]: ",
-    "ask_lora_desc": "  Note (optional, e.g. high-noise/low-noise; Enter to skip, 'b' back): ",
-    "ask_lora_desc_default": "  Note (optional; Enter to keep [{default}], 'b' back): ",
+    "ask_lora_desc": "  Optional note (e.g. high-noise/low-noise; Enter to skip, 'b' back): ",
+    "ask_lora_desc_default": "  Optional note (Enter to keep [{default}], 'b' back): ",
     "ask_include_loaders": "Enable model weight overrides in Valves? [{default}] ('b' to go back): ",
     "done_hdr": "\n================ Generated Profile Block ================",
     "done_ftr": "=========================================================",
@@ -164,7 +165,8 @@ TEXT_ZH = {
     "pick_multi_hint": "输入编号（逗号分隔）、0 表示不选，或直接填 '<id>.<key>' [{default}]: ",
     "pick_single_hint": "输入编号、0 表示不选，或直接填节点 ID [{default}]: ",
     "pick_stage_alias": "  采样器 #{nid} ({cls}) 的阶段外号 [{default}]: ",
-    "pick_stage_desc": "  #{nid} 的可选说明 [{default}]（直接回车保留，输入 'b' 回退）: ",
+    "pick_stage_desc": "  #{nid} 的可选备注（直接回车跳过，'b' 回退）: ",
+    "pick_stage_desc_default": "  #{nid} 的可选备注（回车保留 [{default}]，'b' 回退）: ",
     "lora_node_info": "\n  LoRA 节点 #{nid} ({cls})",
     "lora_upstream": "    上游连接的底模文件: {model}",
     "lora_existing": "    工作流里当前 LoRA 所在子目录: {folder}",
@@ -182,8 +184,8 @@ TEXT_ZH = {
     "err_lora_bad_num": "  [无效编号] '{num}' 超出范围（可选 1-{max_num}，或 0 跳过）。",
     "confirm_lora_wild": "  [二次确认] '*' 会把所有底模的 LoRA 都路由到节点 #{nid}，确定继续？[y/N]: ",
     "confirm_lora_unknown": "  [二次确认] 未在扫描结果中找到 '{key}'（可能是拼写错误），确定使用？[y/N]: ",
-    "ask_lora_desc": "  备注（选填，例如 高噪/低噪；直接回车跳过，'b' 回退）: ",
-    "ask_lora_desc_default": "  备注（选填；回车保留 [{default}]，'b' 回退）: ",
+    "ask_lora_desc": "  可选备注（例如 高噪/低噪；直接回车跳过，'b' 回退）: ",
+    "ask_lora_desc_default": "  可选备注（回车保留 [{default}]，'b' 回退）: ",
     "ask_include_loaders": "是否启用模型权重路径覆盖？[{default}]（输入 'b' 回退）: ",
     "done_hdr": "\n================ 已生成配置块 ================",
     "done_ftr": "==============================================",
@@ -1138,9 +1140,14 @@ def run_interactive(lang: str = "en") -> int:
                             s_idx -= 1
                             continue
                         try:
-                            sdesc = _ask(
-                                msg["pick_stage_desc"].format(nid=sm["node_id"], default=prev_sdesc)
-                            ).strip()
+                            sdesc_prompt = (
+                                msg["pick_stage_desc_default"].format(
+                                    nid=sm["node_id"], default=prev_sdesc
+                                )
+                                if prev_sdesc
+                                else msg["pick_stage_desc"].format(nid=sm["node_id"])
+                            )
+                            sdesc = _ask(sdesc_prompt).strip()
                         except _GoBack:
                             print(msg["going_back"])
                             continue
