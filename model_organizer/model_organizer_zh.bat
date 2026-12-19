@@ -263,7 +263,36 @@ goto :main_menu
 
 :step_verify
 cls
-echo 正在核对磁盘模型文件 SHA-256 与语义 Hash 是否有变更...
+echo ============================================================
+echo   校验本地模型完整性
+echo ============================================================
+echo   [1] 快速校验 (核对大小 + 修改时间 + 首尾64KB指纹 + 语义Hash) [默认]
+echo   [2] 全量 SHA-256 校验 (会完整读取几十GB权重文件，耗时较长)
+echo   [0] 返回主菜单
+echo ============================================================
+echo.
+set "VERIFY_MODE="
+set /p "VERIFY_MODE=请选择模式 [0-2，直接回车默认 1]: "
+if "%VERIFY_MODE%"=="0" goto :main_menu
+if "%VERIFY_MODE%"=="2" goto :step_verify_full
+if not defined VERIFY_MODE goto :step_verify_fast
+if "%VERIFY_MODE%"=="1" goto :step_verify_fast
+goto :step_verify
+
+:step_verify_fast
+cls
+echo 正在快速核对磁盘模型 (大小 + 修改时间 + 首尾64KB指纹 + 语义Hash)...
+echo ------------------------------------------------------------
+"%PYTHON_EXE%" src\cli.py verify --dir "%CLI_MODEL_DIR%" --fast
+echo ------------------------------------------------------------
+echo.
+pause
+goto :main_menu
+
+:step_verify_full
+cls
+echo 正在全量核对磁盘模型文件 SHA-256 与语义 Hash...
+echo （提示：将完整读取所有权重文件，大容量机械盘耗时较长）
 echo ------------------------------------------------------------
 "%PYTHON_EXE%" src\cli.py verify --dir "%CLI_MODEL_DIR%"
 echo ------------------------------------------------------------

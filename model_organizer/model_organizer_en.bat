@@ -264,7 +264,36 @@ goto :main_menu
 
 :step_verify
 cls
-echo Verifying on-disk SHA-256 and semantic hashes against the catalog...
+echo ============================================================
+echo   Verify Local Model Integrity
+echo ============================================================
+echo   [1] Fast Verify (size + mtime + first/last 64KB + semantic hash) [Default]
+echo   [2] Full SHA-256 Verify (reads entire multi-GB weight files)
+echo   [0] Back to Main Menu
+echo ============================================================
+echo.
+set "VERIFY_MODE="
+set /p "VERIFY_MODE=Choose mode [0-2, Enter=1]: "
+if "%VERIFY_MODE%"=="0" goto :main_menu
+if "%VERIFY_MODE%"=="2" goto :step_verify_full
+if not defined VERIFY_MODE goto :step_verify_fast
+if "%VERIFY_MODE%"=="1" goto :step_verify_fast
+goto :step_verify
+
+:step_verify_fast
+cls
+echo Running fast verification (size + mtime + edge SHA-256 + semantic hash)...
+echo ------------------------------------------------------------
+"%PYTHON_EXE%" src\cli.py verify --dir "%CLI_MODEL_DIR%" --fast
+echo ------------------------------------------------------------
+echo.
+pause
+goto :main_menu
+
+:step_verify_full
+cls
+echo Verifying full on-disk SHA-256 and semantic hashes against the catalog...
+echo (Note: this reads every full model weight file and may take a while.)
 echo ------------------------------------------------------------
 "%PYTHON_EXE%" src\cli.py verify --dir "%CLI_MODEL_DIR%"
 echo ------------------------------------------------------------

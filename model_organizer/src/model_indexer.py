@@ -1511,10 +1511,13 @@ def build_model_catalog(
 def verify_model_catalog(
     model_dir: str | Path,
     catalog_path: str | Path = WORKSPACE_DIR / "model_catalog.json",
+    fast: bool = False,
 ) -> dict[str, Any]:
     """
-    Verify all indexed diffusion models on disk against stored SHA-256 and semantic_hash values.
-    Reports missing, unindexed, weight-modified, and semantic-metadata-modified models.
+    Verify all indexed diffusion models on disk against stored hashes and semantic_hash values.
+    When fast=True, check size, mtime, first/last 64KB edge_sha256, and semantic_hash without
+    reading full multi-GB weights. Reports missing, unindexed, weight-modified, and
+    semantic-metadata-modified models.
     """
     root = Path(model_dir).resolve()
     cat_file = Path(catalog_path)
@@ -1549,17 +1552,45 @@ def verify_model_catalog(
             continue
 
         expected_sha = _normalize_sha256(entry.get("sha256"))
-        actual_sha = compute_sha256(model_path)
-        if expected_sha and actual_sha != expected_sha:
-            report["sha256_changed"].append(rel_path)
-            print(
-                f"[Weight Changed] {rel_path}: "
-                f"catalog={expected_sha[:12]}... disk={actual_sha[:12]}..."
+        if fast:
+            stat = model_path.stat()
+            expected_size = entry.get("size")
+            expected_mtime = entry.get("mtime")
+            expected_edge = _normalize_sha256(entry.get("edge_sha256"))
+            actual_edge = compute_edge_sha256(model_path)
+            size_mismatch = expected_size is not None and int(expected_size) != stat.st_size
+            mtime_mismatch = (
+                expected_mtime is not None
+                and abs(float(expected_mtime) - stat.st_mtime) > 1e-3
             )
-            continue
+            edge_mismatch = bool(expected_edge and actual_edge != expected_edge)
+            if size_mismatch or mtime_mismatch or edge_mismatch:
+                reasons: list[str] = []
+                if size_mismatch:
+                    reasons.append(f"size {expected_size} -> {stat.st_size}")
+                if mtime_mismatch:
+                    reasons.append("mtime changed")
+                if edge_mismatch:
+                    reasons.append(f"edge_sha256 {expected_edge[:12]}... -> {actual_edge[:12]}...")
+                report["sha256_changed"].append(rel_path)
+                print(f"[Fast Weight Changed] {rel_path}: {', '.join(reasons)}")
+                continue
+            if not expected_edge:
+                print(f"[Notice] {rel_path}: missing edge_sha256 in catalog; run full verify for weight integrity.")
+            sidecar_check_sha = expected_sha
+        else:
+            actual_sha = compute_sha256(model_path)
+            if expected_sha and actual_sha != expected_sha:
+                report["sha256_changed"].append(rel_path)
+                print(
+                    f"[Weight Changed] {rel_path}: "
+                    f"catalog={expected_sha[:12]}... disk={actual_sha[:12]}..."
+                )
+                continue
+            sidecar_check_sha = actual_sha
 
         header_meta = read_model_header(model_path)
-        raw_meta, sidecar_mismatch = read_existing_sidecar(model_path, actual_sha256=actual_sha)
+        raw_meta, sidecar_mismatch = read_existing_sidecar(model_path, actual_sha256=sidecar_check_sha)
         if sidecar_mismatch:
             report["semantic_changed"].append(rel_path)
             print(f"[Semantic/Sidecar Mismatch] {rel_path}: sidecar hash differs from file SHA-256")
@@ -1604,8 +1635,9 @@ def verify_model_catalog(
             report["unindexed_on_disk"].append(rel_path)
             print(f"[Unindexed] {rel_path}")
 
+    mode_label = "fast" if fast else "full"
     print(
-        f"\nVerification summary: ok={len(report['ok'])}, "
+        f"\nVerification summary ({mode_label}): ok={len(report['ok'])}, "
         f"sha256_changed={len(report['sha256_changed'])}, "
         f"semantic_changed={len(report['semantic_changed'])}, "
         f"missing={len(report['missing_on_disk'])}, "

@@ -124,6 +124,11 @@ def main() -> None:
     )
     p_verify.add_argument("--dir", required=True, help="Path to the ComfyUI models/diffusion_models directory")
     p_verify.add_argument("--catalog", default=DEFAULT_CATALOG, help="Path to the catalog file")
+    p_verify.add_argument(
+        "--fast",
+        action="store_true",
+        help="Fast check using size, mtime, edge SHA-256 (first/last 64KB), and semantic hash instead of full weights",
+    )
 
     # Subcommand 4: undo.
     p_undo = subparsers.add_parser(
@@ -156,7 +161,11 @@ def main() -> None:
             dry_run=not args.apply,
         )
     elif args.command == "verify":
-        report = verify_model_catalog(model_dir=args.dir, catalog_path=args.catalog)
+        report = verify_model_catalog(
+            model_dir=args.dir,
+            catalog_path=args.catalog,
+            fast=args.fast,
+        )
         if report["sha256_changed"] or report["semantic_changed"] or report["missing_on_disk"]:
             sys.exit(2)
     elif args.command == "undo":
