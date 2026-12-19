@@ -1580,6 +1580,9 @@ def verify_model_catalog(
                 }
             else:
                 raw_meta = header_meta
+        elif not raw_meta.get("notes") and header_meta.get("notes"):
+            raw_meta = dict(raw_meta)
+            raw_meta["notes"] = header_meta["notes"]
 
         expected_sem = _normalize_sha256(entry.get("semantic_hash"))
         card_base = str((entry.get("card") or {}).get("base_model") or "Unknown")
