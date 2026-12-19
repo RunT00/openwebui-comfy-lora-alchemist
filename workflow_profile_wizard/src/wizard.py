@@ -98,11 +98,17 @@ TEXT_EN = {
     "lora_opt_folder_tag": " [folder]",
     "lora_opt_both_tag": " [folder + base_model]",
     "lora_opt_subfolder_tag": " [subfolder]",
+    "lora_opt_current_tag": " [current folder]",
+    "lora_opt_has_sub_tag": " [+]",
     "lora_opt_existing_tag": " [current in workflow]",
     "lora_opt_matched_tag": " [recommended: matches upstream]",
-    "lora_toggle_sub_show": "  [s] Show depth-2 subfolders (currently hidden for safety)",
-    "lora_toggle_sub_hide": "  [s] Hide depth-2 subfolders",
-    "ask_lora_choice": "  Enter number(s) (comma-separated), manual prefix/base_model, 's' subfolders, '*' all, or '0' skip [{default}]: ",
+    "lora_cur_dir": "    Current folder: {path}",
+    "lora_hint_enter_sub": "  [s <num>] Open next level for a folder marked [+]",
+    "lora_hint_go_up": "  [u] Go up one folder level",
+    "ask_lora_choice": "  Enter number(s) (comma-separated), 's <num>' open subfolder, 'u' up, manual prefix, '*' all, or 0 skip [{default}]: ",
+    "err_lora_no_sub": "  [Info] Item #{num} ({key}) has no subfolders to open.",
+    "err_lora_need_sub_num": "  [Info] Specify which folder to open, e.g. 's 1'.",
+    "err_lora_at_root": "  [Info] Already at the root LoRA folder.",
     "err_lora_bad_num": "  [Invalid] Number '{num}' is out of range (valid: 1-{max_num}, or 0 to skip).",
     "confirm_lora_wild": "  [Confirm] '*' routes ALL LoRAs to node #{nid}, even wrong base models. Are you sure? [y/N]: ",
     "confirm_lora_unknown": "  [Confirm] '{key}' was not found in scanned folders/base_models. Keep it anyway? [y/N]: ",
@@ -175,12 +181,18 @@ TEXT_ZH = {
     "lora_opt_base_tag": " [索引底模名]",
     "lora_opt_folder_tag": " [顶层目录]",
     "lora_opt_both_tag": " [目录 + 索引底模]",
-    "lora_opt_subfolder_tag": " [二级子目录]",
+    "lora_opt_subfolder_tag": " [子目录]",
+    "lora_opt_current_tag": " [当前目录]",
+    "lora_opt_has_sub_tag": " [含子目录]",
     "lora_opt_existing_tag": " [当前工作流目录]",
     "lora_opt_matched_tag": " [推荐：匹配上游底模]",
-    "lora_toggle_sub_show": "  [s] 展开二级子目录（默认隐藏，防误选子分类）",
-    "lora_toggle_sub_hide": "  [s] 收起二级子目录",
-    "ask_lora_choice": "  输入编号（逗号分隔多选）、手填前缀/底模名、's' 展开子目录、'*' 全部，或 0 跳过 [{default}]: ",
+    "lora_cur_dir": "    当前目录: {path}",
+    "lora_hint_enter_sub": "  [s 编号] 仅展开该目录的下一层（如 s 1，限带 [含子目录] 的项）",
+    "lora_hint_go_up": "  [u] 返回上一层目录",
+    "ask_lora_choice": "  输入编号（逗号分隔多选）、's 编号' 进下一层、'u' 回上一层、手填前缀、'*' 全部，或 0 跳过 [{default}]: ",
+    "err_lora_no_sub": "  [提示] 编号 #{num}（{key}）下没有更深一层子目录。",
+    "err_lora_need_sub_num": "  [提示] 请指定要展开的目录编号，例如 's 1'。",
+    "err_lora_at_root": "  [提示] 已经在 LoRA 根目录，无法再往上返回。",
     "err_lora_bad_num": "  [无效编号] '{num}' 超出范围（可选 1-{max_num}，或 0 跳过）。",
     "confirm_lora_wild": "  [二次确认] '*' 会把所有底模的 LoRA 都路由到节点 #{nid}，确定继续？[y/N]: ",
     "confirm_lora_unknown": "  [二次确认] 未在扫描结果中找到 '{key}'（可能是拼写错误），确定使用？[y/N]: ",
@@ -466,7 +478,7 @@ def scan_workflow(workflow: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def scan_lora_directory(lora_dir: Path, max_depth: int = 2) -> Tuple[List[str], List[str]]:
+def scan_lora_directory(lora_dir: Path, max_depth: Optional[int] = None) -> Tuple[List[str], List[str]]:
     """Return (relative_subfolders_with_slash, indexed_base_model_names)."""
     folders: List[str] = []
     base_models = set()
@@ -482,7 +494,7 @@ def scan_lora_directory(lora_dir: Path, max_depth: int = 2) -> Tuple[List[str], 
         )
         if depth >= 1:
             folders.append(rel.as_posix().rstrip("/") + "/")
-        if depth >= max_depth:
+        if max_depth is not None and depth >= max_depth:
             dirs[:] = []
 
     for cat_name in (".pairing_catalog.json", "pairing_catalog.json"):
@@ -728,61 +740,102 @@ def _pick_lora_routes(
     prev_entries: Optional[List[Tuple[str, str, str]]] = None,
     has_prev: bool = False,
 ) -> List[Tuple[str, str, str]]:
-    top_folders = [f for f in folders if f.rstrip("/").count("/") == 0]
-    sub_folders = [f for f in folders if f.rstrip("/").count("/") >= 1]
-    known_lower = {f.lower() for f in folders} | {bm.lower() for bm in base_models}
+    def _norm_key(k: str) -> str:
+        return str(k or "").replace("\\", "/").strip("/").lower()
+
+    def _parent_dir(folder_key: str) -> str:
+        cleaned = str(folder_key or "").replace("\\", "/").strip("/")
+        if "/" not in cleaned:
+            return ""
+        return cleaned.rsplit("/", 1)[0] + "/"
+
+    norm_folders = sorted(
+        {str(f).replace("\\", "/").strip("/") + "/" for f in folders if str(f).strip("/")},
+        key=str.lower,
+    )
+    folder_depth_map = {f: f.rstrip("/").count("/") for f in norm_folders}
+    known_lower = {f.lower() for f in norm_folders} | {bm.lower() for bm in base_models}
     if item["lora_folder"]:
         known_lower.add(item["lora_folder"].lower())
 
+    def _direct_children(parent: str) -> List[str]:
+        if not parent:
+            return [f for f in norm_folders if folder_depth_map[f] == 0]
+        p_norm = parent.replace("\\", "/").strip("/") + "/"
+        p_depth = p_norm.rstrip("/").count("/")
+        p_low = p_norm.lower()
+        return [
+            f
+            for f in norm_folders
+            if folder_depth_map[f] == p_depth + 1 and f.lower().startswith(p_low)
+        ]
+
+    def _has_children(folder_key: str) -> bool:
+        return bool(_direct_children(folder_key))
+
     prev_keys = [e[0] for e in (prev_entries or []) if e]
     prev_desc = prev_entries[0][2] if prev_entries else ""
-    show_subs = any(k.lower() in {sf.lower() for sf in sub_folders} for k in prev_keys)
 
-    def _build_options() -> Tuple[List[Tuple[str, str]], bool]:
-        raw_opts: List[Tuple[str, str, bool]] = []
+    # Start inside the parent directory of the previously selected nested folder when stepping back.
+    current_dir = ""
+    if prev_keys:
+        first_pk = prev_keys[0]
+        if first_pk != "*" and "/" in first_pk.strip("/"):
+            cand_parent = _parent_dir(first_pk)
+            if cand_parent.lower() in {f.lower() for f in norm_folders}:
+                current_dir = cand_parent
+
+    base_models_norm = {_norm_key(bm) for bm in base_models}
+
+    def _build_options() -> Tuple[List[Tuple[str, str, bool]], bool]:
+        """Return ([(route_key, display_label, can_expand)], has_upstream_match)."""
+        if current_dir:
+            opts: List[Tuple[str, str, bool]] = [
+                (current_dir, current_dir + msg["lora_opt_current_tag"], False)
+            ]
+            for child in _direct_children(current_dir):
+                can_exp = _has_children(child)
+                tag = msg["lora_opt_subfolder_tag"] + (msg["lora_opt_has_sub_tag"] if can_exp else "")
+                opts.append((child, child + tag, can_exp))
+            return opts, False
+
+        raw_opts: List[Tuple[str, str, bool, bool]] = []
         seen: Dict[str, int] = {}
-        base_models_norm = {bm.strip("/").lower() for bm in base_models}
-
-        def _norm_key(k: str) -> str:
-            return str(k or "").replace("\\", "/").strip("/").lower()
-
         if item["lora_folder"]:
             nk = _norm_key(item["lora_folder"])
-            raw_opts.append(
-                (item["lora_folder"], item["lora_folder"] + msg["lora_opt_existing_tag"], True)
-            )
+            can_exp = _has_children(item["lora_folder"])
+            tag = msg["lora_opt_existing_tag"] + (msg["lora_opt_has_sub_tag"] if can_exp else "")
+            raw_opts.append((item["lora_folder"], item["lora_folder"] + tag, can_exp, True))
             seen[nk] = len(raw_opts) - 1
-        for f in top_folders:
+        for f in _direct_children(""):
             nk = _norm_key(f)
             if nk not in seen:
                 is_match = _upstream_matches_route(item["upstream_model"], f)
+                can_exp = _has_children(f)
                 base_tag = (
                     msg["lora_opt_both_tag"] if nk in base_models_norm else msg["lora_opt_folder_tag"]
                 )
-                tag = base_tag + (msg["lora_opt_matched_tag"] if is_match else "")
-                raw_opts.append((f, f + tag, is_match))
+                tag = (
+                    base_tag
+                    + (msg["lora_opt_matched_tag"] if is_match else "")
+                    + (msg["lora_opt_has_sub_tag"] if can_exp else "")
+                )
+                raw_opts.append((f, f + tag, can_exp, is_match))
                 seen[nk] = len(raw_opts) - 1
         for bm in base_models:
             nk = _norm_key(bm)
             if nk not in seen:
                 is_match = _upstream_matches_route(item["upstream_model"], bm)
                 tag = msg["lora_opt_base_tag"] + (msg["lora_opt_matched_tag"] if is_match else "")
-                raw_opts.append((bm, bm + tag, is_match))
+                raw_opts.append((bm, bm + tag, False, is_match))
                 seen[nk] = len(raw_opts) - 1
-        if show_subs:
-            for sf in sub_folders:
-                nk = _norm_key(sf)
-                if nk not in seen:
-                    raw_opts.append((sf, sf + msg["lora_opt_subfolder_tag"], False))
-                    seen[nk] = len(raw_opts) - 1
 
-        # Promote upstream-matched candidates to the top, preserving relative order.
-        matched_opts = [(k, lbl) for k, lbl, m in raw_opts if m]
-        other_opts = [(k, lbl) for k, lbl, m in raw_opts if not m]
+        matched_opts = [(k, lbl, exp) for k, lbl, exp, m in raw_opts if m]
+        other_opts = [(k, lbl, exp) for k, lbl, exp, m in raw_opts if not m]
         return matched_opts + other_opts, bool(matched_opts)
 
-    def _compute_default(options: List[Tuple[str, str]], has_match: bool) -> str:
-        if has_prev:
+    def _compute_default(options: List[Tuple[str, str, bool]], has_match: bool) -> str:
+        if has_prev and not current_dir:
             if not prev_keys:
                 return "0"
             mapped: List[str] = []
@@ -790,9 +843,20 @@ def _pick_lora_routes(
                 if pk == "*":
                     mapped.append("*")
                 else:
-                    idx = next((i for i, (val, _lbl) in enumerate(options, start=1) if val == pk), None)
+                    idx = next((i for i, (val, _lbl, _e) in enumerate(options, start=1) if val == pk), None)
                     mapped.append(str(idx) if idx is not None else pk)
             return ", ".join(mapped)
+        if has_prev and current_dir:
+            mapped = []
+            for pk in prev_keys:
+                idx = next((i for i, (val, _lbl, _e) in enumerate(options, start=1) if val == pk), None)
+                if idx is not None:
+                    mapped.append(str(idx))
+            if mapped:
+                return ", ".join(mapped)
+            return "1"
+        if current_dir:
+            return "1"
         return "1" if (item["lora_folder"] or has_match) else "0"
 
     user_default_override: Optional[str] = None
@@ -803,12 +867,16 @@ def _pick_lora_routes(
             print(msg["lora_upstream"].format(model=item["upstream_model"]))
         if item["lora_folder"]:
             print(msg["lora_existing"].format(folder=item["lora_folder"]))
+        if current_dir:
+            print(msg["lora_cur_dir"].format(path=current_dir))
 
         print(f"  [0] {msg['lora_opt_skip']}")
-        for idx, (_val, label) in enumerate(options, start=1):
+        for idx, (_val, label, _can_exp) in enumerate(options, start=1):
             print(f"  [{idx}] {label}")
-        if sub_folders:
-            print(msg["lora_toggle_sub_hide"] if show_subs else msg["lora_toggle_sub_show"])
+        if any(exp for _v, _l, exp in options):
+            print(msg["lora_hint_enter_sub"])
+        if current_dir:
+            print(msg["lora_hint_go_up"])
         print(f"  [*] {msg['lora_opt_wild']}")
 
         default_choice = (
@@ -819,10 +887,41 @@ def _pick_lora_routes(
         raw = _ask(msg["ask_lora_choice"].format(default=default_choice)).strip()
         if not raw:
             raw = default_choice
-        if raw.lower() == "s" and sub_folders:
-            show_subs = not show_subs
-            user_default_override = None
+
+        low_raw = raw.lower()
+        # Go up one directory level (distinct from 'b' which goes back to previous wizard step).
+        if low_raw in ("u", "up"):
+            if not current_dir:
+                print(msg["err_lora_at_root"])
+            else:
+                current_dir = _parent_dir(current_dir)
+                user_default_override = None
             continue
+
+        # Expand ONLY the next single level of a folder: 's <num>' or 's<num>'.
+        m_sub = re.fullmatch(r"s\s*(\d*)", low_raw)
+        if m_sub:
+            num_str = m_sub.group(1)
+            if not num_str:
+                expandable = [i for i, (_v, _l, exp) in enumerate(options, start=1) if exp]
+                if len(expandable) == 1:
+                    num = expandable[0]
+                else:
+                    print(msg["err_lora_need_sub_num"])
+                    continue
+            else:
+                num = int(num_str)
+            if 1 <= num <= len(options):
+                target_key, _lbl, can_exp = options[num - 1]
+                if can_exp:
+                    current_dir = target_key
+                    user_default_override = None
+                else:
+                    print(msg["err_lora_no_sub"].format(num=num, key=target_key))
+            else:
+                print(msg["err_lora_bad_num"].format(num=num, max_num=len(options)))
+            continue
+
         if raw == "0":
             return []
 
