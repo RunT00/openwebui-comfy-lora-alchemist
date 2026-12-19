@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.0.0
+version: 2.1.0
 license: MIT
 """
 
@@ -553,6 +553,10 @@ load_image_node_id =
 load_model =
 load_clip =
 load_vae =
+# Optional boolean switch overrides (format: <name>:<node_id>.<input_key>[=<true|false>] | optional desc)
+# Repeat the 'switch =' line for multiple boolean switch nodes.
+# e.g. 'switch = sd_upscale:999.boolean=true | SD Upscale (Ultimate SD Upscale)'
+switch =
 === end ==="""
 
 
@@ -620,7 +624,7 @@ class Tools:
         )
         WORKFLOW_PROFILES: str = Field(
             default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
-            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional load_model, load_clip, and load_vae overrides (<node_id>:<relative_path>).",
+            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional load_model, load_clip, load_vae overrides (<node_id>:<relative_path>) and boolean switch entries (<name>:<node_id>.<input_key>[=<true|false>] | optional desc).",
         )
 
     class UserValves(BaseModel):
@@ -1194,6 +1198,8 @@ class Tools:
                 lines.append(f"# load_vae = {v['node_id']}:{v['value']}")
         else:
             lines.append("# load_vae =")
+        lines.append("# Optional boolean switch nodes (one 'switch =' line per switch):")
+        lines.append("# switch = sd_upscale:999.boolean=true | Optional description")
         lines.append("=== end ===")
         return "\n".join(lines)
 
@@ -1863,6 +1869,7 @@ class Tools:
         "load_vae": "load_vae",
         "vae_loader": "load_vae",
     }
+    _INI_SWITCH_KEYS = {"switch", "switches", "switch_nodes"}
 
     @staticmethod
     def _parse_ini_ksampler_entries(
@@ -2041,6 +2048,319 @@ class Tools:
             specs.append(spec)
         return specs
 
+    @staticmethod
+    def _parse_bool_value(raw_val: Any, context: str = "") -> bool:
+        """Strictly parse a boolean value from bool, 0/1 int, or common true/false strings."""
+        ctx_suffix = f" ({context})" if context else ""
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, int) and raw_val in (0, 1):
+            return bool(raw_val)
+        if isinstance(raw_val, str):
+            low = raw_val.strip().lower()
+            if low in ("true", "yes", "on", "1"):
+                return True
+            if low in ("false", "no", "off", "0"):
+                return False
+        raise ValueError(
+            f"Invalid boolean value {raw_val!r}{ctx_suffix}. "
+            "Use true/false (also accepts yes/no, on/off, 1/0)."
+        )
+
+    @classmethod
+    def _parse_ini_switch_entries(
+        cls, raw_val: str, section_name: str, raw_key: str
+    ) -> Dict[str, Dict[str, Any]]:
+        """Parse one INI 'switch = <name>:<node_id>.<input_key>[=<true|false>] | optional desc' line."""
+        main_part, _, desc = raw_val.partition("|")
+        main_part = main_part.strip()
+        desc = desc.strip()
+        if not main_part:
+            return {}
+        if ":" not in main_part:
+            raise ValueError(
+                f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "expected '<name>:<node_id>.<input_key>[=<true|false>] | optional desc'."
+            )
+        switch_name, _, target_part = main_part.partition(":")
+        switch_name = cls._strip_wrapping_quotes(switch_name)
+        target_part = target_part.strip()
+        if not switch_name:
+            raise ValueError(
+                f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "switch name before ':' is empty."
+            )
+        default_val: Optional[bool] = None
+        if "=" in target_part:
+            node_ref, _, raw_default = target_part.partition("=")
+            node_ref = node_ref.strip()
+            raw_default = cls._strip_wrapping_quotes(raw_default)
+            if raw_default != "":
+                default_val = cls._parse_bool_value(
+                    raw_default,
+                    context=f"WORKFLOW_PROFILES[{section_name}].{switch_name}",
+                )
+        else:
+            node_ref = target_part
+        if "." not in node_ref:
+            raise ValueError(
+                f"Invalid '{raw_key}' target {node_ref!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "expected '<node_id>.<input_key>' (e.g. '999.boolean')."
+            )
+        node_id, _, input_key = node_ref.partition(".")
+        node_id = cls._strip_wrapping_quotes(node_id)
+        input_key = cls._strip_wrapping_quotes(input_key)
+        if not node_id or not input_key:
+            raise ValueError(
+                f"Invalid '{raw_key}' target {node_ref!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "both node_id and input_key are required (e.g. '999.boolean')."
+            )
+        entry: Dict[str, Any] = {
+            "node_id": node_id,
+            "input_key": input_key,
+        }
+        if default_val is not None:
+            entry["default"] = default_val
+        if desc:
+            entry["desc"] = desc
+        return {switch_name: entry}
+
+    @classmethod
+    def _parse_workflow_switches(
+        cls, raw_switches: Any, wf_name: str = ""
+    ) -> Dict[str, Dict[str, Any]]:
+        """Normalize workflow switch definitions from either INI or legacy JSON profile schema."""
+        if not raw_switches:
+            return {}
+        if isinstance(raw_switches, str):
+            raw_switches = raw_switches.strip()
+            if not raw_switches:
+                return {}
+            try:
+                raw_switches = json.loads(raw_switches)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"Invalid switches configuration in workflow [{wf_name}]: {e}"
+                )
+        if not isinstance(raw_switches, dict):
+            raise ValueError(
+                f"Switches configuration in workflow [{wf_name}] must be a mapping."
+            )
+        ctx_prefix = f"workflow [{wf_name}]" if wf_name else "workflow profile"
+        normalized: Dict[str, Dict[str, Any]] = {}
+        seen_lower: Dict[str, str] = {}
+        for raw_name, cfg in raw_switches.items():
+            name = str(raw_name or "").strip()
+            if not name:
+                continue
+            low = name.lower()
+            if low in seen_lower:
+                raise ValueError(
+                    f"Duplicate switch name '{name}' (conflicts with '{seen_lower[low]}') in {ctx_prefix}."
+                )
+            seen_lower[low] = name
+            if not isinstance(cfg, dict):
+                raise ValueError(
+                    f"Switch '{name}' in {ctx_prefix} must be a mapping with 'node_id' and 'input_key'."
+                )
+            node_id = str(cfg.get("node_id") or "").strip()
+            input_key = str(cfg.get("input_key") or "").strip()
+            if not node_id or not input_key:
+                raise ValueError(
+                    f"Switch '{name}' in {ctx_prefix} requires both 'node_id' and 'input_key'."
+                )
+            default_val: Optional[bool] = None
+            if "default" in cfg and cfg.get("default") is not None and str(cfg.get("default")).strip() != "":
+                default_val = cls._parse_bool_value(
+                    cfg.get("default"),
+                    context=f"{ctx_prefix} switch '{name}' default",
+                )
+            desc = str(cfg.get("desc") or cfg.get("description") or "").strip()
+            normalized[name] = {
+                "name": name,
+                "node_id": node_id,
+                "input_key": input_key,
+                "default": default_val,
+                "desc": desc,
+            }
+        return normalized
+
+    @classmethod
+    def _normalize_switch_overrides(
+        cls, raw_overrides: Any, wf_name: str = ""
+    ) -> Dict[str, bool]:
+        """Parse and normalize caller-supplied switch overrides into a {name: bool} dict."""
+        if raw_overrides is None:
+            return {}
+        if isinstance(raw_overrides, str):
+            text = raw_overrides.strip()
+            if not text:
+                return {}
+            try:
+                raw_overrides = json.loads(text)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"Invalid 'switches' argument (expected JSON object): {e}"
+                )
+        if not isinstance(raw_overrides, dict):
+            raise ValueError(
+                "The 'switches' argument must be a mapping like {\"face_detailer\": true}."
+            )
+        normalized: Dict[str, bool] = {}
+        seen_lower: Dict[str, str] = {}
+        for raw_key, raw_val in raw_overrides.items():
+            key = str(raw_key or "").strip()
+            if not key:
+                continue
+            low = key.lower()
+            if low in seen_lower:
+                raise ValueError(
+                    f"Duplicate switch override '{key}' (conflicts with '{seen_lower[low]}')."
+                )
+            seen_lower[low] = key
+            if raw_val is None:
+                continue
+            normalized[key] = cls._parse_bool_value(
+                raw_val,
+                context=f"switches[{key!r}]" + (f" in workflow [{wf_name}]" if wf_name else ""),
+            )
+        return normalized
+
+    @classmethod
+    def _inspect_workflow_switches(
+        cls, workflow: Optional[Dict[str, Any]], profile: Dict[str, Any], wf_name: str = ""
+    ) -> List[Dict[str, Any]]:
+        """Build a descriptive list of configured boolean switches for tool responses."""
+        switches_cfg = cls._parse_workflow_switches(profile.get("switches"), wf_name=wf_name)
+        if not switches_cfg:
+            return []
+        result: List[Dict[str, Any]] = []
+        for name, cfg in switches_cfg.items():
+            nid = cfg["node_id"]
+            ikey = cfg["input_key"]
+            entry: Dict[str, Any] = {
+                "name": name,
+                "node_id": nid,
+                "input_key": ikey,
+                "type": "bool",
+                "default": cfg["default"],
+            }
+            if cfg["desc"]:
+                entry["desc"] = cfg["desc"]
+            wf_val: Any = None
+            has_wf_val = False
+            if isinstance(workflow, dict):
+                node = workflow.get(nid)
+                inputs = node.get("inputs") if isinstance(node, dict) else None
+                if not isinstance(inputs, dict) or ikey not in inputs:
+                    entry["warning"] = (
+                        f"Node #{nid} input '{ikey}' was not found in the workflow JSON."
+                    )
+                else:
+                    wf_val = inputs.get(ikey)
+                    if isinstance(wf_val, bool):
+                        has_wf_val = True
+                        entry["workflow_value"] = wf_val
+                    else:
+                        entry["warning"] = (
+                            f"Node #{nid}.{ikey} is not a literal boolean "
+                            f"(found {type(wf_val).__name__}: {wf_val!r})."
+                        )
+            if cfg["default"] is not None:
+                entry["effective_default"] = cfg["default"]
+            elif has_wf_val:
+                entry["effective_default"] = wf_val
+            result.append(entry)
+        return result
+
+    @classmethod
+    def _apply_workflow_switches(
+        cls,
+        workflow: Dict[str, Any],
+        profile: Dict[str, Any],
+        wf_name: str,
+        overrides: Optional[Dict[str, bool]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Apply profile default switch states and per-call boolean overrides to the workflow copy."""
+        switches_cfg = cls._parse_workflow_switches(profile.get("switches"), wf_name=wf_name)
+        clean_overrides = overrides or {}
+        if not switches_cfg:
+            if clean_overrides:
+                raise ValueError(
+                    f"Workflow [{wf_name}] has no 'switch' entries configured in WORKFLOW_PROFILES, "
+                    f"cannot apply switches: {json.dumps(clean_overrides, ensure_ascii=False)}."
+                )
+            return []
+
+        lower_to_canon = {name.lower(): name for name in switches_cfg.keys()}
+        canon_overrides: Dict[str, bool] = {}
+        unknown_keys: List[str] = []
+        for req_name, req_val in clean_overrides.items():
+            matched = lower_to_canon.get(req_name.lower())
+            if not matched:
+                unknown_keys.append(req_name)
+            else:
+                canon_overrides[matched] = req_val
+        if unknown_keys:
+            avail = list(switches_cfg.keys())
+            raise ValueError(
+                f"Unknown switch name(s) {unknown_keys} for workflow [{wf_name}]. "
+                f"Available switches: {json.dumps(avail, ensure_ascii=False)}."
+            )
+
+        applied: List[Dict[str, Any]] = []
+        for name, cfg in switches_cfg.items():
+            nid = cfg["node_id"]
+            ikey = cfg["input_key"]
+            node = workflow.get(nid)
+            inputs = node.get("inputs") if isinstance(node, dict) else None
+            if not isinstance(inputs, dict):
+                raise ValueError(
+                    f"Switch '{name}' targets missing node ID {nid} in workflow [{wf_name}]."
+                )
+            if ikey not in inputs:
+                avail_keys = list(inputs.keys())
+                raise ValueError(
+                    f"Switch '{name}' targets missing input '{ikey}' on node {nid} in workflow [{wf_name}]. "
+                    f"Available fields: {avail_keys}."
+                )
+            orig_val = inputs[ikey]
+            if isinstance(orig_val, list):
+                raise ValueError(
+                    f"Switch '{name}' targets node {nid}.{ikey}, which is linked to another node "
+                    f"({orig_val!r}), not a literal boolean widget."
+                )
+            if not isinstance(orig_val, bool):
+                raise ValueError(
+                    f"Switch '{name}' targets node {nid}.{ikey}, expected a boolean value in workflow JSON, "
+                    f"got {type(orig_val).__name__} ({orig_val!r})."
+                )
+
+            if name in canon_overrides:
+                final_val = canon_overrides[name]
+                source = "arg"
+            elif cfg["default"] is not None:
+                final_val = cfg["default"]
+                source = "profile"
+            else:
+                final_val = orig_val
+                source = "workflow"
+
+            if source in ("arg", "profile"):
+                inputs[ikey] = final_val
+
+            applied.append(
+                {
+                    "name": name,
+                    "node_id": nid,
+                    "input_key": ikey,
+                    "value": final_val,
+                    "source": source,
+                    "changed": final_val != orig_val,
+                }
+            )
+        return applied
+
     @classmethod
     def _parse_ini_workflow_profiles(cls, raw_str: str) -> Dict[str, Dict[str, Any]]:
         """
@@ -2056,7 +2376,7 @@ class Tools:
         valid_keys_hint = ", ".join(
             sorted(
                 set(cls._INI_SIMPLE_KEY_ALIASES.keys())
-                | {"ksampler", "lora", "load_model", "load_clip", "load_vae"}
+                | {"ksampler", "lora", "load_model", "load_clip", "load_vae", "switch"}
             )
         )
 
@@ -2170,6 +2490,21 @@ class Tools:
                         loader_lists[current_section].setdefault(canon_role, []).extend(
                             parsed_specs
                         )
+            elif norm_key in cls._INI_SWITCH_KEYS:
+                if val:
+                    parsed_switch = cls._parse_ini_switch_entries(
+                        val, current_section, raw_key.strip()
+                    )
+                    if parsed_switch:
+                        sw_map = profile.setdefault("switches", {})
+                        existing_lower = {k.lower(): k for k in sw_map.keys()}
+                        for sw_name, sw_cfg in parsed_switch.items():
+                            if sw_name.lower() in existing_lower:
+                                raise ValueError(
+                                    f"Duplicate switch '{sw_name}' (conflicts with '{existing_lower[sw_name.lower()]}') "
+                                    f"in WORKFLOW_PROFILES[{current_section}] (line {line_no})."
+                                )
+                            sw_map[sw_name] = sw_cfg
             else:
                 raise ValueError(
                     f"Unknown field '{raw_key.strip()}' in WORKFLOW_PROFILES[{current_section}] (line {line_no}). "
@@ -3762,6 +4097,9 @@ class Tools:
             )
             route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
             configured_loaders = self._parse_model_loader_overrides(profile, wf_name=wf_name)
+            configured_switches_cfg = self._parse_workflow_switches(
+                profile.get("switches"), wf_name=wf_name
+            )
         except ValueError as e:
             return str(e)
 
@@ -3773,6 +4111,18 @@ class Tools:
             }
             if configured_loaders:
                 no_lora_payload["configured_model_loaders"] = configured_loaders
+            if configured_switches_cfg:
+                wf_json_tmp: Optional[Dict[str, Any]] = None
+                wf_path_str_tmp = str(profile.get("workflow_path") or "").strip()
+                wf_path_tmp = Path(wf_path_str_tmp) if wf_path_str_tmp else None
+                if wf_path_tmp is not None and wf_path_tmp.is_file():
+                    try:
+                        wf_json_tmp = json.loads(wf_path_tmp.read_text(encoding="utf-8"))
+                    except Exception:
+                        wf_json_tmp = None
+                no_lora_payload["workflow_switches"] = self._inspect_workflow_switches(
+                    wf_json_tmp, profile, wf_name=wf_name
+                )
             return json.dumps(no_lora_payload, ensure_ascii=False)
 
         if __event_emitter__:
@@ -4019,11 +4369,12 @@ class Tools:
             }
 
         sampler_info = {}
+        wf_json_inspect: Optional[Dict[str, Any]] = None
         if wf_path.exists():
             try:
-                wf_json_tmp = json.loads(wf_path.read_text(encoding="utf-8"))
+                wf_json_inspect = json.loads(wf_path.read_text(encoding="utf-8"))
                 sampler_info["workflow_samplers"] = self._inspect_workflow_samplers(
-                    wf_json_tmp, profile
+                    wf_json_inspect, profile
                 )
                 sampler_info["valid_sampler_options"] = await asyncio.to_thread(
                     self._get_ksampler_options
@@ -4034,6 +4385,10 @@ class Tools:
         payload["resolution_policy"] = self._build_resolution_policy_info()
         if configured_loaders:
             payload["configured_model_loaders"] = configured_loaders
+        if configured_switches_cfg:
+            payload["workflow_switches"] = self._inspect_workflow_switches(
+                wf_json_inspect, profile, wf_name=wf_name
+            )
 
         return json.dumps(payload, ensure_ascii=False)
 
@@ -4588,6 +4943,7 @@ class Tools:
         sampler_overrides: Optional[Dict[str, Any]] = None,
         negative_prompt: Optional[str] = None,
         verbatim: bool = False,
+        switches: Optional[Dict[str, Any]] = None,
         __user__: Optional[Dict[str, Any]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
@@ -4607,6 +4963,7 @@ class Tools:
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
         :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
         :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim while still auto-injecting missing LoRA trigger words into prompt only.
+        :param switches: Optional boolean switch overrides mapped by switch name from workflow_switches in list_local_loras (e.g. {"sd_upscale": false, "face_detailer": true}). Leave omitted (None) to use the defaults configured in WORKFLOW_PROFILES / workflow JSON.
         """
         if self._is_generating:
             return (
@@ -4619,6 +4976,7 @@ class Tools:
                 workflow_name, __user__
             )
             route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+            normalized_switches = self._normalize_switch_overrides(switches, wf_name=wf_name)
         except ValueError as e:
             return str(e)
 
@@ -4638,6 +4996,11 @@ class Tools:
 
         loras_sig = json.dumps(selected_loras or [], sort_keys=True, ensure_ascii=False)
         prompt_sig = prompt if verbatim else prompt.strip()
+        switches_sig = json.dumps(
+            {k.lower(): v for k, v in normalized_switches.items()},
+            sort_keys=True,
+            ensure_ascii=False,
+        )
         req_sig = (
             turn_key,
             wf_name,
@@ -4645,6 +5008,7 @@ class Tools:
             negative_prompt,
             bool(verbatim),
             loras_sig,
+            switches_sig,
         )
 
         if not allow_regenerate:
@@ -4692,6 +5056,15 @@ class Tools:
                     wf_path_str=wf_path_str,
                     reason=str(e),
                 )
+            try:
+                applied_switches = self._apply_workflow_switches(
+                    base_workflow,
+                    profile,
+                    wf_name,
+                    normalized_switches,
+                )
+            except ValueError as e:
+                return str(e)
             catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
 
             # 1. Inspect existing workflow LoRA slots and apply the selected LoRAs.
@@ -5587,12 +5960,19 @@ class Tools:
                 model_loader_suffix = (
                     f", Models: {'; '.join(loader_notes)}" if loader_notes else ""
                 )
+                switch_notes = [
+                    f"{sw['name']}={'true' if sw['value'] else 'false'} ({sw['source']})"
+                    for sw in applied_switches
+                ]
+                switches_suffix = (
+                    f", Switches: {', '.join(switch_notes)}" if switch_notes else ""
+                )
 
                 return (
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
                     f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, resolution: {resolution_summary}, pipeline: {' -> '.join(all_node_notes)}, "
                     f"verbatim: {bool(verbatim)}, used_prompt: {used_prompt_text}, used_negative_prompt: {used_neg_text}{neg_ignore_suffix}, "
-                    f"LoRAs: {lora_text}{trigger_note}{model_loader_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
+                    f"LoRAs: {lora_text}{trigger_note}{model_loader_suffix}{switches_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
                     f"otherwise do NOT call any more tools and reply directly to the user in the user's language to confirm completion."
                 )
