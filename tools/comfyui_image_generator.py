@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.1.0
+version: 2.2.0
 license: MIT
 """
 
@@ -608,15 +608,15 @@ class Tools:
         )
         RESOLUTION: str = Field(
             default="",
-            description="Optional fixed resolution (leave blank for dynamic/default sizing). Format: '832x1216' (applies globally; user can still override ratio/size in chat) or per-node fixed sizes like '5:832x1216, 18:1024x1024'. When non-empty, both MEGAPIXEL and ASPECT_RATIO are skipped. Aborts with an error if no matching writable resolution node exists.",
+            description="Optional fixed resolution (leave blank for dynamic/default sizing). Format: '832x1216' (global; user can still override ratio/size in chat) or per-node fixed sizes like '5:832x1216, 18:1024x1024'. Only a global 'WxH' skips MEGAPIXEL and ASPECT_RATIO for unpinned nodes; per-node 'id:WxH' only pins the named node(s). Aborts with an error if no matching writable resolution node exists.",
         )
         MEGAPIXEL: str = Field(
             default="",
-            description="Optional target megapixel budget (1024x1024 = 1.0 MP base), e.g. '1.0', '1.5', or '2.0'. Leave blank to disable. Automatically skipped whenever RESOLUTION is set. Combined with ASPECT_RATIO when set, or rescales model-chosen width/height (aligned to multiples of 16).",
+            description="Optional target megapixel budget (1024x1024 = 1.0 MP base), e.g. '1.0', '1.5', or '2.0'. Leave blank to disable. Skipped for unpinned nodes only when a global RESOLUTION is set. Combined with ASPECT_RATIO when set, or lets the model pick width/height freely (rescaled to target MP, aligned to multiples of 16).",
         )
         ASPECT_RATIO: str = Field(
             default="",
-            description="Optional aspect ratio as 'W:H' (e.g. '4:3', '16:9', '9:16', '2.35:1'; also accepts fullwidth '：' or '/'). Takes effect ONLY when RESOLUTION is blank AND MEGAPIXEL is set; otherwise skipped.",
+            description="Optional aspect ratio as 'W:H' (e.g. '4:3', '16:9', '9:16', '2.35:1'; also accepts fullwidth '：' or '/'). Active whenever no global RESOLUTION is set; combines with MEGAPIXEL when set, or uses the default 1.0 MP (1024x1024 base) when MEGAPIXEL is blank.",
         )
         AUTO_FREE_MEMORY: bool = Field(
             default=True,
@@ -3584,12 +3584,12 @@ class Tools:
         return items
 
     def _build_resolution_policy_info(self) -> Dict[str, Any]:
-        """Describe active RESOLUTION / MEGAPIXEL / ASPECT_RATIO settings for list_local_loras."""
+        """Describe active RESOLUTION / MEGAPIXEL / ASPECT_RATIO settings for list_local_loras and read_lora_recipe."""
         raw_res = getattr(self.valves, "RESOLUTION", "")
         raw_mp = getattr(self.valves, "MEGAPIXEL", "")
         raw_ar = getattr(self.valves, "ASPECT_RATIO", "")
         try:
-            global_res, per_node_res, res_configured = self._parse_resolution_valve(raw_res)
+            global_res, per_node_res, _ = self._parse_resolution_valve(raw_res)
         except ValueError as e:
             return {"mode": "invalid", "error": str(e)}
         try:
@@ -3601,58 +3601,70 @@ class Tools:
         except ValueError as e:
             return {"mode": "invalid", "error": str(e)}
 
-        if res_configured:
+        per_node_map = (
+            {nid: f"{wh[0]}x{wh[1]}" for nid, wh in per_node_res.items()}
+            if per_node_res
+            else None
+        )
+
+        if global_res is not None:
             info: Dict[str, Any] = {
                 "mode": "fixed_valve",
+                "resolution": f"{global_res[0]}x{global_res[1]}",
                 "megapixel_skipped": mp_val is not None,
                 "aspect_ratio_skipped": ar_val is not None,
                 "note": (
                     "Leave width and height omitted (None) by default so Valves.RESOLUTION applies. "
-                    "Only pass width/height if the user explicitly asks to change the aspect ratio or resolution."
+                    "Only pass BOTH width and height if the user explicitly asks to change the aspect ratio or resolution."
                 ),
             }
-            if global_res:
-                info["resolution"] = f"{global_res[0]}x{global_res[1]}"
-            if per_node_res:
-                info["per_node_resolutions"] = {
-                    nid: f"{wh[0]}x{wh[1]}" for nid, wh in per_node_res.items()
-                }
+            if per_node_map:
+                info["per_node_resolutions"] = per_node_map
             return info
 
         if mp_val is not None and ar_val is not None:
-            return {
+            info = {
                 "mode": "megapixel_with_ratio",
                 "megapixel": mp_val,
                 "aspect_ratio": ar_val[2],
                 "base_pixels_per_mp": "1024x1024",
                 "note": (
                     f"Leave width and height omitted (None) by default so Valves.MEGAPIXEL ({mp_val} MP) "
-                    f"and Valves.ASPECT_RATIO ({ar_val[2]}) apply. Only pass width/height if the user explicitly asks to change the ratio or size."
+                    f"and Valves.ASPECT_RATIO ({ar_val[2]}) apply. Only pass BOTH width and height if the user explicitly asks to change the ratio or size."
                 ),
             }
-
-        if mp_val is not None:
-            return {
+        elif mp_val is not None:
+            info = {
                 "mode": "megapixel",
                 "megapixel": mp_val,
                 "base_pixels_per_mp": "1024x1024",
                 "note": (
-                    f"Pass width/height to pick the best aspect ratio for the subject/scene; "
+                    f"Pass BOTH width and height to pick the best aspect ratio for the subject/scene; "
                     f"the tool automatically rescales them to ~{mp_val} MP (1024x1024 base, aligned to 16)."
                 ),
             }
+        elif ar_val is not None:
+            info = {
+                "mode": "aspect_ratio",
+                "aspect_ratio": ar_val[2],
+                "megapixel": 1.0,
+                "base_pixels_per_mp": "1024x1024",
+                "note": (
+                    f"Leave width and height omitted (None) by default so Valves.ASPECT_RATIO ({ar_val[2]}) "
+                    f"applies at the default 1.0 MP (1024x1024 base). Only pass BOTH width and height if the user explicitly asks to change the ratio or size."
+                ),
+            }
+        else:
+            info = {
+                "mode": "default",
+                "note": (
+                    "Leave width and height omitted (None) to preserve the workflow's existing latent node resolution, "
+                    "or pass BOTH width and height to match a requested aspect ratio/size."
+                ),
+            }
 
-        info = {
-            "mode": "default",
-            "resolution": f"{self._DEFAULT_BASE_WIDTH}x{self._DEFAULT_BASE_HEIGHT}",
-            "note": "Leave width/height omitted for 832x1216, or pass width/height to match the requested aspect ratio.",
-        }
-        if ar_val is not None:
-            info["aspect_ratio_skipped"] = True
-            info["note"] = (
-                "Valves.ASPECT_RATIO is ignored because Valves.MEGAPIXEL is blank. "
-                + info["note"]
-            )
+        if per_node_map:
+            info["per_node_resolutions"] = per_node_map
         return info
 
     def _apply_resolution_settings(
@@ -3699,54 +3711,61 @@ class Tools:
 
         arg_w = _clean_opt_dim(width, "width")
         arg_h = _clean_opt_dim(height, "height")
-        has_llm_size = (arg_w is not None) or (arg_h is not None)
+        if (arg_w is None) != (arg_h is None):
+            raise ValueError(
+                "Invalid resolution arguments: pass BOTH 'width' and 'height' together, or omit both."
+            )
+        has_llm_size = (arg_w is not None) and (arg_h is not None)
         has_pinned_profile = any(wh is not None for _, wh in profile_latents)
-        mp_skipped = bool(res_valve_configured and mp_valve is not None)
+        has_global_res = valve_global_res is not None
+        mp_skipped = bool(has_global_res and mp_valve is not None)
         ar_skipped_reason = ""
-        if ar_valve is not None:
-            if res_valve_configured:
-                ar_skipped_reason = "ASPECT_RATIO skipped because RESOLUTION is set"
-            elif mp_valve is None:
-                ar_skipped_reason = "ASPECT_RATIO skipped because MEGAPIXEL is blank"
-        ar_active = bool(ar_valve is not None and not res_valve_configured and mp_valve is not None)
+        if ar_valve is not None and has_global_res:
+            ar_skipped_reason = "ASPECT_RATIO skipped because global RESOLUTION is set"
+        ar_active = bool(ar_valve is not None and not has_global_res)
         strict_require = bool(
-            res_valve_configured or mp_valve is not None or has_pinned_profile or has_llm_size
+            res_valve_configured
+            or mp_valve is not None
+            or ar_valve is not None
+            or has_pinned_profile
+            or has_llm_size
         )
 
         # Determine dynamic (unpinned) target width/height.
-        if has_llm_size:
-            base_w = (
-                arg_w
-                if arg_w is not None
-                else (valve_global_res[0] if valve_global_res else self._DEFAULT_BASE_WIDTH)
-            )
-            base_h = (
-                arg_h
-                if arg_h is not None
-                else (valve_global_res[1] if valve_global_res else self._DEFAULT_BASE_HEIGHT)
-            )
-            if not res_valve_configured and mp_valve is not None:
-                dyn_w, dyn_h = self._rescale_to_megapixel(base_w, base_h, mp_valve)
+        keep_workflow_default = False
+        if has_llm_size and arg_w is not None and arg_h is not None:
+            if not has_global_res and mp_valve is not None:
+                dyn_w, dyn_h = self._rescale_to_megapixel(arg_w, arg_h, mp_valve)
                 dyn_source = f"megapixel:{mp_valve}MP"
             else:
-                dyn_w = self._align_dim_16(base_w, 64)
-                dyn_h = self._align_dim_16(base_h, 64)
-                dyn_source = "llm_override" if res_valve_configured else "llm"
-        elif res_valve_configured and valve_global_res is not None:
+                dyn_w = self._align_dim_16(arg_w, 64)
+                dyn_h = self._align_dim_16(arg_h, 64)
+                dyn_source = "llm_override" if has_global_res else "llm"
+            if ar_active and ar_valve is not None:
+                ar_skipped_reason = (
+                    f"ASPECT_RATIO ({ar_valve[2]}) overridden by requested width/height"
+                )
+        elif has_global_res and valve_global_res is not None:
             dyn_w = self._align_dim_16(valve_global_res[0], 64)
             dyn_h = self._align_dim_16(valve_global_res[1], 64)
             dyn_source = "valve"
-        elif ar_active and ar_valve is not None and mp_valve is not None:
-            dyn_w, dyn_h = self._rescale_to_megapixel(ar_valve[0], ar_valve[1], mp_valve)
-            dyn_source = f"megapixel:{mp_valve}MP@{ar_valve[2]}"
-        elif not res_valve_configured and mp_valve is not None:
+        elif ar_active and ar_valve is not None:
+            target_mp = mp_valve if mp_valve is not None else 1.0
+            dyn_w, dyn_h = self._rescale_to_megapixel(ar_valve[0], ar_valve[1], target_mp)
+            dyn_source = (
+                f"megapixel:{target_mp}MP@{ar_valve[2]}"
+                if mp_valve is not None
+                else f"aspect_ratio:{ar_valve[2]}@1.0MP"
+            )
+        elif not has_global_res and mp_valve is not None:
             dyn_w, dyn_h = self._rescale_to_megapixel(
                 self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT, mp_valve
             )
             dyn_source = f"megapixel:{mp_valve}MP"
         else:
+            keep_workflow_default = True
             dyn_w, dyn_h = self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT
-            dyn_source = "default"
+            dyn_source = "workflow_default"
 
         def _check_writable_wh_node(nid: str, context: str) -> Dict[str, Any]:
             node = workflow.get(nid)
@@ -3778,6 +3797,7 @@ class Tools:
         # 1) Explicit profile latent_node_id entries
         if profile_latents:
             for nid, prof_pinned_wh in profile_latents:
+                node_override = True
                 if nid in valve_per_node_res:
                     tw, th = self._align_dim_16(valve_per_node_res[nid][0], 64), self._align_dim_16(
                         valve_per_node_res[nid][1], 64
@@ -3791,18 +3811,23 @@ class Tools:
                 else:
                     tw, th = dyn_w, dyn_h
                     src = dyn_source
+                    node_override = not keep_workflow_default
 
                 try:
                     inputs = _check_writable_wh_node(
                         nid, f"WORKFLOW_PROFILES[{wf_name}].latent_node_id"
                     )
                 except ValueError:
-                    if strict_require:
+                    if strict_require and node_override:
                         raise
                     continue
 
-                inputs["width"] = tw
-                inputs["height"] = th
+                if node_override:
+                    inputs["width"] = tw
+                    inputs["height"] = th
+                else:
+                    tw = int(inputs["width"])
+                    th = int(inputs["height"])
                 if "batch_size" in inputs and isinstance(inputs["batch_size"], (int, float)):
                     inputs["batch_size"] = 1
                 applied_nodes.append({"node_id": nid, "width": tw, "height": th, "source": src})
@@ -3835,15 +3860,20 @@ class Tools:
                         and isinstance(inputs.get("width"), (int, float))
                         and isinstance(inputs.get("height"), (int, float))
                     ):
-                        inputs["width"] = dyn_w
-                        inputs["height"] = dyn_h
+                        if keep_workflow_default:
+                            tw = int(inputs["width"])
+                            th = int(inputs["height"])
+                        else:
+                            inputs["width"] = dyn_w
+                            inputs["height"] = dyn_h
+                            tw, th = dyn_w, dyn_h
                         if "batch_size" in inputs and isinstance(inputs["batch_size"], (int, float)):
                             inputs["batch_size"] = 1
                         applied_nodes.append(
                             {
                                 "node_id": nid_str,
-                                "width": dyn_w,
-                                "height": dyn_h,
+                                "width": tw,
+                                "height": th,
                                 "source": dyn_source,
                             }
                         )
@@ -3855,7 +3885,7 @@ class Tools:
                 reason_bits.append(f"RESOLUTION='{str(raw_res).strip()}'")
             if mp_valve is not None and not mp_skipped:
                 reason_bits.append(f"MEGAPIXEL='{mp_valve}'")
-            if ar_active and ar_valve is not None:
+            if ar_active and ar_valve is not None and not has_llm_size:
                 reason_bits.append(f"ASPECT_RATIO='{ar_valve[2]}'")
             if has_llm_size:
                 reason_bits.append(f"requested {dyn_w}x{dyn_h}")
@@ -3887,7 +3917,7 @@ class Tools:
             summary = f"{safe_w}x{safe_h} (workflow default; no latent node matched)"
 
         if mp_skipped:
-            summary = f"{summary}; MEGAPIXEL skipped because RESOLUTION is set"
+            summary = f"{summary}; MEGAPIXEL skipped because global RESOLUTION is set"
         if ar_skipped_reason:
             summary = f"{summary}; {ar_skipped_reason}"
 
@@ -4895,6 +4925,7 @@ class Tools:
             "recipe_title": recipe_data.get("title", source_filename),
             "base_model": recipe_data.get("base_model", ""),
             "active_workflow": wf_name,
+            "resolution_policy": self._build_resolution_policy_info(),
             "selected_loras_for_generate_image": selected_loras_for_gen,
             "detailed_loras": detailed_items,
             "all_trigger_words": list(dict.fromkeys(all_triggers)),
@@ -4953,8 +4984,8 @@ class Tools:
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
         Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
         :param prompt: Positive image prompt, including trigger words for all active LoRAs. When the user supplies a finished prompt or asks to use their prompt directly without rewriting, set verbatim=True and copy the positive prompt word-for-word (preserving exact English casing, punctuation, newlines, and weight syntax like (xxx:1.2) or [a:b:0.5]). When the user's input contains labeled positive/negative sections (e.g. Positive:/Negative:, 正向：/负向：, Prompt:/Neg:, Negative prompt:, or clearly separated prompt blocks), strip only the section labels and pass positive and negative parts separately into prompt and negative_prompt without mixing them.
-        :param width: Optional base image width in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.RESOLUTION or Valves.MEGAPIXEL / Valves.ASPECT_RATIO applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
-        :param height: Optional base image height in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.RESOLUTION or Valves.MEGAPIXEL / Valves.ASPECT_RATIO applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
+        :param width: Optional base image width in pixels (aligned to multiples of 16). Always pass BOTH width and height together or omit both. Leave omitted (None) by default so Valves.RESOLUTION, Valves.MEGAPIXEL / Valves.ASPECT_RATIO, or workflow defaults apply. Pass both when the user explicitly requests a resolution/aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
+        :param height: Optional base image height in pixels (aligned to multiples of 16). Always pass BOTH width and height together or omit both. Leave omitted (None) by default so Valves.RESOLUTION, Valves.MEGAPIXEL / Valves.ASPECT_RATIO, or workflow defaults apply. Pass both when the user explicitly requests a resolution/aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
