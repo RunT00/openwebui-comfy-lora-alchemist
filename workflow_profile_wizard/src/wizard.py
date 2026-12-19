@@ -64,7 +64,8 @@ TEXT_EN = {
     "info_lora_scan": "Found {folders} subfolder(s) and {bases} indexed base_model name(s).",
     "hdr_pos": "\n--- Positive Prompt Node(s) ---",
     "hdr_neg": "\n--- Negative Prompt Node(s) (optional) ---",
-    "hdr_latent": "\n--- Empty Latent Node (optional) ---",
+    "hdr_latent": "\n--- Empty Latent Node(s) (optional) ---",
+    "hint_latent": "  (Comma-separated for multiple, e.g. '1, 2'; or pin fixed WxH per node like '516:832x1216, 801:1024x1024')",
     "hdr_output": "\n--- Output Image Node(s) ---",
     "hdr_sampler": "\n--- KSampler Node(s) ---",
     "hdr_lora": "\n--- LoRA Loader Node(s) ---",
@@ -126,7 +127,8 @@ TEXT_ZH = {
     "info_lora_scan": "已扫描到 {folders} 个子文件夹，{bases} 个索引 base_model 名称。",
     "hdr_pos": "\n--- 正向提示词节点 ---",
     "hdr_neg": "\n--- 负面提示词节点（选填） ---",
-    "hdr_latent": "\n--- 空白潜空间 Latent 节点（选填） ---",
+    "hdr_latent": "\n--- 空白潜空间 Latent 节点（选填，支持多选） ---",
+    "hint_latent": "  （多个用逗号分隔，如 '1, 2'；也可按节点固定宽高，如 '516:832x1216, 801:1024x1024'）",
     "hdr_output": "\n--- 输出图像节点 ---",
     "hdr_sampler": "\n--- 采样器 KSampler 节点 ---",
     "hdr_lora": "\n--- LoRA 加载节点（防选错底模关键步骤） ---",
@@ -865,17 +867,19 @@ def run_interactive(lang: str = "en") -> int:
                 elif step == "latent":
                     assert c is not None
                     print(msg["hdr_latent"])
-                    prev_lat = [state["latent_id"]] if "latent_id" in state and state["latent_id"] else (
-                        [] if "latent_id" in state else None
-                    )
+                    print(msg["hint_latent"])
+                    if "latent_id" in state:
+                        prev_lat = [x.strip() for x in state["latent_id"].split(",") if x.strip()]
+                    else:
+                        prev_lat = None
                     lat_pick = _prompt_node_choice(
                         c["latents"],
                         msg,
-                        multi=False,
+                        multi=True,
                         default_first=bool(c["latents"]),
                         prev_ids=prev_lat,
                     )
-                    state["latent_id"] = lat_pick[0] if lat_pick else ""
+                    state["latent_id"] = ", ".join(lat_pick)
                     step_idx += 1
 
                 elif step == "output":
