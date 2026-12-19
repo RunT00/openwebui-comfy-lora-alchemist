@@ -35,7 +35,11 @@ SKIP_PROMPT_TRACE_CLASSES = {
 
 TEXT_EN = {
     "banner": "ComfyUI WORKFLOW_PROFILES Wizard (Zero-JSON Block Generator)",
+    "back_tip": "Tip: Type 'b' or 'back' at any step to return to the previous prompt (keeping your previous input as default).",
+    "at_first_step": "Already at the first step.",
+    "going_back": "<- Returned to previous step.",
     "ask_wf_json": "Paste or drag your ComfyUI API workflow JSON path: ",
+    "ask_wf_json_default": "Paste or drag your ComfyUI API workflow JSON path [{default}]: ",
     "err_file_missing": "[Error] File not found: {path}",
     "err_bad_json": "[Error] Failed to parse JSON: {err}",
     "err_not_api": (
@@ -63,7 +67,7 @@ TEXT_EN = {
     "pick_multi_hint": "Enter number(s) separated by commas, '0' for none, or manual '<id>.<key>' [{default}]: ",
     "pick_single_hint": "Enter number, '0' for none, or manual node ID [{default}]: ",
     "pick_stage_alias": "  Stage alias for KSampler #{nid} ({cls}) [{default}]: ",
-    "pick_stage_desc": "  Optional description for #{nid} (Enter to skip): ",
+    "pick_stage_desc": "  Optional description for #{nid} [{default}] (Enter to keep, 'b' to go back): ",
     "lora_node_info": "\n  LoRA Node #{nid} ({cls})",
     "lora_upstream": "    Upstream base model: {model}",
     "lora_existing": "    Existing lora_name folder: {folder}",
@@ -73,10 +77,11 @@ TEXT_EN = {
     "lora_opt_folder_tag": " [folder]",
     "lora_opt_existing_tag": " [current in workflow]",
     "ask_lora_choice": "  Choose number, or type a folder prefix (e.g. Flux/) / base_model name [{default}]: ",
-    "ask_lora_desc": "  Optional LoRA node description (Enter to skip): ",
-    "ask_include_loaders": "Uncomment detected load_model / load_clip / load_vae overrides? [y/N]: ",
+    "ask_lora_desc": "  Optional LoRA node description [{default}] (Enter to keep, 'b' to go back): ",
+    "ask_include_loaders": "Uncomment detected load_model / load_clip / load_vae overrides? [{default}] (y/N, 'b' to go back): ",
     "done_hdr": "\n================ Generated Profile Block ================",
     "done_ftr": "=========================================================",
+    "ask_save_confirm": "Save this block to file? [Y/n] ('b' to go back and edit): ",
     "saved_to": "Saved to: {path}",
     "copied_ok": "Copied to clipboard! Paste it directly into Open WebUI -> Tools -> comfyui_image_generator -> Valves -> WORKFLOW_PROFILES.",
     "ask_copy": "Copy this block to clipboard? [Y/n]: ",
@@ -86,7 +91,11 @@ TEXT_EN = {
 
 TEXT_ZH = {
     "banner": "ComfyUI WORKFLOW_PROFILES 可视化向导（零 JSON 填空块生成器）",
+    "back_tip": "提示：任意步骤输入 'b' 或 'back' 可回退到上一步（原填内容会保留为默认值）。",
+    "at_first_step": "已经是第一步，无法继续回退。",
+    "going_back": "<- 已回退到上一步。",
     "ask_wf_json": "请拖入或粘贴 ComfyUI 导出的 API 格式工作流 .json 路径: ",
+    "ask_wf_json_default": "请拖入或粘贴 ComfyUI 导出的 API 格式工作流 .json 路径 [{default}]: ",
     "err_file_missing": "[错误] 找不到文件: {path}",
     "err_bad_json": "[错误] JSON 解析失败: {err}",
     "err_not_api": (
@@ -113,7 +122,7 @@ TEXT_ZH = {
     "pick_multi_hint": "输入编号（逗号分隔）、0 表示不选，或直接填 '<id>.<key>' [{default}]: ",
     "pick_single_hint": "输入编号、0 表示不选，或直接填节点 ID [{default}]: ",
     "pick_stage_alias": "  采样器 #{nid} ({cls}) 的阶段外号 [{default}]: ",
-    "pick_stage_desc": "  #{nid} 的可选说明（直接回车跳过）: ",
+    "pick_stage_desc": "  #{nid} 的可选说明 [{default}]（直接回车保留，输入 'b' 回退）: ",
     "lora_node_info": "\n  LoRA 节点 #{nid} ({cls})",
     "lora_upstream": "    上游连接的底模文件: {model}",
     "lora_existing": "    工作流里当前 LoRA 所在子目录: {folder}",
@@ -123,10 +132,11 @@ TEXT_ZH = {
     "lora_opt_folder_tag": " [本地文件夹]",
     "lora_opt_existing_tag": " [当前工作流目录]",
     "ask_lora_choice": "  输入编号，或手填文件夹前缀（如 Flux/）/ 底模名 [{default}]: ",
-    "ask_lora_desc": "  可选节点说明（直接回车跳过）: ",
-    "ask_include_loaders": "是否取消注释自动检测到的 load_model / load_clip / load_vae 覆盖项？[y/N]: ",
+    "ask_lora_desc": "  可选节点说明 [{default}]（直接回车保留，输入 'b' 回退）: ",
+    "ask_include_loaders": "是否取消注释自动检测到的 load_model / load_clip / load_vae 覆盖项？[{default}]（y/N，输入 'b' 回退）: ",
     "done_hdr": "\n================ 已生成配置块 ================",
     "done_ftr": "==============================================",
+    "ask_save_confirm": "是否确认保存此配置块？[Y/n]（输入 'b' 可回退修改）: ",
     "saved_to": "已保存到: {path}",
     "copied_ok": "已复制到剪贴板！请直接粘贴进 Open WebUI -> 工具 -> comfyui_image_generator -> 设置 -> WORKFLOW_PROFILES。",
     "ask_copy": "是否复制到剪贴板？[Y/n]: ",
@@ -505,23 +515,46 @@ def _copy_to_clipboard(text: str) -> bool:
     return False
 
 
+BACK_COMMANDS = {"b", "back"}
+
+
+class _GoBack(Exception):
+    """Raised when the user requests to return to the previous wizard prompt."""
+
+
+def _ask(prompt: str, allow_back: bool = True) -> str:
+    raw = input(prompt)
+    if allow_back and raw.strip().lower() in BACK_COMMANDS:
+        raise _GoBack()
+    return raw
+
+
 def _prompt_multi_choice(
     prompt_candidates: List[Tuple[str, str, str]],
     msg: Dict[str, str],
     default_indices: List[int],
+    prev_entries: Optional[List[str]] = None,
 ) -> List[str]:
     if not prompt_candidates:
         print(msg["none_detected"])
-        raw = input(msg["pick_multi_hint"].format(default="0")).strip()
-        if not raw or raw == "0":
+        default_str = ", ".join(prev_entries) if prev_entries else "0"
+        raw = _ask(msg["pick_multi_hint"].format(default=default_str)).strip()
+        if not raw:
+            return list(prev_entries) if prev_entries is not None else []
+        if raw == "0":
             return []
         return [x.strip() for x in raw.split(",") if x.strip()]
 
     for idx, (nid, cls, key) in enumerate(prompt_candidates, start=1):
         print(f"  [{idx}] #{nid} ({cls}.{key})")
-    default_str = ",".join(str(i) for i in default_indices) if default_indices else "0"
-    raw = input(msg["pick_multi_hint"].format(default=default_str)).strip()
+    if prev_entries is not None:
+        default_str = ", ".join(prev_entries) if prev_entries else "0"
+    else:
+        default_str = ",".join(str(i) for i in default_indices) if default_indices else "0"
+    raw = _ask(msg["pick_multi_hint"].format(default=default_str)).strip()
     if not raw:
+        if prev_entries is not None:
+            return list(prev_entries)
         chosen = default_indices
         return [f"{prompt_candidates[i - 1][0]}.{prompt_candidates[i - 1][2]}" for i in chosen]
     if raw == "0":
@@ -544,21 +577,30 @@ def _prompt_node_choice(
     msg: Dict[str, str],
     multi: bool = False,
     default_first: bool = True,
+    prev_ids: Optional[List[str]] = None,
 ) -> List[str]:
     if not items:
         print(msg["none_detected"])
         hint_key = "pick_multi_hint" if multi else "pick_single_hint"
-        raw = input(msg[hint_key].format(default="0")).strip()
-        if not raw or raw == "0":
+        default_str = (", ".join(prev_ids) if prev_ids else "0") if prev_ids is not None else "0"
+        raw = _ask(msg[hint_key].format(default=default_str)).strip()
+        if not raw:
+            return list(prev_ids) if prev_ids is not None else []
+        if raw == "0":
             return []
         return [x.strip() for x in raw.split(",") if x.strip()] if multi else [raw]
 
     for idx, it in enumerate(items, start=1):
         print(f"  [{idx}] #{it['node_id']} ({it['class_type']})")
-    default_str = "1" if default_first else "0"
+    if prev_ids is not None:
+        default_str = ", ".join(prev_ids) if prev_ids else "0"
+    else:
+        default_str = "1" if default_first else "0"
     hint_key = "pick_multi_hint" if multi else "pick_single_hint"
-    raw = input(msg[hint_key].format(default=default_str)).strip()
+    raw = _ask(msg[hint_key].format(default=default_str)).strip()
     if not raw:
+        if prev_ids is not None:
+            return list(prev_ids)
         return [items[0]["node_id"]] if default_first else []
     if raw == "0":
         return []
@@ -583,6 +625,8 @@ def _pick_lora_route(
     folders: List[str],
     base_models: List[str],
     msg: Dict[str, str],
+    prev_entry: Optional[Tuple[str, str, str]] = None,
+    has_prev: bool = False,
 ) -> Optional[Tuple[str, str, str]]:
     print(msg["lora_node_info"].format(nid=item["node_id"], cls=item["class_type"]))
     if item["upstream_model"]:
@@ -611,24 +655,68 @@ def _pick_lora_route(
     print(f"  [{wild_idx}] {msg['lora_opt_wild']}")
 
     default_choice = "1" if item["lora_folder"] else "0"
-    raw = input(msg["ask_lora_choice"].format(default=default_choice)).strip()
-    if not raw:
-        raw = default_choice
-    if raw == "0":
-        return None
-    if raw.isdigit():
-        num = int(raw)
-        if 1 <= num <= len(options):
-            route_key = options[num - 1][0]
-        elif num == wild_idx:
-            route_key = "*"
+    if has_prev:
+        if prev_entry is None:
+            default_choice = "0"
         else:
-            route_key = raw
-    else:
-        route_key = strip_wrapping_quotes(raw)
+            prev_key = prev_entry[0]
+            if prev_key == "*":
+                default_choice = str(wild_idx)
+            else:
+                matched_idx = next(
+                    (i for i, (val, _lbl) in enumerate(options, start=1) if val == prev_key),
+                    None,
+                )
+                default_choice = str(matched_idx) if matched_idx is not None else prev_key
 
-    ldesc = input(msg["ask_lora_desc"]).strip()
-    return (route_key, item["node_id"], ldesc)
+    prev_desc = prev_entry[2] if prev_entry is not None else ""
+    while True:
+        raw = _ask(msg["ask_lora_choice"].format(default=default_choice)).strip()
+        if not raw:
+            raw = default_choice
+        if raw == "0":
+            return None
+        if raw.isdigit():
+            num = int(raw)
+            if 1 <= num <= len(options):
+                route_key = options[num - 1][0]
+            elif num == wild_idx:
+                route_key = "*"
+            else:
+                route_key = raw
+        else:
+            route_key = strip_wrapping_quotes(raw)
+
+        try:
+            ldesc = _ask(msg["ask_lora_desc"].format(default=prev_desc)).strip()
+        except _GoBack:
+            print(msg["going_back"])
+            default_choice = raw
+            continue
+        if not ldesc and prev_desc:
+            ldesc = prev_desc
+        return (route_key, item["node_id"], ldesc)
+
+
+def _prompt_lora_dir(msg: Dict[str, str], prev_raw: str = "") -> Tuple[str, List[str], List[str]]:
+    while True:
+        try:
+            raw = strip_wrapping_quotes(_ask(msg["ask_lora_dir"], allow_back=True))
+        except _GoBack:
+            print(msg["at_first_step"])
+            continue
+        if not raw and prev_raw:
+            raw = prev_raw
+        folders: List[str] = []
+        base_models: List[str] = []
+        if raw:
+            ldir = Path(raw)
+            if ldir.is_dir():
+                folders, base_models = scan_lora_directory(ldir)
+                print(msg["info_lora_scan"].format(folders=len(folders), bases=len(base_models)))
+            else:
+                print(msg["warn_lora_dir_missing"].format(path=ldir))
+        return (raw, folders, base_models)
 
 
 def run_interactive(lang: str = "en") -> int:
@@ -639,129 +727,317 @@ def run_interactive(lang: str = "en") -> int:
     print("=" * 60)
     print(f"  {msg['banner']}")
     print("=" * 60)
+    print(f"  {msg['back_tip']}")
     print()
 
-    lora_dir_raw = strip_wrapping_quotes(input(msg["ask_lora_dir"]))
-    folders: List[str] = []
-    base_models: List[str] = []
-    if lora_dir_raw:
-        ldir = Path(lora_dir_raw)
-        if ldir.is_dir():
-            folders, base_models = scan_lora_directory(ldir)
-            print(msg["info_lora_scan"].format(folders=len(folders), bases=len(base_models)))
-        else:
-            print(msg["warn_lora_dir_missing"].format(path=ldir))
+    lora_dir_raw, folders, base_models = _prompt_lora_dir(msg)
 
     while True:
-        print()
-        wf_raw = strip_wrapping_quotes(input(msg["ask_wf_json"]))
-        if not wf_raw:
-            continue
-        wf_path = Path(wf_raw)
-        if not wf_path.is_file():
-            print(msg["err_file_missing"].format(path=wf_path))
-            continue
-        try:
-            wf_data = json.loads(wf_path.read_text(encoding="utf-8"))
-        except Exception as e:
-            print(msg["err_bad_json"].format(err=e))
-            continue
+        # Per-workflow state so stepping back preserves previous inputs as defaults.
+        wf_path: Optional[Path] = None
+        c: Optional[Dict[str, Any]] = None
+        state: Dict[str, Any] = {}
+        sampler_slots: List[Optional[Tuple[str, str, str]]] = []
+        lora_slots: List[Tuple[bool, Optional[Tuple[str, str, str]]]] = []
 
-        if isinstance(wf_data, dict) and isinstance(wf_data.get("nodes"), list) and isinstance(wf_data.get("links"), list):
-            print(msg["err_not_api"])
-            continue
-        if not is_api_workflow(wf_data):
-            print(msg["err_empty_wf"])
-            continue
+        steps = [
+            "wf_json",
+            "profile_name",
+            "desc",
+            "container_path",
+            "positive",
+            "negative",
+            "latent",
+            "output",
+            "sampler",
+            "lora",
+            "load_image",
+            "loaders",
+            "confirm",
+        ]
+        step_idx = 0
+        saved_block = ""
 
-        c = scan_workflow(wf_data)
+        while step_idx < len(steps):
+            step = steps[step_idx]
+            try:
+                if step == "wf_json":
+                    print()
+                    prompt_txt = (
+                        msg["ask_wf_json_default"].format(default=str(wf_path))
+                        if wf_path is not None
+                        else msg["ask_wf_json"]
+                    )
+                    try:
+                        wf_raw = strip_wrapping_quotes(_ask(prompt_txt))
+                    except _GoBack:
+                        print(msg["going_back"])
+                        lora_dir_raw, folders, base_models = _prompt_lora_dir(msg, prev_raw=lora_dir_raw)
+                        continue
+                    if not wf_raw:
+                        if wf_path is not None and c is not None:
+                            step_idx += 1
+                        continue
+                    cand_path = Path(wf_raw)
+                    if not cand_path.is_file():
+                        print(msg["err_file_missing"].format(path=cand_path))
+                        continue
+                    try:
+                        wf_data = json.loads(cand_path.read_text(encoding="utf-8"))
+                    except Exception as e:
+                        print(msg["err_bad_json"].format(err=e))
+                        continue
+                    if (
+                        isinstance(wf_data, dict)
+                        and isinstance(wf_data.get("nodes"), list)
+                        and isinstance(wf_data.get("links"), list)
+                    ):
+                        print(msg["err_not_api"])
+                        continue
+                    if not is_api_workflow(wf_data):
+                        print(msg["err_empty_wf"])
+                        continue
+                    # Reset per-workflow answers only when switching to a different file.
+                    if wf_path is None or cand_path.resolve() != wf_path.resolve():
+                        state = {}
+                        c = scan_workflow(wf_data)
+                        sampler_slots = [None] * len(c["samplers"])
+                        lora_slots = [(False, None)] * len(c["loras"])
+                    wf_path = cand_path
+                    step_idx += 1
 
-        prof_name_raw = input(msg["ask_profile_name"].format(default="default")).strip()
-        prof_name = sanitize_profile_name(prof_name_raw or "default")
-        desc = input(msg["ask_desc"].format(default=msg["default_desc"])).strip() or msg["default_desc"]
-        default_container = f"/workflows/{wf_path.name}"
-        container_path = strip_wrapping_quotes(
-            input(msg["ask_container_path"].format(default=default_container))
-        ) or default_container
+                elif step == "profile_name":
+                    default_name = state.get("prof_name", "default")
+                    raw = _ask(msg["ask_profile_name"].format(default=default_name)).strip()
+                    state["prof_name"] = sanitize_profile_name(raw or default_name)
+                    step_idx += 1
 
-        print(msg["hdr_pos"])
-        all_prompts = c["positive"] + c["negative"] + c["other_prompts"]
-        pos_defaults = [1] if c["positive"] else []
-        pos_entries = _prompt_multi_choice(all_prompts, msg, pos_defaults)
+                elif step == "desc":
+                    default_desc = state.get("desc", msg["default_desc"])
+                    raw = _ask(msg["ask_desc"].format(default=default_desc)).strip()
+                    state["desc"] = raw or default_desc
+                    step_idx += 1
 
-        print(msg["hdr_neg"])
-        neg_pool = c["negative"] + c["other_prompts"] + c["positive"]
-        neg_defaults = [1] if c["negative"] else []
-        neg_entries = _prompt_multi_choice(neg_pool, msg, neg_defaults)
+                elif step == "container_path":
+                    assert wf_path is not None
+                    default_container = state.get("container_path", f"/workflows/{wf_path.name}")
+                    raw = strip_wrapping_quotes(
+                        _ask(msg["ask_container_path"].format(default=default_container))
+                    )
+                    state["container_path"] = raw or default_container
+                    step_idx += 1
 
-        print(msg["hdr_latent"])
-        lat_pick = _prompt_node_choice(c["latents"], msg, multi=False, default_first=bool(c["latents"]))
-        latent_id = lat_pick[0] if lat_pick else ""
+                elif step == "positive":
+                    assert c is not None
+                    print(msg["hdr_pos"])
+                    all_prompts = c["positive"] + c["negative"] + c["other_prompts"]
+                    pos_defaults = [1] if c["positive"] else []
+                    state["pos_entries"] = _prompt_multi_choice(
+                        all_prompts, msg, pos_defaults, prev_entries=state.get("pos_entries")
+                    )
+                    step_idx += 1
 
-        print(msg["hdr_output"])
-        output_ids = _prompt_node_choice(c["outputs"], msg, multi=True, default_first=bool(c["outputs"]))
+                elif step == "negative":
+                    assert c is not None
+                    print(msg["hdr_neg"])
+                    neg_pool = c["negative"] + c["other_prompts"] + c["positive"]
+                    neg_defaults = [1] if c["negative"] else []
+                    state["neg_entries"] = _prompt_multi_choice(
+                        neg_pool, msg, neg_defaults, prev_entries=state.get("neg_entries")
+                    )
+                    step_idx += 1
 
-        print(msg["hdr_sampler"])
-        sampler_entries: List[Tuple[str, str, str]] = []
-        if c["samplers"]:
-            for idx, sm in enumerate(c["samplers"]):
-                default_alias = "base" if idx == 0 else f"stage{idx + 1}"
-                alias = input(msg["pick_stage_alias"].format(nid=sm["node_id"], cls=sm["class_type"], default=default_alias)).strip() or default_alias
-                sdesc = input(msg["pick_stage_desc"].format(nid=sm["node_id"])).strip()
-                sampler_entries.append((alias, sm["node_id"], sdesc))
-        else:
-            print(msg["none_detected"])
+                elif step == "latent":
+                    assert c is not None
+                    print(msg["hdr_latent"])
+                    prev_lat = [state["latent_id"]] if "latent_id" in state and state["latent_id"] else (
+                        [] if "latent_id" in state else None
+                    )
+                    lat_pick = _prompt_node_choice(
+                        c["latents"],
+                        msg,
+                        multi=False,
+                        default_first=bool(c["latents"]),
+                        prev_ids=prev_lat,
+                    )
+                    state["latent_id"] = lat_pick[0] if lat_pick else ""
+                    step_idx += 1
 
-        print(msg["hdr_lora"])
-        lora_entries: List[Tuple[str, str, str]] = []
-        if c["loras"]:
-            for item in c["loras"]:
-                picked = _pick_lora_route(item, folders, base_models, msg)
-                if picked:
-                    lora_entries.append(picked)
-        else:
-            print(msg["none_detected"])
+                elif step == "output":
+                    assert c is not None
+                    print(msg["hdr_output"])
+                    state["output_ids"] = _prompt_node_choice(
+                        c["outputs"],
+                        msg,
+                        multi=True,
+                        default_first=bool(c["outputs"]),
+                        prev_ids=state.get("output_ids"),
+                    )
+                    step_idx += 1
 
-        print(msg["hdr_load_image"])
-        load_image_ids = _prompt_node_choice(c["load_images"], msg, multi=True, default_first=False)
+                elif step == "sampler":
+                    assert c is not None
+                    print(msg["hdr_sampler"])
+                    if not c["samplers"]:
+                        print(msg["none_detected"])
+                        step_idx += 1
+                        continue
+                    s_idx = 0
+                    while s_idx < len(c["samplers"]):
+                        sm = c["samplers"][s_idx]
+                        prev_sm = sampler_slots[s_idx]
+                        default_alias = (
+                            prev_sm[0]
+                            if prev_sm is not None
+                            else ("base" if s_idx == 0 else f"stage{s_idx + 1}")
+                        )
+                        prev_sdesc = prev_sm[2] if prev_sm is not None else ""
+                        try:
+                            alias = (
+                                _ask(
+                                    msg["pick_stage_alias"].format(
+                                        nid=sm["node_id"],
+                                        cls=sm["class_type"],
+                                        default=default_alias,
+                                    )
+                                ).strip()
+                                or default_alias
+                            )
+                        except _GoBack:
+                            if s_idx == 0:
+                                raise
+                            print(msg["going_back"])
+                            s_idx -= 1
+                            continue
+                        try:
+                            sdesc = _ask(
+                                msg["pick_stage_desc"].format(nid=sm["node_id"], default=prev_sdesc)
+                            ).strip()
+                        except _GoBack:
+                            print(msg["going_back"])
+                            continue
+                        if not sdesc and prev_sdesc:
+                            sdesc = prev_sdesc
+                        sampler_slots[s_idx] = (alias, sm["node_id"], sdesc)
+                        s_idx += 1
+                    step_idx += 1
 
-        include_loaders = False
-        if c["load_model"] or c["load_clip"] or c["load_vae"]:
-            print(msg["hdr_loaders"])
-            ans = input(msg["ask_include_loaders"]).strip().lower()
-            include_loaders = ans in ("y", "yes")
+                elif step == "lora":
+                    assert c is not None
+                    print(msg["hdr_lora"])
+                    if not c["loras"]:
+                        print(msg["none_detected"])
+                        step_idx += 1
+                        continue
+                    l_idx = 0
+                    while l_idx < len(c["loras"]):
+                        item = c["loras"][l_idx]
+                        has_prev, prev_ent = lora_slots[l_idx]
+                        try:
+                            picked = _pick_lora_route(
+                                item,
+                                folders,
+                                base_models,
+                                msg,
+                                prev_entry=prev_ent,
+                                has_prev=has_prev,
+                            )
+                        except _GoBack:
+                            if l_idx == 0:
+                                raise
+                            print(msg["going_back"])
+                            l_idx -= 1
+                            continue
+                        lora_slots[l_idx] = (True, picked)
+                        l_idx += 1
+                    step_idx += 1
 
-        block = build_profile_block(
-            profile_name=prof_name,
-            desc=desc,
-            workflow_path=container_path,
-            positive_entries=pos_entries,
-            negative_entries=neg_entries,
-            latent_id=latent_id,
-            output_ids=output_ids,
-            sampler_entries=sampler_entries,
-            lora_entries=lora_entries,
-            load_image_ids=load_image_ids,
-            load_model=c["load_model"],
-            load_clip=c["load_clip"],
-            load_vae=c["load_vae"],
-            include_loaders=include_loaders,
-        )
+                elif step == "load_image":
+                    assert c is not None
+                    print(msg["hdr_load_image"])
+                    state["load_image_ids"] = _prompt_node_choice(
+                        c["load_images"],
+                        msg,
+                        multi=True,
+                        default_first=False,
+                        prev_ids=state.get("load_image_ids"),
+                    )
+                    step_idx += 1
 
-        print(msg["done_hdr"])
-        print(block)
-        print(msg["done_ftr"])
+                elif step == "loaders":
+                    assert c is not None
+                    if not (c["load_model"] or c["load_clip"] or c["load_vae"]):
+                        state["include_loaders"] = False
+                        step_idx += 1
+                        continue
+                    print(msg["hdr_loaders"])
+                    default_yn = "Y/n" if state.get("include_loaders") else "y/N"
+                    ans = _ask(msg["ask_include_loaders"].format(default=default_yn)).strip().lower()
+                    if not ans:
+                        state["include_loaders"] = bool(state.get("include_loaders", False))
+                    else:
+                        state["include_loaders"] = ans in ("y", "yes")
+                    step_idx += 1
 
-        out_file = workspace_dir / f"{prof_name}.profile.txt"
-        out_file.write_text(block + "\n", encoding="utf-8")
-        print(msg["saved_to"].format(path=out_file))
+                elif step == "confirm":
+                    assert c is not None
+                    sampler_entries = [x for x in sampler_slots if x is not None]
+                    lora_entries = [ent for has_v, ent in lora_slots if has_v and ent is not None]
+                    block = build_profile_block(
+                        profile_name=state["prof_name"],
+                        desc=state["desc"],
+                        workflow_path=state["container_path"],
+                        positive_entries=state.get("pos_entries", []),
+                        negative_entries=state.get("neg_entries", []),
+                        latent_id=state.get("latent_id", ""),
+                        output_ids=state.get("output_ids", []),
+                        sampler_entries=sampler_entries,
+                        lora_entries=lora_entries,
+                        load_image_ids=state.get("load_image_ids", []),
+                        load_model=c["load_model"],
+                        load_clip=c["load_clip"],
+                        load_vae=c["load_vae"],
+                        include_loaders=bool(state.get("include_loaders", False)),
+                    )
+                    print(msg["done_hdr"])
+                    print(block)
+                    print(msg["done_ftr"])
+                    confirm = _ask(msg["ask_save_confirm"]).strip().lower()
+                    if confirm in ("n", "no"):
+                        # Skip saving, go directly to ask_another prompt.
+                        saved_block = ""
+                        step_idx += 1
+                        continue
+                    saved_block = block
+                    step_idx += 1
 
-        copy_ans = input(msg["ask_copy"]).strip().lower()
-        if copy_ans in ("", "y", "yes"):
-            if _copy_to_clipboard(block):
-                print(msg["copied_ok"])
-            else:
-                print(msg["copy_skipped"])
+            except _GoBack:
+                print(msg["going_back"])
+                step_idx = max(0, step_idx - 1)
+                # When stepping back, skip auto-skipped optional sections cleanly.
+                if c is not None:
+                    while step_idx > 0:
+                        prev_step = steps[step_idx]
+                        if prev_step == "loaders" and not (c["load_model"] or c["load_clip"] or c["load_vae"]):
+                            step_idx -= 1
+                        elif prev_step == "lora" and not c["loras"]:
+                            step_idx -= 1
+                        elif prev_step == "sampler" and not c["samplers"]:
+                            step_idx -= 1
+                        else:
+                            break
+
+        if saved_block:
+            out_file = workspace_dir / f"{state['prof_name']}.profile.txt"
+            out_file.write_text(saved_block + "\n", encoding="utf-8")
+            print(msg["saved_to"].format(path=out_file))
+
+            copy_ans = input(msg["ask_copy"]).strip().lower()
+            if copy_ans in ("", "y", "yes"):
+                if _copy_to_clipboard(saved_block):
+                    print(msg["copied_ok"])
+                else:
+                    print(msg["copy_skipped"])
 
         again = input(msg["ask_another"]).strip().lower()
         if again not in ("y", "yes"):
