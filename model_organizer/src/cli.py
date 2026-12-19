@@ -8,6 +8,9 @@ License: MIT
 import argparse
 import os
 import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 
 try:

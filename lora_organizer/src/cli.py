@@ -7,6 +7,10 @@ License: MIT
 
 import argparse
 import os
+import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 from lora_indexer import build_pairing_catalog, register_custom_base_model
 from lora_organizer import organize_loras, undo_organize

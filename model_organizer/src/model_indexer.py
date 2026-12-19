@@ -12,6 +12,10 @@ import json
 import os
 import re
 import struct
+import sys
+
+sys.dont_write_bytecode = True
+
 import time
 import urllib.error
 import urllib.request

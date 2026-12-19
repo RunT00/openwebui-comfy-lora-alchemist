@@ -8,6 +8,10 @@ License: MIT
 import json
 import re
 import shutil
+import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 from typing import Any
 

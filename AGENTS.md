@@ -1,7 +1,8 @@
 # Repository Instructions
 
 - Always respond in the same language the user uses (e.g., Simplified Chinese or English).
-- After modifying Python files, verify syntax with `python -m py_compile <file>` (or `python3 -m py_compile <file>` depending on the environment).
+- After modifying Python files, verify syntax with `python -m py_compile <file>` (or `python3 -m py_compile <file>` depending on the environment), then remove any newly created `__pycache__/` directory (since `py_compile` writes `.pyc` even when `-B` is set).
+- Prevent runtime `__pycache__/` generation in local scripts/modules (`config/src/`, `lora_organizer/src/`, `model_organizer/src/`, `workflow_profile_wizard/src/`) by setting `sys.dont_write_bytecode = True` before local imports and keeping `set "PYTHONDONTWRITEBYTECODE=1"` in `.bat` launchers; prefer `python -B` when running local Python commands/tests. Do **not** mutate `sys.dont_write_bytecode` inside Open WebUI plugin files (`tools/*.py`, `functions/*.py`), because they run inside the host Open WebUI server process.
 - Do not rename workflow JSON files or modify Docker / `compose.yaml` or unrelated features unless explicitly requested.
 - Prefer `str` (default `""`) for optional blank Open WebUI Valves fields to avoid UI validation errors when cleared.
 - Update both `README.md` and `README_zh.md` for any user-facing feature or Valve change.

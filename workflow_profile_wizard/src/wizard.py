@@ -17,6 +17,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
