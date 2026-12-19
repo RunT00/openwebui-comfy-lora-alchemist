@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-Interactive ComfyUI API Workflow -> WORKFLOW_PROFILES Wizard.
+workflow_profile_wizard - Interactive ComfyUI API workflow to WORKFLOW_PROFILES wizard
+Author: RunT00
+Repository: https://github.com/RunT00/openwebui-comfy-lora-alchemist
+License: MIT
+
 Stdlib-only helper that scans an exported ComfyUI API workflow JSON, traces
 upstream prompt and base-model links, optionally scans a local LoRA directory
 (and .pairing_catalog.json), and writes a ready-to-paste
