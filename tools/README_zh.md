@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | 提供 `clear_comfyui_memory` 方法，通过 `/free` 接口卸载空闲 ComfyUI 模型并释放显存。 | 依赖 `requests`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`COMFYUI_URL`、`UNLOAD_MODELS`、`FREE_MEMORY`。 |
 | [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.0.0`) | 提供 `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe` 和 `read_lora_recipe`，支持 ComfyUI 生图与 `.recipe.json` 配方流转。 | 依赖 `Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。**必须配置 `WORKFLOW_PROFILES`**（Valves；默认自带 `=== start ===` / `=== end ===` 填空模板，同时兼容 `{` 开头的标准 JSON，漏填/错填节点时会自动扫描 API JSON 并吐出填空草稿）；通过 WebSocket 实时推送 ComfyUI 总进度与当前采样节点百分比（排队/加载无步数时自动回退显示等待秒数）；支持 `SEED`、`RESOLUTION`（全局 `WxH` 或按节点 `id:WxH`，无匹配节点直接中止报错）、`MEGAPIXEL`（`1024x1024` 基准，`RESOLUTION` 非空时跳过）与 `ASPECT_RATIO`（`W:H` 格式，仅在 `RESOLUTION` 留空且 `MEGAPIXEL` 非空时生效）；支持在配置中通过 `load_model`、`load_clip`、`load_vae` 手动覆盖模型权重路径并提供路径错误诊断；支持通过 `AUTO_FREE_MEMORY` 在队列空闲时自动 `POST /free` 释放显存；存在时自动读取 `/loras/.pairing_catalog.json`（由 `lora_organizer` 生成）；支持 `UserValves.PREFERRED_WORKFLOW`。 |
-| [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.0.0`) | 提供 `inspect_image` 方法，检查生成图是否存在严重肢体/道具缺陷，并允许最多一次锁定种子的重试。 | 依赖 `requests`、`Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`api_url`、`model_name`（必填视觉模型 ID）、`api_key`、`max_image_side`（`1280`）。需配合 `comfyui_image_generator.py` 使用。 |
+| [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.1.0`) | 提供 `inspect_image` 方法，逐部位检查生成图的肢体扭曲、手部/肢体融合融化、异常模糊与道具缺陷，并允许最多一次锁定种子的重试。 | 依赖 `requests`、`Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`api_url`、`model_name`（必填视觉模型 ID）、`api_key`、`max_image_side`（`0` = 直送原图）、`strictness`（`balanced`）。自动剥离 `<think>` 块，解析失败返回 `SKIPPED` 而非假 `PASS`。需配合 `comfyui_image_generator.py` 使用。 |
 
 ## 参数设置速查表（Valves）
 
@@ -37,7 +37,8 @@
 | **`inspect_image.py`** | `api_url` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 建议核对** | 支持看图（Vision）的 OpenAI 兼容接口地址。 |
 |  | `model_name` | 空 | **🔍 建议核对** | 视觉模型的名称 ID（必填，否则无法自检图片）。 |
 |  | `api_key` | `EMPTY` | ⚪ 保持默认 | 接口密钥（本地模型留 `EMPTY` 即可）。 |
-|  | `max_image_side` | `1280` | ⚪ 保持默认 | 送检图片的最大边长缩放限制（像素）。 |
+|  | `max_image_side` | `0` | ⚪ 保持默认 | 送检图片的最大边长缩放限制（像素）；设为 `0` 直接发送原图不缩放、不有损重编码，正整数时等比缩放并按无损 PNG 发送。 |
+|  | `strictness` | `balanced` | ⚪ 保持默认 | 自检严格度：`lenient`（宽松保图，仅拦严重崩坏）、`balanced`（默认，拦截明显四肢扭曲、融化与融合模糊）、`strict`（严格，对局部手部/肢体瑕疵与模糊更敏感）。 |
 | **`clear_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | ComfyUI 服务地址。 |
 |  | `UNLOAD_MODELS` | `true` | ⚪ 保持默认 | 清理时是否卸载显存中当前加载的模型。 |
 |  | `FREE_MEMORY` | `true` | ⚪ 保持默认 | 清理时是否释放缓存显存与显存碎片。 |
