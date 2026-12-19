@@ -104,7 +104,8 @@ TEXT_EN = {
     "err_lora_bad_num": "  [Invalid] Number '{num}' is out of range (valid: 1-{max_num}, or 0 to skip).",
     "confirm_lora_wild": "  [Confirm] '*' routes ALL LoRAs to node #{nid}, even wrong base models. Are you sure? [y/N]: ",
     "confirm_lora_unknown": "  [Confirm] '{key}' was not found in scanned folders/base_models. Keep it anyway? [y/N]: ",
-    "ask_lora_desc": "  Optional label/note for this node shown as '| note' in config (e.g. high-noise) [{default}] (Enter to skip/keep, 'b' back): ",
+    "ask_lora_desc": "  Note (optional, e.g. high-noise/low-noise; Enter to skip, 'b' back): ",
+    "ask_lora_desc_default": "  Note (optional; Enter to keep [{default}], 'b' back): ",
     "ask_include_loaders": "Enable model weight overrides in Valves? [{default}] ('b' to go back): ",
     "done_hdr": "\n================ Generated Profile Block ================",
     "done_ftr": "=========================================================",
@@ -179,7 +180,8 @@ TEXT_ZH = {
     "err_lora_bad_num": "  [无效编号] '{num}' 超出范围（可选 1-{max_num}，或 0 跳过）。",
     "confirm_lora_wild": "  [二次确认] '*' 会把所有底模的 LoRA 都路由到节点 #{nid}，确定继续？[y/N]: ",
     "confirm_lora_unknown": "  [二次确认] 未在扫描结果中找到 '{key}'（可能是拼写错误），确定使用？[y/N]: ",
-    "ask_lora_desc": "  可选节点备注（写在配置 '| 备注' 后，供人与模型区分多节点，如 高噪/低噪）[{default}]（回车跳过/保留，'b' 回退）: ",
+    "ask_lora_desc": "  备注（选填，例如 高噪/低噪；直接回车跳过，'b' 回退）: ",
+    "ask_lora_desc_default": "  备注（选填；回车保留 [{default}]，'b' 回退）: ",
     "ask_include_loaders": "是否启用模型权重路径覆盖？[{default}]（输入 'b' 回退）: ",
     "done_hdr": "\n================ 已生成配置块 ================",
     "done_ftr": "==============================================",
@@ -848,7 +850,12 @@ def _pick_lora_routes(
             continue
 
         try:
-            ldesc = _ask(msg["ask_lora_desc"].format(default=prev_desc)).strip()
+            desc_prompt = (
+                msg["ask_lora_desc_default"].format(default=prev_desc)
+                if prev_desc
+                else msg["ask_lora_desc"]
+            )
+            ldesc = _ask(desc_prompt).strip()
         except _GoBack:
             print(msg["going_back"])
             user_default_override = raw
