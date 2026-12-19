@@ -119,18 +119,60 @@ def main() -> None:
         name = args.name.strip()
         raw_aliases = args.aliases.strip()
         if not name:
-            if args.lang == "zh":
-                name = input("请输入要新增的底模标准名称（如 Flux.3 / Wan2.3）: ").strip()
-                if not name:
-                    print("已取消。")
-                    return
-                raw_aliases = input("可选：输入额外简称/别名，逗号分隔（直接回车跳过）: ").strip()
+            is_zh = args.lang == "zh"
+            if is_zh:
+                print("提示：输入 'b' 或 'back' 可回退到上一步（原填内容保留为默认值）。")
             else:
-                name = input("Enter the new canonical base model name (e.g. Flux.3 / Wan2.3): ").strip()
-                if not name:
-                    print("Cancelled.")
-                    return
-                raw_aliases = input("Optional: comma-separated extra aliases (Enter to skip): ").strip()
+                print("Tip: Type 'b' or 'back' to return to the previous step (keeping your previous input as default).")
+            step = "name"
+            prev_name = ""
+            prev_aliases = raw_aliases
+            while True:
+                if step == "name":
+                    prompt = (
+                        f"请输入要新增的底模标准名称（如 Flux.3 / Wan2.3）[{prev_name}]: "
+                        if is_zh and prev_name
+                        else (
+                            "请输入要新增的底模标准名称（如 Flux.3 / Wan2.3）: "
+                            if is_zh
+                            else (
+                                f"Enter the new canonical base model name (e.g. Flux.3 / Wan2.3) [{prev_name}]: "
+                                if prev_name
+                                else "Enter the new canonical base model name (e.g. Flux.3 / Wan2.3): "
+                            )
+                        )
+                    )
+                    entered = input(prompt).strip()
+                    if entered.lower() in ("b", "back"):
+                        print("已经是第一步，无法继续回退。" if is_zh else "Already at the first step.")
+                        continue
+                    name = entered or prev_name
+                    if not name:
+                        print("已取消。" if is_zh else "Cancelled.")
+                        return
+                    prev_name = name
+                    step = "aliases"
+                else:
+                    prompt = (
+                        f"可选：输入额外简称/别名，逗号分隔 [{prev_aliases}]（回车保留，'b' 回退）: "
+                        if is_zh and prev_aliases
+                        else (
+                            "可选：输入额外简称/别名，逗号分隔（回车跳过，'b' 回退）: "
+                            if is_zh
+                            else (
+                                f"Optional: comma-separated extra aliases [{prev_aliases}] (Enter to keep, 'b' to go back): "
+                                if prev_aliases
+                                else "Optional: comma-separated extra aliases (Enter to skip, 'b' to go back): "
+                            )
+                        )
+                    )
+                    entered = input(prompt).strip()
+                    if entered.lower() in ("b", "back"):
+                        print("<- 已回退到上一步。" if is_zh else "<- Returned to previous step.")
+                        step = "name"
+                        continue
+                    raw_aliases = entered if entered else prev_aliases
+                    break
         extra = [a.strip() for a in raw_aliases.split(",") if a.strip()]
         target = register_custom_base_model(name, extra_aliases=extra)
         if args.lang == "zh":

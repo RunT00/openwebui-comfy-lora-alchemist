@@ -44,48 +44,83 @@ if exist "%CONFIG_FILE%" (
 cls
 echo ============================================================
 echo   First-Time Setup (Saved to workspace\user_config.bat)
+echo   Tip: Type 'b' or 'back' to return to the previous step.
 echo ============================================================
+
+:setup_step_dir
 echo.
 set "INPUT_DIR="
-set /p "INPUT_DIR=Paste or drag your ComfyUI [loras] folder path and press Enter: "
-if not defined INPUT_DIR goto :setup_wizard
+if defined LORA_DIR (
+    set /p "INPUT_DIR=Paste or drag your ComfyUI [loras] folder path (Enter to keep %LORA_DIR%): "
+) else (
+    set /p "INPUT_DIR=Paste or drag your ComfyUI [loras] folder path and press Enter: "
+)
+if not defined INPUT_DIR if defined LORA_DIR goto :setup_step_dir_check
+if not defined INPUT_DIR goto :setup_step_dir
 
-set "LORA_DIR=%INPUT_DIR:"=%"
-if not defined LORA_DIR goto :setup_wizard
+set "CLEAN_DIR=%INPUT_DIR:"=%"
+if /i "%CLEAN_DIR%"=="b" goto :setup_step_dir_first
+if /i "%CLEAN_DIR%"=="back" goto :setup_step_dir_first
+set "LORA_DIR=%CLEAN_DIR%"
+if not defined LORA_DIR goto :setup_step_dir
 if "%LORA_DIR:~-1%"=="\" if not "%LORA_DIR:~-2%"==":\" set "LORA_DIR=%LORA_DIR:~0,-1%"
-if not defined LORA_DIR goto :setup_wizard
+if not defined LORA_DIR goto :setup_step_dir
 
+:setup_step_dir_check
 set "CHECK_DIR=%LORA_DIR%"
 if not "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR%\"
 if not exist "%CHECK_DIR%." (
     echo.
     echo [Error] Directory not found: "%LORA_DIR%"
+    set "LORA_DIR="
     pause
-    goto :setup_wizard
+    goto :setup_step_dir
 )
+goto :setup_step_url
 
+:setup_step_dir_first
+echo Already at the first step.
+goto :setup_step_dir
+
+:setup_step_url
 echo.
 set "INPUT_URL="
-set /p "INPUT_URL=Local LLM API URL (Press Enter for default http://127.0.0.1:11434/v1): "
-set "LLM_URL="
-if defined INPUT_URL set "LLM_URL=%INPUT_URL:"=%"
+if defined LLM_URL (
+    set /p "INPUT_URL=Local LLM API URL (Enter to keep %LLM_URL%, 'b' to go back): "
+) else (
+    set /p "INPUT_URL=Local LLM API URL (Enter for http://127.0.0.1:11434/v1, 'b' to go back): "
+)
+if defined INPUT_URL set "INPUT_URL=%INPUT_URL:"=%"
+if /i "%INPUT_URL%"=="b" echo ^<- Returned to previous step. & goto :setup_step_dir
+if /i "%INPUT_URL%"=="back" echo ^<- Returned to previous step. & goto :setup_step_dir
+if defined INPUT_URL set "LLM_URL=%INPUT_URL%"
 if not defined LLM_URL set "LLM_URL=http://127.0.0.1:11434/v1"
 
+:setup_step_model
 echo.
 set "INPUT_MODEL="
-set /p "INPUT_MODEL=Local LLM Model Name (Press Enter for default qwen4-35b-a3b): "
-set "LLM_MODEL="
-if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL:"=%"
+if defined LLM_MODEL (
+    set /p "INPUT_MODEL=Local LLM Model Name (Enter to keep %LLM_MODEL%, 'b' to go back): "
+) else (
+    set /p "INPUT_MODEL=Local LLM Model Name (Enter for qwen4-35b-a3b, 'b' to go back): "
+)
+if defined INPUT_MODEL set "INPUT_MODEL=%INPUT_MODEL:"=%"
+if /i "%INPUT_MODEL%"=="b" echo ^<- Returned to previous step. & goto :setup_step_url
+if /i "%INPUT_MODEL%"=="back" echo ^<- Returned to previous step. & goto :setup_step_url
+if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL%"
 if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
 
+:setup_step_civitai
 echo.
 set "INPUT_CIVITAI_KEY="
 if defined CIVITAI_API_KEY (
-    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to keep current, or type CLEAR to remove): "
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to keep, CLEAR to remove, 'b' to go back): "
 ) else (
-    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, helps fetch NSFW metadata; press Enter to skip): "
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, helps fetch NSFW metadata; Enter to skip, 'b' to go back): "
 )
 if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if /i "%INPUT_CIVITAI_KEY%"=="b" echo ^<- Returned to previous step. & goto :setup_step_model
+if /i "%INPUT_CIVITAI_KEY%"=="back" echo ^<- Returned to previous step. & goto :setup_step_model
 if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY="
 ) else if defined INPUT_CIVITAI_KEY (

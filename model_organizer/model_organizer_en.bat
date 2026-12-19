@@ -44,54 +44,89 @@ if exist "%CONFIG_FILE%" (
 cls
 echo ============================================================
 echo   First-Time Setup (Saved to workspace\user_config.bat)
+echo   Tip: Type 'b' or 'back' to return to the previous step.
 echo ============================================================
+
+:setup_step_dir
 echo.
 set "INPUT_DIR="
-set /p "INPUT_DIR=Paste or drag your ComfyUI [diffusion_models] folder path and press Enter: "
-if not defined INPUT_DIR goto :setup_wizard
+if defined MODEL_DIR (
+    set /p "INPUT_DIR=Paste or drag your ComfyUI [diffusion_models] folder path (Enter to keep %MODEL_DIR%): "
+) else (
+    set /p "INPUT_DIR=Paste or drag your ComfyUI [diffusion_models] folder path and press Enter: "
+)
+if not defined INPUT_DIR if defined MODEL_DIR goto :setup_step_dir_check
+if not defined INPUT_DIR goto :setup_step_dir
 
-set "MODEL_DIR=%INPUT_DIR:"=%"
-if not defined MODEL_DIR goto :setup_wizard
+set "CLEAN_DIR=%INPUT_DIR:"=%"
+if /i "%CLEAN_DIR%"=="b" goto :setup_step_dir_first
+if /i "%CLEAN_DIR%"=="back" goto :setup_step_dir_first
+set "MODEL_DIR=%CLEAN_DIR%"
+if not defined MODEL_DIR goto :setup_step_dir
 if "%MODEL_DIR:~-1%"=="\" if not "%MODEL_DIR:~-2%"==":\" set "MODEL_DIR=%MODEL_DIR:~0,-1%"
-if not defined MODEL_DIR goto :setup_wizard
+if not defined MODEL_DIR goto :setup_step_dir
 
+:setup_step_dir_check
 set "CHECK_DIR=%MODEL_DIR%"
 if not "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR%\"
 if not exist "%CHECK_DIR%." (
     echo.
     echo [Error] Directory not found: "%MODEL_DIR%"
+    set "MODEL_DIR="
     pause
-    goto :setup_wizard
+    goto :setup_step_dir
 )
+goto :setup_step_url
 
+:setup_step_dir_first
+echo Already at the first step.
+goto :setup_step_dir
+
+:setup_step_url
 echo.
 set "INPUT_URL="
-set /p "INPUT_URL=Local LLM API URL (Optional, Enter for http://127.0.0.1:11434/v1, or NONE to disable): "
-set "LLM_URL="
-if defined INPUT_URL set "LLM_URL=%INPUT_URL:"=%"
-if /i "%LLM_URL%"=="NONE" (
-    set "LLM_URL="
-) else if not defined LLM_URL (
-    set "LLM_URL=http://127.0.0.1:11434/v1"
-)
-
-echo.
-set "LLM_MODEL="
 if defined LLM_URL (
-    set "INPUT_MODEL="
-    set /p "INPUT_MODEL=Local LLM Model Name (Press Enter for default qwen4-35b-a3b): "
-    if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL:"=%"
-    if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
+    set /p "INPUT_URL=Local LLM API URL (Enter to keep %LLM_URL%, NONE to disable, 'b' to go back): "
+) else (
+    set /p "INPUT_URL=Local LLM API URL (Enter for http://127.0.0.1:11434/v1, NONE to disable, 'b' to go back): "
 )
+if defined INPUT_URL set "INPUT_URL=%INPUT_URL:"=%"
+if /i "%INPUT_URL%"=="b" echo ^<- Returned to previous step. & goto :setup_step_dir
+if /i "%INPUT_URL%"=="back" echo ^<- Returned to previous step. & goto :setup_step_dir
+if /i "%INPUT_URL%"=="NONE" (
+    set "LLM_URL="
+    set "LLM_MODEL="
+    goto :setup_step_civitai
+)
+if defined INPUT_URL set "LLM_URL=%INPUT_URL%"
+if not defined LLM_URL set "LLM_URL=http://127.0.0.1:11434/v1"
 
+:setup_step_model
+if not defined LLM_URL goto :setup_step_civitai
+echo.
+set "INPUT_MODEL="
+if defined LLM_MODEL (
+    set /p "INPUT_MODEL=Local LLM Model Name (Enter to keep %LLM_MODEL%, 'b' to go back): "
+) else (
+    set /p "INPUT_MODEL=Local LLM Model Name (Enter for qwen4-35b-a3b, 'b' to go back): "
+)
+if defined INPUT_MODEL set "INPUT_MODEL=%INPUT_MODEL:"=%"
+if /i "%INPUT_MODEL%"=="b" echo ^<- Returned to previous step. & goto :setup_step_url
+if /i "%INPUT_MODEL%"=="back" echo ^<- Returned to previous step. & goto :setup_step_url
+if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL%"
+if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
+
+:setup_step_civitai
 echo.
 set "INPUT_CIVITAI_KEY="
 if defined CIVITAI_API_KEY (
-    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to keep current, or type CLEAR to remove): "
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to keep, CLEAR to remove, 'b' to go back): "
 ) else (
-    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to skip): "
+    set /p "INPUT_CIVITAI_KEY=Civitai API Key (Optional, Enter to skip, 'b' to go back): "
 )
 if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if /i "%INPUT_CIVITAI_KEY%"=="b" goto :setup_back_from_civitai
+if /i "%INPUT_CIVITAI_KEY%"=="back" goto :setup_back_from_civitai
 if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY="
 ) else if defined INPUT_CIVITAI_KEY (
@@ -100,6 +135,11 @@ if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
 
 call :save_config
 goto :main_menu
+
+:setup_back_from_civitai
+echo ^<- Returned to previous step.
+if defined LLM_URL goto :setup_step_model
+goto :setup_step_url
 
 :settings_menu
 set "CLI_MODEL_DIR=%MODEL_DIR%"

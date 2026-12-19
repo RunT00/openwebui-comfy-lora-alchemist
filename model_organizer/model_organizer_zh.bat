@@ -43,54 +43,89 @@ if exist "%CONFIG_FILE%" (
 cls
 echo ============================================================
 echo   首次使用向导（配置会自动保存至 workspace\user_config.bat）
+echo   提示：输入 'b' 或 'back' 可回退到上一步。
 echo ============================================================
+
+:setup_step_dir
 echo.
 set "INPUT_DIR="
-set /p "INPUT_DIR=请粘贴或拖入你的 ComfyUI [diffusion_models] 文件夹路径，然后按回车: "
-if not defined INPUT_DIR goto :setup_wizard
+if defined MODEL_DIR (
+    set /p "INPUT_DIR=请粘贴或拖入你的 ComfyUI [diffusion_models] 文件夹路径 (直接回车保留 %MODEL_DIR%): "
+) else (
+    set /p "INPUT_DIR=请粘贴或拖入你的 ComfyUI [diffusion_models] 文件夹路径，然后按回车: "
+)
+if not defined INPUT_DIR if defined MODEL_DIR goto :setup_step_dir_check
+if not defined INPUT_DIR goto :setup_step_dir
 
-set "MODEL_DIR=%INPUT_DIR:"=%"
-if not defined MODEL_DIR goto :setup_wizard
+set "CLEAN_DIR=%INPUT_DIR:"=%"
+if /i "%CLEAN_DIR%"=="b" goto :setup_step_dir_first
+if /i "%CLEAN_DIR%"=="back" goto :setup_step_dir_first
+set "MODEL_DIR=%CLEAN_DIR%"
+if not defined MODEL_DIR goto :setup_step_dir
 if "%MODEL_DIR:~-1%"=="\" if not "%MODEL_DIR:~-2%"==":\" set "MODEL_DIR=%MODEL_DIR:~0,-1%"
-if not defined MODEL_DIR goto :setup_wizard
+if not defined MODEL_DIR goto :setup_step_dir
 
+:setup_step_dir_check
 set "CHECK_DIR=%MODEL_DIR%"
 if not "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR%\"
 if not exist "%CHECK_DIR%." (
     echo.
     echo [错误] 找不到该文件夹: "%MODEL_DIR%"
+    set "MODEL_DIR="
     pause
-    goto :setup_wizard
+    goto :setup_step_dir
 )
+goto :setup_step_url
 
+:setup_step_dir_first
+echo 已经是第一步，无法继续回退。
+goto :setup_step_dir
+
+:setup_step_url
 echo.
 set "INPUT_URL="
-set /p "INPUT_URL=请输入本地模型接口地址 (直接回车默认 http://127.0.0.1:11434/v1，输入 NONE 禁用 LLM): "
-set "LLM_URL="
-if defined INPUT_URL set "LLM_URL=%INPUT_URL:"=%"
-if /i "%LLM_URL%"=="NONE" (
-    set "LLM_URL="
-) else if not defined LLM_URL (
-    set "LLM_URL=http://127.0.0.1:11434/v1"
-)
-
-echo.
-set "LLM_MODEL="
 if defined LLM_URL (
-    set "INPUT_MODEL="
-    set /p "INPUT_MODEL=请输入本地模型名称 (直接回车默认 qwen4-35b-a3b): "
-    if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL:"=%"
-    if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
+    set /p "INPUT_URL=请输入本地模型接口地址 (回车保留 %LLM_URL%，输入 NONE 禁用 LLM，输入 b 回退): "
+) else (
+    set /p "INPUT_URL=请输入本地模型接口地址 (回车默认 http://127.0.0.1:11434/v1，输入 NONE 禁用 LLM，输入 b 回退): "
 )
+if defined INPUT_URL set "INPUT_URL=%INPUT_URL:"=%"
+if /i "%INPUT_URL%"=="b" echo ^<- 已回退到上一步。 & goto :setup_step_dir
+if /i "%INPUT_URL%"=="back" echo ^<- 已回退到上一步。 & goto :setup_step_dir
+if /i "%INPUT_URL%"=="NONE" (
+    set "LLM_URL="
+    set "LLM_MODEL="
+    goto :setup_step_civitai
+)
+if defined INPUT_URL set "LLM_URL=%INPUT_URL%"
+if not defined LLM_URL set "LLM_URL=http://127.0.0.1:11434/v1"
 
+:setup_step_model
+if not defined LLM_URL goto :setup_step_civitai
+echo.
+set "INPUT_MODEL="
+if defined LLM_MODEL (
+    set /p "INPUT_MODEL=请输入本地模型名称 (回车保留 %LLM_MODEL%，输入 b 回退): "
+) else (
+    set /p "INPUT_MODEL=请输入本地模型名称 (回车默认 qwen4-35b-a3b，输入 b 回退): "
+)
+if defined INPUT_MODEL set "INPUT_MODEL=%INPUT_MODEL:"=%"
+if /i "%INPUT_MODEL%"=="b" echo ^<- 已回退到上一步。 & goto :setup_step_url
+if /i "%INPUT_MODEL%"=="back" echo ^<- 已回退到上一步。 & goto :setup_step_url
+if defined INPUT_MODEL set "LLM_MODEL=%INPUT_MODEL%"
+if not defined LLM_MODEL set "LLM_MODEL=qwen4-35b-a3b"
+
+:setup_step_civitai
 echo.
 set "INPUT_CIVITAI_KEY="
 if defined CIVITAI_API_KEY (
-    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，直接回车保留当前配置，输入 CLEAR 清除): "
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，回车保留，CLEAR 清除，输入 b 回退): "
 ) else (
-    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，直接回车跳过): "
+    set /p "INPUT_CIVITAI_KEY=请输入 Civitai API 密钥 (可选，回车跳过，输入 b 回退): "
 )
 if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
+if /i "%INPUT_CIVITAI_KEY%"=="b" goto :setup_back_from_civitai
+if /i "%INPUT_CIVITAI_KEY%"=="back" goto :setup_back_from_civitai
 if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY="
 ) else if defined INPUT_CIVITAI_KEY (
@@ -99,6 +134,11 @@ if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
 
 call :save_config
 goto :main_menu
+
+:setup_back_from_civitai
+echo ^<- 已回退到上一步。
+if defined LLM_URL goto :setup_step_model
+goto :setup_step_url
 
 :settings_menu
 set "CLI_MODEL_DIR=%MODEL_DIR%"
