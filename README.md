@@ -23,9 +23,11 @@ The repository includes:
 ├── functions/        # Open WebUI functions (context compression, VRAM auto-cleaner)
 ├── models/           # Ready-to-import Model Presets (English & Chinese UI)
 ├── prompts/          # Slash-command prompt presets (/handoff session summary)
-├── lora_organizer/   # Local LoRA metadata indexer and optional folder organizer
-├── model_organizer/  # Local diffusion model SHA-256/Civitai indexer and base-model organizer
-├── config/           # Shared configuration defaults (e.g., base_models.default.json)
+├── utilities/        # Local Windows .bat utilities (not imported into Open WebUI)
+│   ├── lora_organizer/          # Local LoRA metadata indexer and optional folder organizer
+│   ├── model_organizer/         # Local diffusion model SHA-256/Civitai indexer and organizer
+│   └── workflow_profile_wizard/ # Interactive ComfyUI API workflow -> WORKFLOW_PROFILES wizard
+├── config/           # Shared defaults (base_models.default.json, shared_config.example.json, src/shared_config.py)
 ├── docs/             # Guides, reference docs, and prompt examples
 ├── userscripts/      # Tampermonkey / Violentmonkey browser helpers
 ├── AGENTS.md         # Instructions for AI coding assistants
@@ -44,7 +46,7 @@ Directory indexes: [functions/README.md](functions/README.md) · [tools/README.m
 
 - **Open WebUI**: `>= 0.14.0` recommended (plugin headers declare `0.4.0`).
 - **ComfyUI**: Running and reachable from Open WebUI, with your own API-format workflow JSON and model/LoRA weights (see Step 1 for Docker networking).
-- **Python**: `>= 3.10` on the host for `lora_organizer/` and `model_organizer/` (standard library only).
+- **Python**: `>= 3.10` on the host for `utilities/` (`lora_organizer`, `model_organizer`, `workflow_profile_wizard`; standard library only).
 - **Dependencies**: Install [`requirements.txt`](requirements.txt) in Open WebUI's Python environment (`python -m pip install -r requirements.txt` for native installs, or `docker exec -it open-webui pip install requests Pillow pydantic` for Docker).
 - **LLM / Vision API**: An OpenAI-compatible endpoint (e.g., Ollama) for metadata indexing, auto-summary, and image inspection.
 - **Userscripts (optional)**: Tampermonkey or Violentmonkey browser extension.
@@ -95,14 +97,14 @@ services:
 
 Building an index lets the LLM browse clean summaries, trigger words, and recommended weights **without moving or renaming any files on disk**:
 
-1. Open `lora_organizer/` and run **`lora_organizer_en.bat`** (or `lora_organizer_zh.bat` for Chinese).
+1. Open `utilities/lora_organizer/` and run **`lora_organizer_en.bat`** (or `lora_organizer_zh.bat` for Chinese).
 2. Enter your host LoRA root folder (e.g., `D:\ComfyUI\models\loras`), your local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`), and optionally your `CIVITAI_API_KEY` (helps fetch NSFW/restricted metadata; press Enter to skip, or update anytime via menu `[5]`).
 3. Choose **`[1] Build / Update LoRA Pairing Index`**.
 4. The tool writes a hidden **`.pairing_catalog.json`** file in your `loras` root folder. Because that folder is mounted at `/loras`, the image tool detects it automatically.
 
-> **Optional — Organize `diffusion_models/` with `model_organizer/`**: Open `model_organizer/` and run **`model_organizer_en.bat`** (or `model_organizer_zh.bat`) to scan `ComfyUI/models/diffusion_models/`, compute full `SHA-256` hashes, look up Civitai model metadata, verify `semantic_hash` to detect weight or metadata changes, generate `.model_catalog.json`, and optionally organize models into base-model folders (such as `Krea2/`, `MOSS_Image/`, `ZImageBase/`).
+> **Optional — Organize `diffusion_models/` with `model_organizer`**: Open `utilities/model_organizer/` and run **`model_organizer_en.bat`** (or `model_organizer_zh.bat`) to scan `ComfyUI/models/diffusion_models/`, compute full `SHA-256` hashes, look up Civitai model metadata, verify `semantic_hash` to detect weight or metadata changes, generate `.model_catalog.json`, and optionally organize models into base-model folders (such as `Krea2/`, `MOSS_Image/`, `ZImageBase/`).
 >
-> **Customize Base Model Names (shared by both organizers)**: Defaults live in [`config/base_models.default.json`](config/base_models.default.json). To add a **new base model name** with zero regex, open **Settings → `[6]` Add Custom Base Model Name** in either `.bat` launcher (or add `"custom_base_models": ["Flux.3", "Wan2.3"]` in the gitignored `config/base_models.local.json`); separator aliases, filename regexes, and LLM prompt examples are generated automatically for both organizers. For per-organizer overrides, use `lora_organizer/workspace/base_models.json` or `model_organizer/workspace/base_models.json` (also gitignored; `canonical_examples` now appends unless `"replace_canonical_examples": true`).
+> **Customize Base Model Names (shared by both organizers)**: Defaults live in [`config/base_models.default.json`](config/base_models.default.json). To add a **new base model name** with zero regex, open **Settings → `[6]` Add Custom Base Model Name** in either `.bat` launcher (or add `"custom_base_models": ["Flux.3", "Wan2.3"]` in the gitignored `config/base_models.local.json`); separator aliases, filename regexes, and LLM prompt examples are generated automatically for both organizers. For per-organizer overrides, use `utilities/lora_organizer/workspace/base_models.json` or `utilities/model_organizer/workspace/base_models.json` (also gitignored; `canonical_examples` now appends unless `"replace_canonical_examples": true`).
 
 ---
 
@@ -123,7 +125,7 @@ Open WebUI **0.14.0 or later** is recommended. Import in the order below; open e
 
 > **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` config for you.
 >
-> **Prefer a Local Double-Click Wizard?** Run [`workflow_profile_wizard/workflow_profile_wizard_en.bat`](workflow_profile_wizard/workflow_profile_wizard_en.bat) (Chinese: [`workflow_profile_wizard_zh.bat`](workflow_profile_wizard/workflow_profile_wizard_zh.bat)), drag in your API workflow `.json` (and optionally your `models/loras` folder), pick candidates from numbered menus (showing each LoRA node's upstream base model; type `b` or `back` at any step to return to the previous prompt with your prior value kept as default), and paste the generated `=== start ===` / `=== end ===` block straight into Valves.
+> **Prefer a Local Double-Click Wizard?** Run [`utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat) (Chinese: [`workflow_profile_wizard_zh.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat)), drag in your API workflow `.json` (and optionally your `models/loras` folder), pick candidates from numbered menus (showing each LoRA node's upstream base model; type `b` or `back` at any step to return to the previous prompt with your prior value kept as default), and paste the generated `=== start ===` / `=== end ===` block straight into Valves.
 >
 > **Shared Local Defaults (`config/shared_config.local.json`)**: `lora_organizer`, `model_organizer`, and `workflow_profile_wizard` automatically share `LORA_DIR`, `MODEL_DIR`, `LLM_URL`, `LLM_MODEL`, and `CIVITAI_API_KEY` via the gitignored `config/shared_config.local.json` (template: [`config/shared_config.example.json`](config/shared_config.example.json)). Press Enter to reuse saved defaults; entering a different value prompts `[y/N]` confirmation before overwriting.
 

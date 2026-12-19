@@ -982,7 +982,12 @@ def _load_shared_cfg_module():
     """Load repo-level config/src/shared_config.py if available."""
     import importlib.util
 
-    script_path = Path(__file__).resolve().parent.parent.parent / "config" / "src" / "shared_config.py"
+    script_path = (
+        Path(__file__).resolve().parent.parent.parent.parent
+        / "config"
+        / "src"
+        / "shared_config.py"
+    )
     if not script_path.is_file():
         return None
     try:

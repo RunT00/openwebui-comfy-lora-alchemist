@@ -23,9 +23,11 @@
 ├── functions/        # Open WebUI 函数（上下文动态压缩、定期清显存）
 ├── models/           # 开箱即用的模型预设（导入后自动绑定好提示词与工具）
 ├── prompts/          # 快捷斜杠指令预设（如 /handoff 对话状态交接）
-├── lora_organizer/   # 本地 LoRA 元数据蒸馏与索引构建工具（可选物理整理）
-├── model_organizer/  # 本地扩散大模型 SHA-256/Civitai 索引与按底模整理工具
-├── config/           # 共享默认配置目录（如 base_models.default.json）
+├── utilities/        # 本地双击运行的 .bat 实用工具（无需导入 Open WebUI）
+│   ├── lora_organizer/          # 本地 LoRA 元数据蒸馏与索引构建工具（可选物理整理）
+│   ├── model_organizer/         # 本地扩散大模型 SHA-256/Civitai 索引与按底模整理工具
+│   └── workflow_profile_wizard/ # 交互式 ComfyUI API 工作流 → WORKFLOW_PROFILES 向导
+├── config/           # 共享默认配置目录（base_models.default.json、shared_config.example.json、src/shared_config.py）
 ├── docs/             # 进阶指南、参考文档与提示词示例
 ├── userscripts/      # 油猴/暴力猴浏览器辅助脚本
 ├── AGENTS.md         # AI 编程助手自动配置指南
@@ -44,7 +46,7 @@
 
 - **Open WebUI**：推荐 `>= 0.14.0`（插件头部声明为 `0.4.0`）。
 - **ComfyUI**：保持运行且可被 Open WebUI 访问，并自行准备 API 格式工作流 JSON 与模型/LoRA 权重（Docker 网络配置见第一步）。
-- **Python**：宿主机需 `>= 3.10` 以运行 `lora_organizer/` 与 `model_organizer/`（仅使用标准库）。
+- **Python**：宿主机需 `>= 3.10` 以运行 `utilities/` 下的本地工具（仅使用标准库）。
 - **依赖包**：在 Open WebUI 的 Python 环境中安装 [`requirements.txt`](requirements.txt)（宿主机原生安装执行 `python -m pip install -r requirements.txt`，Docker 部署执行 `docker exec -it open-webui pip install requests Pillow pydantic`）。
 - **LLM / 视觉接口**：需准备 OpenAI 兼容端点（如 Ollama），用于元数据索引、自动摘要与图像自检。
 - **用户脚本（可选）**：Tampermonkey 或 Violentmonkey 浏览器扩展。
@@ -95,14 +97,14 @@ services:
 
 这一步让大模型看懂你本地有哪些 LoRA、该用什么触发词和权重，**全程不会移动或重命名你原有的任何 LoRA 文件**：
 
-1. 进入 `lora_organizer/` 目录，双击运行 **`lora_organizer_zh.bat`**（英文系统可运行 `lora_organizer_en.bat`）。
+1. 进入 `utilities/lora_organizer/` 目录，双击运行 **`lora_organizer_zh.bat`**（英文系统可运行 `lora_organizer_en.bat`）。
 2. 按提示填入宿主机的 LoRA 根目录路径（例如 `D:\ComfyUI\models\loras`）、本地大模型 API 地址（如 Ollama 的 `http://127.0.0.1:11434/v1`），以及可选的 `CIVITAI_API_KEY`（用于拉取 NSFW/受限模型的 Civitai 元数据，留空直接回车跳过，后续也可随时通过菜单 `[5]` 修改或清除）。
 3. 选择 **`[1] 构建 / 更新 LoRA 搭配索引`**。
 4. 完成后，程序会在你的 `loras` 根目录下自动生成隐藏索引文件 **`.pairing_catalog.json`**。由于第一步已经把该目录挂载到了容器的 `/loras`，Open WebUI 生图工具会自动读取它。
 
-> **可选 — 使用 `model_organizer/` 整理 `diffusion_models/`**：进入 `model_organizer/` 运行 **`model_organizer_zh.bat`**（或 `model_organizer_en.bat`），可扫描 `ComfyUI/models/diffusion_models/`、计算完整 `SHA-256` 并反查 Civitai 信息、核对 `semantic_hash` 判断模型与元数据是否有变更、生成 `.model_catalog.json`，并可选按底模自动整理到 `Krea2/`、`MOSS_Image/`、`ZImageBase/` 等子目录。
+> **可选 — 使用 `model_organizer` 整理 `diffusion_models/`**：进入 `utilities/model_organizer/` 运行 **`model_organizer_zh.bat`**（或 `model_organizer_en.bat`），可扫描 `ComfyUI/models/diffusion_models/`、计算完整 `SHA-256` 并反查 Civitai 信息、核对 `semantic_hash` 判断模型与元数据是否有变更、生成 `.model_catalog.json`，并可选按底模自动整理到 `Krea2/`、`MOSS_Image/`、`ZImageBase/` 等子目录。
 >
-> **动态自定义底模名称（两个整理器共用）**：默认枚举与规则位于 [`config/base_models.default.json`](config/base_models.default.json)。想**新增新底模名称**（无需手写正则），直接在任一 `.bat` 的**设置菜单 → `[6]` 新增自定义底模名称**即可（或在 gitignored 的 `config/base_models.local.json` 里写 `"custom_base_models": ["Flux.3", "Wan2.3"]`），别名、文件名正则与 LLM 提示词示例都会自动生成并同时在两个整理器生效。如需单个整理器独立覆盖，可放在各自 `workspace/base_models.json` 中（`canonical_examples` 默认追加去重，除非显式设 `"replace_canonical_examples": true`）。
+> **动态自定义底模名称（两个整理器共用）**：默认枚举与规则位于 [`config/base_models.default.json`](config/base_models.default.json)。想**新增新底模名称**（无需手写正则），直接在任一 `.bat` 的**设置菜单 → `[6]` 新增自定义底模名称**即可（或在 gitignored 的 `config/base_models.local.json` 里写 `"custom_base_models": ["Flux.3", "Wan2.3"]`），别名、文件名正则与 LLM 提示词示例都会自动生成并同时在两个整理器生效。如需单个整理器独立覆盖，可放在各自 `utilities/*/workspace/base_models.json` 中（`canonical_examples` 默认追加去重，除非显式设 `"replace_canonical_examples": true`）。
 
 ---
 
@@ -123,7 +125,7 @@ services:
 
 > **AI 自动生成配置**：如果你不想自己找节点、改配置，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
 >
-> **本地双击向导（推荐新手）**：也可以直接双击 [`workflow_profile_wizard/workflow_profile_wizard_zh.bat`](workflow_profile_wizard/workflow_profile_wizard_zh.bat)（英文版：[`workflow_profile_wizard_en.bat`](workflow_profile_wizard/workflow_profile_wizard_en.bat)），拖入导出的 API 工作流 `.json`（可选再拖入 `models/loras` 目录），向导会自动反推每个 LoRA 节点上游连接的底模并列出编号菜单供你点选（任意步骤输入 `b` 或 `back` 可回退到上一步，原填内容保留为默认值），生成后一键复制到剪贴板粘贴进 Valves 即可。
+> **本地双击向导（推荐新手）**：也可以直接双击 [`utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat)（英文版：[`workflow_profile_wizard_en.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat)），拖入导出的 API 工作流 `.json`（可选再拖入 `models/loras` 目录），向导会自动反推每个 LoRA 节点上游连接的底模并列出编号菜单供你点选（任意步骤输入 `b` 或 `back` 可回退到上一步，原填内容保留为默认值），生成后一键复制到剪贴板粘贴进 Valves 即可。
 >
 > **跨工具共享默认配置（`config/shared_config.local.json`）**：`lora_organizer`、`model_organizer` 与 `workflow_profile_wizard` 会自动共享 `LORA_DIR`、`MODEL_DIR`、`LLM_URL`、`LLM_MODEL`、`CIVITAI_API_KEY`（保存在被 `.gitignore` 忽略的 `config/shared_config.local.json`，模板见 [`config/shared_config.example.json`](config/shared_config.example.json)）。下次直接回车即可复用常用值；若输入的新值与常用值不同，会先提示 `[y/N]` 二次确认后再覆盖。
 
