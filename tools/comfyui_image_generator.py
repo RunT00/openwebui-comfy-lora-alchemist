@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.2.0
+version: 2.3.0
 license: MIT
 """
 
@@ -5123,7 +5123,57 @@ class Tools:
                     }
                     active_lora_keys_for_triggers.append(wf_item["raw_lora"])
 
-            if selected_loras and route_map:
+            requested_lora_entries: List[Dict[str, Any]] = []
+            for item in selected_loras or []:
+                if isinstance(item, str):
+                    raw_req = item.strip()
+                    has_explicit_strength = False
+                    raw_strength = None
+                elif isinstance(item, dict):
+                    raw_req = str(item.get("lora_name") or item.get("name") or "").strip()
+                    has_explicit_strength = (
+                        "strength" in item and item["strength"] is not None
+                    )
+                    raw_strength = item.get("strength")
+                else:
+                    continue
+                if not raw_req:
+                    continue
+                requested_lora_entries.append(
+                    {
+                        "raw_req": raw_req,
+                        "has_explicit_strength": has_explicit_strength,
+                        "raw_strength": raw_strength,
+                    }
+                )
+
+            if requested_lora_entries and not route_map:
+                if __event_emitter__:
+                    await __event_emitter__(
+                        {
+                            "type": "status",
+                            "data": {
+                                "description": f"Generation aborted: workflow [{wf_name}] has no LoRA loader routes configured.",
+                                "done": True,
+                            },
+                        }
+                    )
+                return json.dumps(
+                    {
+                        "error": (
+                            f"LoRA loading aborted: workflow [{wf_name}] has no LoRA loader routes configured "
+                            "(lora_node_map), so the requested selected_loras cannot be injected."
+                        ),
+                        "requested_loras": [e["raw_req"] for e in requested_lora_entries],
+                        "next_step": (
+                            "Do NOT generate silently without LoRAs. Report this workflow configuration issue to the user "
+                            "or omit selected_loras only if the user explicitly wants no extra LoRAs."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+
+            if requested_lora_entries and route_map:
                 try:
                     lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
                 except Exception as e:
@@ -5131,25 +5181,19 @@ class Tools:
 
                 expanded_requests: List[Dict[str, Any]] = []
                 resolved_keys = set()
+                missing_loras: List[Dict[str, Any]] = []
 
-                for item in selected_loras:
-                    if isinstance(item, str):
-                        raw_req = item.strip()
-                        has_explicit_strength = False
-                        raw_strength = None
-                    elif isinstance(item, dict):
-                        raw_req = str(item.get("lora_name") or item.get("name") or "").strip()
-                        has_explicit_strength = (
-                            "strength" in item and item["strength"] is not None
-                        )
-                        raw_strength = item.get("strength")
-                    else:
-                        continue
-
-                    if not raw_req:
-                        continue
+                for entry in requested_lora_entries:
+                    raw_req = entry["raw_req"]
+                    has_explicit_strength = entry["has_explicit_strength"]
+                    raw_strength = entry["raw_strength"]
                     exact = self._resolve_exact_lora(raw_req, lora_map)
                     if not exact:
+                        miss_item: Dict[str, Any] = {"requested": raw_req}
+                        suggestions = self._suggest_similar_loras(raw_req, lora_map, limit=3)
+                        if suggestions:
+                            miss_item["did_you_mean"] = suggestions
+                        missing_loras.append(miss_item)
                         continue
                     nk = exact.replace("\\", "/").lower()
                     if nk not in resolved_keys:
@@ -5167,9 +5211,37 @@ class Tools:
                                     else default_str
                                 ),
                                 "explicit_strength": has_explicit_strength,
+                                "is_auto_paired": False,
                             }
                         )
                         resolved_keys.add(nk)
+
+                if missing_loras:
+                    if __event_emitter__:
+                        await __event_emitter__(
+                            {
+                                "type": "status",
+                                "data": {
+                                    "description": f"Generation aborted: {len(missing_loras)} LoRA(s) not found in ComfyUI.",
+                                    "done": True,
+                                },
+                            }
+                        )
+                    return json.dumps(
+                        {
+                            "error": (
+                                "Generation aborted before queuing ComfyUI because one or more requested LoRAs "
+                                "do not exist in ComfyUI's live /object_info/LoraLoader list."
+                            ),
+                            "missing_loras": missing_loras,
+                            "next_step": (
+                                "Do NOT invent or reconstruct LoRA names. Call `list_local_loras(keyword=\"\", stage=\"\", category=\"\")` "
+                                "to inspect real available LoRAs (or use an exact `did_you_mean` entry ONLY if it clearly matches the intended LoRA), "
+                                "copy exact `lora_name` strings verbatim, and retry `generate_image_with_loras`."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
 
                 for req_item in list(expanded_requests):
                     nk = req_item["norm_key"]
@@ -5188,17 +5260,20 @@ class Tools:
                                     "norm_key": paired_face,
                                     "strength": face_str,
                                     "explicit_strength": False,
+                                    "is_auto_paired": True,
                                 }
                             )
                             resolved_keys.add(paired_face)
 
                 node_counters: Dict[str, int] = {}
+                unrouted_loras: List[str] = []
 
                 for req_item in expanded_requests:
                     exact_name = req_item["exact_name"]
                     norm_key = req_item["norm_key"]
                     req_strength = req_item["strength"]
                     explicit_strength = req_item["explicit_strength"]
+                    is_auto_paired = bool(req_item.get("is_auto_paired"))
                     card_entry = catalog_map.get(norm_key, {}).get("card")
 
                     if norm_key in wf_loras:
@@ -5252,6 +5327,8 @@ class Tools:
                         norm_key, route_map, card_entry
                     )
                     if not route_cfg:
+                        if not is_auto_paired:
+                            unrouted_loras.append(exact_name)
                         continue
 
                     target_node_id = route_cfg["node_id"]
@@ -5291,6 +5368,33 @@ class Tools:
                     }
                     if exact_name not in active_lora_keys_for_triggers:
                         active_lora_keys_for_triggers.append(exact_name)
+
+                if unrouted_loras:
+                    if __event_emitter__:
+                        await __event_emitter__(
+                            {
+                                "type": "status",
+                                "data": {
+                                    "description": f"Generation aborted: {len(unrouted_loras)} LoRA(s) have no matching loader route in [{wf_name}].",
+                                    "done": True,
+                                },
+                            }
+                        )
+                    return json.dumps(
+                        {
+                            "error": (
+                                f"Generation aborted before queuing ComfyUI because one or more requested LoRAs "
+                                f"have no matching LoRA loader route in workflow [{wf_name}]."
+                            ),
+                            "unrouted_loras": unrouted_loras,
+                            "available_routes": sorted(route_map.keys()),
+                            "next_step": (
+                                "Switch to a compatible workflow or check `WORKFLOW_PROFILES` lora_node_map for this workflow; "
+                                "do NOT retry silently without resolving the route."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
 
             # 1.2 Auto-inject missing trigger words from pairing_catalog.json / local metadata
             base_prompt = prompt if verbatim else prompt.strip()
