@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.6.0
+version: 1.7.0
 license: MIT
 """
 
@@ -18,8 +18,10 @@ import hashlib
 import io
 import json
 import logging
+import math
 import random
 import re
+import ssl
 import struct
 import time
 import urllib.error
@@ -47,6 +49,472 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+class _ComfyUIWsClient:
+    """Minimal stdlib asyncio RFC 6455 WebSocket client for ComfyUI progress events."""
+
+    def __init__(self, ws_url: str, connect_timeout: float = 5.0):
+        self.ws_url = ws_url
+        self.connect_timeout = connect_timeout
+        self._reader: Optional[asyncio.StreamReader] = None
+        self._writer: Optional[asyncio.StreamWriter] = None
+        self._buf = bytearray()
+        self._closed = False
+
+    async def connect(self) -> None:
+        parsed = urllib.parse.urlparse(self.ws_url)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("ws", "wss"):
+            raise ValueError(f"Unsupported WebSocket scheme: {scheme!r}")
+        host = parsed.hostname
+        if not host:
+            raise ValueError(f"Invalid WebSocket URL (missing host): {self.ws_url!r}")
+        port = parsed.port or (443 if scheme == "wss" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        ssl_ctx = ssl.create_default_context() if scheme == "wss" else None
+        self._reader, self._writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=ssl_ctx),
+            timeout=self.connect_timeout,
+        )
+
+        sec_key = base64.b64encode(uuid.uuid4().bytes).decode("ascii")
+        host_header = f"[{host}]" if ":" in host else host
+        if (scheme == "ws" and port != 80) or (scheme == "wss" and port != 443):
+            host_header = f"{host_header}:{port}"
+        handshake = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host_header}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {sec_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n"
+            f"\r\n"
+        ).encode("ascii")
+        self._writer.write(handshake)
+        await asyncio.wait_for(self._writer.drain(), timeout=self.connect_timeout)
+
+        # Read until end of HTTP response headers while keeping any trailing WS bytes.
+        header_buf = bytearray()
+        while b"\r\n\r\n" not in header_buf:
+            chunk = await asyncio.wait_for(
+                self._reader.read(4096), timeout=self.connect_timeout
+            )
+            if not chunk:
+                raise ConnectionError("ComfyUI WebSocket closed during handshake.")
+            header_buf.extend(chunk)
+            if len(header_buf) > 65536:
+                raise ConnectionError("ComfyUI WebSocket handshake headers too large.")
+
+        sep_idx = header_buf.index(b"\r\n\r\n")
+        raw_headers = bytes(header_buf[:sep_idx]).decode("latin-1", errors="replace")
+        self._buf.extend(header_buf[sep_idx + 4 :])
+        status_line = raw_headers.splitlines()[0] if raw_headers else ""
+        if " 101 " not in f"{status_line} ":
+            raise ConnectionError(
+                f"ComfyUI WebSocket handshake failed: {status_line.strip()}"
+            )
+
+    async def _read_exact(self, n: int, timeout: Optional[float] = None) -> bytes:
+        if n <= 0:
+            return b""
+        while len(self._buf) < n:
+            if not self._reader:
+                raise ConnectionError("WebSocket reader is not initialized.")
+            coro = self._reader.read(max(4096, n - len(self._buf)))
+            chunk = (
+                await asyncio.wait_for(coro, timeout=timeout)
+                if timeout is not None
+                else await coro
+            )
+            if not chunk:
+                raise EOFError("WebSocket connection closed by peer.")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    async def _send_frame(self, opcode: int, payload: bytes = b"") -> None:
+        if self._closed or not self._writer:
+            return
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        mask_key = bytes(random.getrandbits(8) for _ in range(4))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        self._writer.write(bytes(header) + masked)
+        await self._writer.drain()
+
+    async def recv_text(self, timeout: float = 30.0) -> Optional[str]:
+        """Receive the next complete text message, skipping binary frames and answering pings."""
+        fragments: List[bytes] = []
+        in_fragmented_text = False
+        while not self._closed:
+            try:
+                head = await self._read_exact(2, timeout=timeout)
+            except (asyncio.TimeoutError, EOFError, ConnectionError, OSError):
+                return None
+
+            b0, b1 = head[0], head[1]
+            fin = bool(b0 & 0x80)
+            opcode = b0 & 0x0F
+            masked = bool(b1 & 0x80)
+            length = b1 & 0x7F
+
+            try:
+                if length == 126:
+                    length = struct.unpack("!H", await self._read_exact(2, timeout=5.0))[0]
+                elif length == 127:
+                    length = struct.unpack("!Q", await self._read_exact(8, timeout=5.0))[0]
+                mask_key = await self._read_exact(4, timeout=5.0) if masked else b""
+                payload = await self._read_exact(length, timeout=15.0) if length else b""
+            except (asyncio.TimeoutError, EOFError, ConnectionError, OSError):
+                return None
+
+            if masked and mask_key:
+                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+
+            if opcode == 0x8:  # Close
+                await self.close()
+                return None
+            if opcode == 0x9:  # Ping -> reply Pong
+                try:
+                    await self._send_frame(0xA, payload[:125])
+                except Exception:
+                    return None
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+            if opcode == 0x2:  # Binary preview frame (ignore)
+                in_fragmented_text = False
+                fragments.clear()
+                continue
+            if opcode == 0x1:  # Text frame
+                if fin:
+                    return payload.decode("utf-8", errors="replace")
+                in_fragmented_text = True
+                fragments = [payload]
+                continue
+            if opcode == 0x0 and in_fragmented_text:  # Continuation
+                fragments.append(payload)
+                if fin:
+                    raw = b"".join(fragments)
+                    fragments.clear()
+                    in_fragmented_text = False
+                    return raw.decode("utf-8", errors="replace")
+                continue
+        return None
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        writer = self._writer
+        self._writer = None
+        self._reader = None
+        if writer:
+            try:
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+            except Exception:
+                pass
+
+
+class _ComfyUIProgressTracker:
+    """Track overall workflow percentage and active node sampling progress from ComfyUI WS events."""
+
+    def __init__(
+        self,
+        workflow: Dict[str, Any],
+        whitelist: Optional[List[str]] = None,
+    ):
+        reachable, node_classes = self._compute_reachable_nodes(workflow, whitelist or [])
+        self.reachable_nodes: set = reachable
+        self.node_classes: Dict[str, str] = node_classes
+        self.total_nodes: int = max(1, len(reachable))
+        self.prompt_id: Optional[str] = None
+        self.done_nodes: set = set()
+        self.current_node: Optional[str] = None
+        self.node_value: Optional[float] = None
+        self.node_max: Optional[float] = None
+        self.progress_state_nodes: Dict[str, Dict[str, Any]] = {}
+        self.execution_done: bool = False
+        self.execution_error: bool = False
+        self.ws_connected: bool = False
+        self.saw_event: bool = False
+        self.wake_event: asyncio.Event = asyncio.Event()
+        self._last_emit_ts: float = 0.0
+        self._last_emit_total_pct: int = -1
+        self._last_emit_node: Optional[str] = None
+        self._last_emit_node_pct: int = -1
+        self._last_emit_had_steps: bool = False
+
+    @staticmethod
+    def _compute_reachable_nodes(
+        workflow: Dict[str, Any], whitelist: List[str]
+    ) -> Tuple[set, Dict[str, str]]:
+        node_classes: Dict[str, str] = {}
+        for nid, node in workflow.items():
+            if isinstance(node, dict) and node.get("class_type"):
+                node_classes[str(nid)] = str(node.get("class_type") or "").strip()
+
+        seeds = [str(w).strip() for w in whitelist if str(w).strip() in node_classes]
+        if not seeds:
+            return set(node_classes.keys()), node_classes
+
+        visited = set()
+        stack = list(seeds)
+        while stack:
+            nid = stack.pop()
+            if nid in visited:
+                continue
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            visited.add(nid)
+            inputs = node.get("inputs")
+            if isinstance(inputs, dict):
+                for val in inputs.values():
+                    if isinstance(val, list) and len(val) >= 1:
+                        src = str(val[0]).strip()
+                        if src in node_classes and src not in visited:
+                            stack.append(src)
+        return (visited or set(node_classes.keys())), node_classes
+
+    def set_prompt_id(self, prompt_id: str) -> None:
+        self.prompt_id = str(prompt_id).strip()
+
+    def _matches_prompt(self, data: Dict[str, Any]) -> bool:
+        evt_pid = data.get("prompt_id")
+        if not self.prompt_id or not evt_pid:
+            return True
+        return str(evt_pid).strip() == self.prompt_id
+
+    def handle_message(self, raw_text: str) -> None:
+        try:
+            msg = json.loads(raw_text)
+        except Exception:
+            return
+        if not isinstance(msg, dict):
+            return
+        msg_type = str(msg.get("type") or "").strip()
+        data = msg.get("data")
+        if not isinstance(data, dict):
+            return
+        if msg_type == "status":
+            return
+        if not self._matches_prompt(data):
+            return
+
+        self.saw_event = True
+        changed_meaningfully = False
+
+        if msg_type == "execution_cached":
+            nodes = data.get("nodes")
+            if isinstance(nodes, list):
+                for nid in nodes:
+                    nid_str = str(nid).strip()
+                    if nid_str:
+                        self.done_nodes.add(nid_str)
+                changed_meaningfully = True
+        elif msg_type == "executed":
+            nid = str(data.get("node") or "").strip()
+            if nid:
+                self.done_nodes.add(nid)
+                if self.current_node == nid:
+                    self.node_value = None
+                    self.node_max = None
+                changed_meaningfully = True
+        elif msg_type == "executing":
+            raw_node = data.get("node")
+            if raw_node is None:
+                self.execution_done = True
+                self.current_node = None
+                self.node_value = None
+                self.node_max = None
+                changed_meaningfully = True
+            else:
+                new_nid = str(raw_node).strip()
+                if self.current_node and self.current_node != new_nid:
+                    self.done_nodes.add(self.current_node)
+                if new_nid != self.current_node:
+                    self.current_node = new_nid
+                    self.node_value = None
+                    self.node_max = None
+                    changed_meaningfully = True
+        elif msg_type == "progress":
+            try:
+                val = float(data.get("value", 0))
+                mx = float(data.get("max", 0))
+            except (TypeError, ValueError):
+                return
+            evt_node = str(data.get("node") or "").strip()
+            if evt_node:
+                self.current_node = evt_node
+            if mx > 0:
+                self.node_value = max(0.0, min(val, mx))
+                self.node_max = mx
+                if self.current_node and self.current_node in self.progress_state_nodes:
+                    self.progress_state_nodes[self.current_node]["value"] = self.node_value
+                    self.progress_state_nodes[self.current_node]["max"] = mx
+                changed_meaningfully = True
+        elif msg_type == "progress_state":
+            nodes_map = data.get("nodes")
+            if isinstance(nodes_map, dict):
+                self.progress_state_nodes = {
+                    str(k): v for k, v in nodes_map.items() if isinstance(v, dict)
+                }
+                for nid_str, info in self.progress_state_nodes.items():
+                    state = str(info.get("state") or "").lower()
+                    if state == "finished":
+                        self.done_nodes.add(nid_str)
+                # Prefer running node with positive max as the displayed active node.
+                for nid_str, info in self.progress_state_nodes.items():
+                    state = str(info.get("state") or "").lower()
+                    if state == "running":
+                        try:
+                            mx = float(info.get("max") or 0)
+                            val = float(info.get("value") or 0)
+                        except (TypeError, ValueError):
+                            mx, val = 0.0, 0.0
+                        if mx > 0:
+                            self.current_node = nid_str
+                            self.node_value = max(0.0, min(val, mx))
+                            self.node_max = mx
+                            break
+                changed_meaningfully = True
+        elif msg_type == "execution_error":
+            self.execution_error = True
+            self.execution_done = True
+            changed_meaningfully = True
+        elif msg_type == "execution_success":
+            self.execution_done = True
+            changed_meaningfully = True
+
+        if changed_meaningfully:
+            self.wake_event.set()
+
+    def _compute_percentages(self) -> Tuple[int, Optional[int], Optional[str]]:
+        """Return (total_pct, node_pct_or_None, step_label_or_None)."""
+        node_pct: Optional[int] = None
+        step_label: Optional[str] = None
+        node_frac = 0.0
+        if self.node_value is not None and self.node_max and self.node_max > 0:
+            node_frac = max(0.0, min(1.0, self.node_value / self.node_max))
+            node_pct = int(round(node_frac * 100))
+            v_str = (
+                str(int(round(self.node_value)))
+                if abs(self.node_value - round(self.node_value)) < 1e-6
+                else f"{self.node_value:.1f}"
+            )
+            m_str = (
+                str(int(round(self.node_max)))
+                if abs(self.node_max - round(self.node_max)) < 1e-6
+                else f"{self.node_max:.1f}"
+            )
+            step_label = f"{v_str}/{m_str}"
+
+        if self.execution_done and not self.execution_error:
+            return 100, node_pct, step_label
+
+        if self.progress_state_nodes:
+            all_ids = self.reachable_nodes | set(self.progress_state_nodes.keys()) | self.done_nodes
+            denom = max(len(all_ids), 1)
+            completed = 0.0
+            for nid in all_ids:
+                info = self.progress_state_nodes.get(nid)
+                if nid in self.done_nodes or (
+                    isinstance(info, dict)
+                    and str(info.get("state") or "").lower() == "finished"
+                ):
+                    completed += 1.0
+                elif isinstance(info, dict) and str(info.get("state") or "").lower() == "running":
+                    try:
+                        mx = float(info.get("max") or 0)
+                        val = float(info.get("value") or 0)
+                    except (TypeError, ValueError):
+                        mx, val = 0.0, 0.0
+                    if mx > 0:
+                        completed += max(0.0, min(1.0, val / mx))
+            total_pct = int(round(min(0.99, completed / denom) * 100))
+        else:
+            denom = max(self.total_nodes, len(self.done_nodes), 1)
+            completed = float(len(self.done_nodes))
+            if self.current_node and self.current_node not in self.done_nodes:
+                completed += node_frac
+            total_pct = int(round(min(0.99, completed / denom) * 100))
+
+        return max(0, min(99, total_pct)), node_pct, step_label
+
+    def _node_label(self) -> str:
+        if not self.current_node:
+            return ""
+        cls_name = self.node_classes.get(self.current_node, "")
+        if cls_name:
+            return f"{cls_name} #{self.current_node}"
+        return f"node {self.current_node}"
+
+    def format_status(self, progress_prefix: str, elapsed: int) -> str:
+        total_pct, node_pct, step_label = self._compute_percentages()
+        node_lbl = self._node_label()
+        if node_pct is not None and step_label:
+            label = node_lbl or "sampling"
+            return (
+                f"{progress_prefix} {total_pct}% total · "
+                f"{label} {node_pct}% ({step_label})..."
+            )
+        if self.current_node:
+            return (
+                f"{progress_prefix} {total_pct}% total · "
+                f"{node_lbl} ({elapsed}s elapsed)..."
+            )
+        if self.done_nodes and total_pct > 0:
+            return f"{progress_prefix} {total_pct}% total ({elapsed}s elapsed)..."
+        return f"{progress_prefix} rendering in ComfyUI ({elapsed}s elapsed)..."
+
+    def should_emit(self, now: float) -> bool:
+        total_pct, node_pct, _ = self._compute_percentages()
+        has_steps = node_pct is not None
+        if self._last_emit_ts <= 0.0:
+            # First emit right away if we have real progress, or wait ~2s for initial fallback.
+            return has_steps or bool(self.current_node) or now >= 0.0
+        # Emit immediately when entering/leaving a node with step progress.
+        if has_steps and not self._last_emit_had_steps:
+            return True
+        if has_steps and self.current_node != self._last_emit_node:
+            return True
+        # Emit on >= 10% jump in either total progress or active node progress.
+        if has_steps and self._last_emit_node_pct >= 0:
+            if abs((node_pct or 0) - self._last_emit_node_pct) >= 10:
+                return True
+        if total_pct >= 0 and self._last_emit_total_pct >= 0:
+            if abs(total_pct - self._last_emit_total_pct) >= 10 and (
+                has_steps or (now - self._last_emit_ts) >= 3.0
+            ):
+                return True
+        # Heartbeat every ~10s so queued / model-loading states keep showing live elapsed time.
+        if (now - self._last_emit_ts) >= 10.0:
+            return True
+        return False
+
+    def mark_emitted(self, now: float) -> None:
+        total_pct, node_pct, _ = self._compute_percentages()
+        self._last_emit_ts = now
+        self._last_emit_total_pct = total_pct
+        self._last_emit_node = self.current_node
+        self._last_emit_node_pct = node_pct if node_pct is not None else -1
+        self._last_emit_had_steps = node_pct is not None
+
+
 _DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one workflow block per ComfyUI API workflow (no JSON quotes or braces needed).
 # Wrap each workflow between '=== start ===' and '=== end ==='.
 # Existing JSON format starting with '{' is still fully supported.
@@ -65,6 +533,8 @@ positive_node_id_and_key =
 # Optional; same format: <id>.<input_key>, e.g. '7.text' or '7.text, 8.prompt'.
 negative_node_id_and_key =
 
+# Optional resolution node ID(s). Use '5' or '5, 18' to follow Valve/LLM/megapixel;
+# use '5:832x1216, 18:1024x1024' to pin fixed width/height per node (matches ComfyUI inputs).
 latent_node_id =
 
 output_node_whitelist =
@@ -131,6 +601,14 @@ class Tools:
         DEFAULT_SEED: str = Field(
             default="",
             description="Default seed mode. Random: default (leave blank) or any negative integer (e.g. -1) generates a random seed each time. Fixed: 0 or any positive integer uses that fixed seed by default.",
+        )
+        DEFAULT_RESOLUTION: str = Field(
+            default="",
+            description="Optional default resolution (leave blank for dynamic/default sizing). Format: '832x1216' (applies globally; user can still override ratio/size in chat) or per-node fixed sizes like '5:832x1216, 18:1024x1024'. When non-empty, DEFAULT_MEGAPIXEL is skipped. Aborts with an error if no matching writable resolution node exists.",
+        )
+        DEFAULT_MEGAPIXEL: str = Field(
+            default="",
+            description="Optional target megapixel budget (1024x1024 = 1.0 MP base), e.g. '1.0', '1.5', or '2.0'. Leave blank to disable. Automatically skipped whenever DEFAULT_RESOLUTION is set. Lets the model pick the aspect ratio and rescales width/height to match the target pixel count (aligned to multiples of 16).",
         )
         AUTO_FREE_MEMORY: bool = Field(
             default=True,
@@ -2553,6 +3031,446 @@ class Tools:
             }
         return summary
 
+    _DEFAULT_BASE_WIDTH = 832
+    _DEFAULT_BASE_HEIGHT = 1216
+    _MEGAPIXEL_BASE_PIXELS = 1024 * 1024
+    _AUTO_LATENT_CLASS_TYPES = {
+        "EmptyLatentImage",
+        "EmptySD3LatentImage",
+        "FluxEmptyLatent",
+        "EmptyFlux2LatentImage",
+    }
+
+    @staticmethod
+    def _align_dim_16(val: float, min_dim: int = 64) -> int:
+        return max(min_dim, int(round(val / 16.0)) * 16)
+
+    @classmethod
+    def _parse_resolution_pair(
+        cls, raw_val: str, label: str = "resolution"
+    ) -> Tuple[int, int]:
+        text = cls._strip_wrapping_quotes(raw_val).strip()
+        m = re.fullmatch(r"(\d+)\s*[xX×*,]\s*(\d+)", text)
+        if not m:
+            raise ValueError(
+                f"Invalid {label} '{raw_val}': expected 'WIDTHxHEIGHT' (e.g. '832x1216')."
+            )
+        w, h = int(m.group(1)), int(m.group(2))
+        if w < 64 or h < 64 or w > 16384 or h > 16384:
+            raise ValueError(
+                f"Invalid {label} '{raw_val}': width and height must be between 64 and 16384 pixels."
+            )
+        return w, h
+
+    @classmethod
+    def _parse_resolution_valve(
+        cls, raw_val: Any
+    ) -> Tuple[Optional[Tuple[int, int]], Dict[str, Tuple[int, int]], bool]:
+        """
+        Parse Valves.DEFAULT_RESOLUTION into (global_wh, per_node_wh_map, is_configured).
+        Supports '832x1216', '832,1216', '5:832x1216, 18:1024x1024', or mixed '832x1216, 18:1024x1024'.
+        """
+        text = ("" if raw_val is None else str(raw_val)).strip()
+        if not text:
+            return None, {}, False
+
+        # Bare '832,1216' (two integers separated by comma, no ':' or 'x')
+        if ":" not in text and re.fullmatch(r"\d+\s*,\s*\d+", text):
+            return cls._parse_resolution_pair(text, "Valves.DEFAULT_RESOLUTION"), {}, True
+
+        global_res: Optional[Tuple[int, int]] = None
+        per_node: Dict[str, Tuple[int, int]] = {}
+        for chunk in text.split(","):
+            item = chunk.strip()
+            if not item:
+                continue
+            if ":" in item:
+                nid_raw, _, wh_raw = item.partition(":")
+                nid = cls._strip_wrapping_quotes(nid_raw).strip()
+                if not nid:
+                    raise ValueError(
+                        f"Invalid Valves.DEFAULT_RESOLUTION entry '{item}': missing node ID before ':'."
+                    )
+                if nid in per_node:
+                    raise ValueError(
+                        f"Duplicate node ID '{nid}' in Valves.DEFAULT_RESOLUTION."
+                    )
+                per_node[nid] = cls._parse_resolution_pair(
+                    wh_raw, f"Valves.DEFAULT_RESOLUTION[{nid}]"
+                )
+            else:
+                if global_res is not None:
+                    raise ValueError(
+                        f"Multiple global resolutions in Valves.DEFAULT_RESOLUTION ('{text}'): "
+                        "provide at most one bare 'WxH' default and use 'node_id:WxH' for node-specific sizes."
+                    )
+                global_res = cls._parse_resolution_pair(item, "Valves.DEFAULT_RESOLUTION")
+
+        return global_res, per_node, (global_res is not None or bool(per_node))
+
+    @classmethod
+    def _parse_megapixel_valve(cls, raw_val: Any) -> Optional[float]:
+        """Parse Valves.DEFAULT_MEGAPIXEL into a positive float (1024x1024 = 1.0 MP base), or None when blank."""
+        text = ("" if raw_val is None else str(raw_val)).strip()
+        if not text:
+            return None
+        cleaned = re.sub(r"\s*mp\s*$", "", text, flags=re.IGNORECASE).strip()
+        try:
+            mp = float(cleaned)
+        except ValueError as e:
+            raise ValueError(
+                f"Invalid Valves.DEFAULT_MEGAPIXEL '{raw_val}': leave blank or enter a positive number (e.g. '1.0', '1.5')."
+            ) from e
+        if not math.isfinite(mp) or mp <= 0 or mp > 64.0:
+            raise ValueError(
+                f"Invalid Valves.DEFAULT_MEGAPIXEL '{raw_val}': value must be > 0 and <= 64.0."
+            )
+        return mp
+
+    @classmethod
+    def _rescale_to_megapixel(cls, req_w: int, req_h: int, mp: float) -> Tuple[int, int]:
+        safe_req_w = max(1, int(req_w))
+        safe_req_h = max(1, int(req_h))
+        target_px = float(mp) * cls._MEGAPIXEL_BASE_PIXELS
+        scale = math.sqrt(target_px / float(safe_req_w * safe_req_h))
+        return cls._align_dim_16(safe_req_w * scale, 64), cls._align_dim_16(
+            safe_req_h * scale, 64
+        )
+
+    @classmethod
+    def _parse_latent_node_config(
+        cls, raw_cfg: Any, wf_name: str = ""
+    ) -> List[Tuple[str, Optional[Tuple[int, int]]]]:
+        """
+        Parse profile['latent_node_id'] into [(node_id, pinned_wh_or_None), ...].
+        Supports:
+          - '5' or '5, 18'
+          - '5:832x1216, 18:1024x1024'
+          - mixed '5, 18:1024x1024'
+          - legacy JSON dict {'5': '832x1216'} or list ['5', '18:1024x1024']
+        """
+        if not raw_cfg:
+            return []
+        label = f"WORKFLOW_PROFILES[{wf_name}].latent_node_id" if wf_name else "latent_node_id"
+        items: List[Tuple[str, Optional[Tuple[int, int]]]] = []
+        seen = set()
+
+        def _add(nid_val: Any, wh_val: Any = None) -> None:
+            nid = cls._strip_wrapping_quotes(str(nid_val or "")).strip()
+            if not nid:
+                return
+            if nid in seen:
+                raise ValueError(f"Duplicate node ID '{nid}' in {label}.")
+            seen.add(nid)
+            pinned: Optional[Tuple[int, int]] = None
+            if wh_val is not None and str(wh_val).strip():
+                pinned = cls._parse_resolution_pair(str(wh_val), f"{label}[{nid}]")
+            items.append((nid, pinned))
+
+        if isinstance(raw_cfg, dict):
+            for k, v in raw_cfg.items():
+                _add(k, v)
+            return items
+        if isinstance(raw_cfg, list):
+            for elem in raw_cfg:
+                s = str(elem or "").strip()
+                if not s:
+                    continue
+                if ":" in s:
+                    nid_part, _, wh_part = s.partition(":")
+                    _add(nid_part, wh_part)
+                else:
+                    _add(s, None)
+            return items
+
+        raw_str = str(raw_cfg).strip()
+        for chunk in raw_str.split(","):
+            item = chunk.strip()
+            if not item:
+                continue
+            if ":" in item:
+                nid_part, _, wh_part = item.partition(":")
+                _add(nid_part, wh_part)
+            else:
+                _add(item, None)
+        return items
+
+    def _build_resolution_policy_info(self) -> Dict[str, Any]:
+        """Describe active DEFAULT_RESOLUTION / DEFAULT_MEGAPIXEL settings for list_local_loras."""
+        raw_res = getattr(self.valves, "DEFAULT_RESOLUTION", "")
+        raw_mp = getattr(self.valves, "DEFAULT_MEGAPIXEL", "")
+        try:
+            global_res, per_node_res, res_configured = self._parse_resolution_valve(raw_res)
+        except ValueError as e:
+            return {"mode": "invalid", "error": str(e)}
+        try:
+            mp_val = self._parse_megapixel_valve(raw_mp)
+        except ValueError as e:
+            return {"mode": "invalid", "error": str(e)}
+
+        if res_configured:
+            info: Dict[str, Any] = {
+                "mode": "fixed_valve",
+                "megapixel_skipped": mp_val is not None,
+                "note": (
+                    "Leave width and height omitted (None) by default so Valves.DEFAULT_RESOLUTION applies. "
+                    "Only pass width/height if the user explicitly asks to change the aspect ratio or resolution."
+                ),
+            }
+            if global_res:
+                info["default_resolution"] = f"{global_res[0]}x{global_res[1]}"
+            if per_node_res:
+                info["per_node_resolutions"] = {
+                    nid: f"{wh[0]}x{wh[1]}" for nid, wh in per_node_res.items()
+                }
+            return info
+
+        if mp_val is not None:
+            return {
+                "mode": "megapixel",
+                "default_megapixel": mp_val,
+                "base_pixels_per_mp": "1024x1024",
+                "note": (
+                    f"Pass width/height to pick the best aspect ratio for the subject/scene; "
+                    f"the tool automatically rescales them to ~{mp_val} MP (1024x1024 base, aligned to 16)."
+                ),
+            }
+
+        return {
+            "mode": "default",
+            "default_resolution": f"{self._DEFAULT_BASE_WIDTH}x{self._DEFAULT_BASE_HEIGHT}",
+            "note": "Leave width/height omitted for 832x1216, or pass width/height to match the requested aspect ratio.",
+        }
+
+    def _apply_resolution_settings(
+        self,
+        workflow: Dict[str, Any],
+        profile: Dict[str, Any],
+        wf_name: str,
+        width: Optional[int],
+        height: Optional[int],
+    ) -> Dict[str, Any]:
+        """
+        Validate and apply resolution/megapixel rules to workflow latent nodes.
+        Raises ValueError (aborting generation) if inputs are invalid or required resolution nodes are missing.
+        """
+        raw_res = getattr(self.valves, "DEFAULT_RESOLUTION", "")
+        raw_mp = getattr(self.valves, "DEFAULT_MEGAPIXEL", "")
+        valve_global_res, valve_per_node_res, res_valve_configured = (
+            self._parse_resolution_valve(raw_res)
+        )
+        mp_valve = self._parse_megapixel_valve(raw_mp)
+        profile_latents = self._parse_latent_node_config(
+            profile.get("latent_node_id"), wf_name=wf_name
+        )
+
+        # Normalize optional LLM arguments.
+        def _clean_opt_dim(val: Any, name: str) -> Optional[int]:
+            if val is None or isinstance(val, bool):
+                return None
+            if isinstance(val, str) and not val.strip():
+                return None
+            try:
+                parsed = int(val)
+            except (TypeError, ValueError) as e:
+                raise ValueError(
+                    f"Invalid tool argument {name}='{val}': must be an integer or omitted."
+                ) from e
+            if parsed < 64 or parsed > 16384:
+                raise ValueError(
+                    f"Invalid tool argument {name}={parsed}: must be between 64 and 16384 pixels."
+                )
+            return parsed
+
+        arg_w = _clean_opt_dim(width, "width")
+        arg_h = _clean_opt_dim(height, "height")
+        has_llm_size = (arg_w is not None) or (arg_h is not None)
+        has_pinned_profile = any(wh is not None for _, wh in profile_latents)
+        mp_skipped = bool(res_valve_configured and mp_valve is not None)
+        strict_require = bool(
+            res_valve_configured or mp_valve is not None or has_pinned_profile or has_llm_size
+        )
+
+        # Determine dynamic (unpinned) target width/height.
+        if has_llm_size:
+            base_w = (
+                arg_w
+                if arg_w is not None
+                else (valve_global_res[0] if valve_global_res else self._DEFAULT_BASE_WIDTH)
+            )
+            base_h = (
+                arg_h
+                if arg_h is not None
+                else (valve_global_res[1] if valve_global_res else self._DEFAULT_BASE_HEIGHT)
+            )
+            if not res_valve_configured and mp_valve is not None:
+                dyn_w, dyn_h = self._rescale_to_megapixel(base_w, base_h, mp_valve)
+                dyn_source = f"megapixel:{mp_valve}MP"
+            else:
+                dyn_w = self._align_dim_16(base_w, 64)
+                dyn_h = self._align_dim_16(base_h, 64)
+                dyn_source = "llm_override" if res_valve_configured else "llm"
+        elif res_valve_configured and valve_global_res is not None:
+            dyn_w = self._align_dim_16(valve_global_res[0], 64)
+            dyn_h = self._align_dim_16(valve_global_res[1], 64)
+            dyn_source = "valve"
+        elif not res_valve_configured and mp_valve is not None:
+            dyn_w, dyn_h = self._rescale_to_megapixel(
+                self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT, mp_valve
+            )
+            dyn_source = f"megapixel:{mp_valve}MP"
+        else:
+            dyn_w, dyn_h = self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT
+            dyn_source = "default"
+
+        def _check_writable_wh_node(nid: str, context: str) -> Dict[str, Any]:
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                raise ValueError(
+                    f"Resolution was NOT applied: {context} references node #{nid}, "
+                    f"which does not exist in workflow [{wf_name}]. Generation aborted."
+                )
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                raise ValueError(
+                    f"Resolution was NOT applied: node #{nid} in workflow [{wf_name}] "
+                    f"has no editable inputs mapping. Generation aborted."
+                )
+            has_w = "width" in inputs and isinstance(inputs["width"], (int, float))
+            has_h = "height" in inputs and isinstance(inputs["height"], (int, float))
+            if not (has_w and has_h):
+                raise ValueError(
+                    f"Resolution was NOT applied: node #{nid} ({node.get('class_type', 'unknown')}) "
+                    f"in workflow [{wf_name}] does not have directly editable numeric 'width' and 'height' inputs "
+                    f"(they may be missing or wired to another node). Generation aborted."
+                )
+            return inputs
+
+        # Build target assignments: node_id -> (w, h, source_tag)
+        applied_nodes: List[Dict[str, Any]] = []
+        handled_ids = set()
+
+        # 1) Explicit profile latent_node_id entries
+        if profile_latents:
+            for nid, prof_pinned_wh in profile_latents:
+                if nid in valve_per_node_res:
+                    tw, th = self._align_dim_16(valve_per_node_res[nid][0], 64), self._align_dim_16(
+                        valve_per_node_res[nid][1], 64
+                    )
+                    src = "valve_node"
+                elif prof_pinned_wh is not None:
+                    tw, th = self._align_dim_16(prof_pinned_wh[0], 64), self._align_dim_16(
+                        prof_pinned_wh[1], 64
+                    )
+                    src = "profile_pinned"
+                else:
+                    tw, th = dyn_w, dyn_h
+                    src = dyn_source
+
+                try:
+                    inputs = _check_writable_wh_node(
+                        nid, f"WORKFLOW_PROFILES[{wf_name}].latent_node_id"
+                    )
+                except ValueError:
+                    if strict_require:
+                        raise
+                    continue
+
+                inputs["width"] = tw
+                inputs["height"] = th
+                if "batch_size" in inputs and isinstance(inputs["batch_size"], (int, float)):
+                    inputs["batch_size"] = 1
+                applied_nodes.append({"node_id": nid, "width": tw, "height": th, "source": src})
+                handled_ids.add(nid)
+
+        # 2) Any node IDs explicitly specified in Valves.DEFAULT_RESOLUTION not already handled above
+        for nid, valve_wh in valve_per_node_res.items():
+            if nid in handled_ids:
+                continue
+            inputs = _check_writable_wh_node(nid, "Valves.DEFAULT_RESOLUTION")
+            tw = self._align_dim_16(valve_wh[0], 64)
+            th = self._align_dim_16(valve_wh[1], 64)
+            inputs["width"] = tw
+            inputs["height"] = th
+            if "batch_size" in inputs and isinstance(inputs["batch_size"], (int, float)):
+                inputs["batch_size"] = 1
+            applied_nodes.append({"node_id": nid, "width": tw, "height": th, "source": "valve_node"})
+            handled_ids.add(nid)
+
+        # 3) If profile latent_node_id is blank, auto-detect known empty latent nodes
+        if not profile_latents:
+            for nid, node in workflow.items():
+                nid_str = str(nid)
+                if nid_str in handled_ids or not isinstance(node, dict):
+                    continue
+                if node.get("class_type") in self._AUTO_LATENT_CLASS_TYPES:
+                    inputs = node.get("inputs", {})
+                    if (
+                        isinstance(inputs, dict)
+                        and isinstance(inputs.get("width"), (int, float))
+                        and isinstance(inputs.get("height"), (int, float))
+                    ):
+                        inputs["width"] = dyn_w
+                        inputs["height"] = dyn_h
+                        if "batch_size" in inputs and isinstance(inputs["batch_size"], (int, float)):
+                            inputs["batch_size"] = 1
+                        applied_nodes.append(
+                            {
+                                "node_id": nid_str,
+                                "width": dyn_w,
+                                "height": dyn_h,
+                                "source": dyn_source,
+                            }
+                        )
+                        handled_ids.add(nid_str)
+
+        if strict_require and not applied_nodes:
+            reason_bits = []
+            if res_valve_configured:
+                reason_bits.append(f"DEFAULT_RESOLUTION='{str(raw_res).strip()}'")
+            if mp_valve is not None and not mp_skipped:
+                reason_bits.append(f"DEFAULT_MEGAPIXEL='{mp_valve}'")
+            if has_llm_size:
+                reason_bits.append(f"requested {dyn_w}x{dyn_h}")
+            req_desc = ", ".join(reason_bits) or "resolution override"
+            raise ValueError(
+                f"Resolution was NOT applied ({req_desc}): workflow [{wf_name}] has no matching writable "
+                f"resolution node (configure 'latent_node_id' in WORKFLOW_PROFILES[{wf_name}] pointing to a node "
+                f"with numeric 'width' and 'height' inputs). Generation aborted."
+            )
+
+        # Pick primary display size (prefer first dynamic/unpinned node).
+        primary = next(
+            (n for n in applied_nodes if n["source"] not in ("profile_pinned", "valve_node")),
+            applied_nodes[0] if applied_nodes else None,
+        )
+        safe_w = primary["width"] if primary else dyn_w
+        safe_h = primary["height"] if primary else dyn_h
+
+        if len(applied_nodes) == 1:
+            n0 = applied_nodes[0]
+            summary = f"{n0['width']}x{n0['height']} (node #{n0['node_id']}, source: {n0['source']})"
+        elif len(applied_nodes) > 1:
+            parts = [
+                f"node #{n['node_id']}={n['width']}x{n['height']} ({n['source']})"
+                for n in applied_nodes
+            ]
+            summary = ", ".join(parts)
+        else:
+            summary = f"{safe_w}x{safe_h} (workflow default; no latent node matched)"
+
+        if mp_skipped:
+            summary = f"{summary}; DEFAULT_MEGAPIXEL skipped because DEFAULT_RESOLUTION is set"
+
+        return {
+            "width": safe_w,
+            "height": safe_h,
+            "source": primary["source"] if primary else dyn_source,
+            "applied_nodes": applied_nodes,
+            "megapixel_skipped": mp_skipped,
+            "summary": summary,
+        }
+
     def _resolve_seed(
         self, seed: Optional[int] = None, default_seed: Optional[str] = None
     ) -> Tuple[int, str]:
@@ -3004,6 +3922,7 @@ class Tools:
             except Exception:
                 pass
         payload["sampler_tuning_info"] = sampler_info
+        payload["resolution_policy"] = self._build_resolution_policy_info()
         if configured_loaders:
             payload["configured_model_loaders"] = configured_loaders
 
@@ -3539,8 +4458,8 @@ class Tools:
     async def generate_image_with_loras(
         self,
         prompt: str,
-        width: int = 832,
-        height: int = 1216,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
         count: int = 1,
         selected_loras: List[Any] = [],
         workflow_name: str = "",
@@ -3558,8 +4477,8 @@ class Tools:
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
         Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
         :param prompt: Positive image prompt, including trigger words for all active LoRAs. When the user supplies a finished prompt or asks to use their prompt directly without rewriting, set verbatim=True and copy the positive prompt word-for-word (preserving exact English casing, punctuation, newlines, and weight syntax like (xxx:1.2) or [a:b:0.5]). When the user's input contains labeled positive/negative sections (e.g. Positive:/Negative:, 正向：/负向：, Prompt:/Neg:, Negative prompt:, or clearly separated prompt blocks), strip only the section labels and pass positive and negative parts separately into prompt and negative_prompt without mixing them.
-        :param width: Base image width in pixels; must be a multiple of 16.
-        :param height: Base image height in pixels; must be a multiple of 16.
+        :param width: Optional base image width in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.DEFAULT_RESOLUTION or Valves.DEFAULT_MEGAPIXEL applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
+        :param height: Optional base image height in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.DEFAULT_RESOLUTION or Valves.DEFAULT_MEGAPIXEL applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
@@ -3984,40 +4903,17 @@ class Tools:
                     f"(workflow [{wf_name}] has no negative_node_id configured)."
                 )
 
-            # 1.8 Set the initial latent dimensions and force batch_size to 1 to limit peak memory use.
-            safe_w = max(512, (int(width) // 16) * 16)
-            safe_h = max(512, (int(height) // 16) * 16)
+            # 1.8 Resolve and apply initial latent dimensions (and force batch_size=1).
             safe_count = max(1, min(4, int(count)))
-            latent_cfg = str(profile.get("latent_node_id", "")).strip()
-            latent_ids = [x.strip() for x in latent_cfg.split(",") if x.strip()]
-
-            if latent_ids:
-                for lid in latent_ids:
-                    latent_node = base_workflow.get(lid)
-                    if latent_node and isinstance(latent_node.get("inputs"), dict):
-                        if "width" in latent_node["inputs"]:
-                            latent_node["inputs"]["width"] = safe_w
-                        if "height" in latent_node["inputs"]:
-                            latent_node["inputs"]["height"] = safe_h
-                        if "batch_size" in latent_node["inputs"]:
-                            latent_node["inputs"]["batch_size"] = 1
-            else:
-                for node in base_workflow.values():
-                    if not isinstance(node, dict):
-                        continue
-                    if node.get("class_type") in {
-                        "EmptyLatentImage",
-                        "EmptySD3LatentImage",
-                        "FluxEmptyLatent",
-                    }:
-                        inputs = node.get("inputs", {})
-                        if isinstance(inputs.get("width"), (int, float)) and isinstance(
-                            inputs.get("height"), (int, float)
-                        ):
-                            inputs["width"] = safe_w
-                            inputs["height"] = safe_h
-                        if "batch_size" in inputs:
-                            inputs["batch_size"] = 1
+            try:
+                res_info = self._apply_resolution_settings(
+                    base_workflow, profile, wf_name, width, height
+                )
+            except ValueError as e:
+                return str(e)
+            safe_w = res_info["width"]
+            safe_h = res_info["height"]
+            resolution_summary = res_info["summary"]
 
             all_applied_loras = list(active_wf_notes.values()) + lora_summary
 
@@ -4118,15 +5014,60 @@ class Tools:
 
                 submit_ts = time.time()
                 node_err_summary = ""
+                client_id = str(uuid.uuid4())
+                tracker = _ComfyUIProgressTracker(iter_workflow, whitelist=whitelist)
+                ws_client: Optional[_ComfyUIWsClient] = None
+                ws_task: Optional[asyncio.Task] = None
+
+                async def _ws_pump(
+                    _client: _ComfyUIWsClient, _tracker: _ComfyUIProgressTracker
+                ) -> None:
+                    try:
+                        while True:
+                            raw_msg = await _client.recv_text(timeout=30.0)
+                            if raw_msg is None:
+                                break
+                            _tracker.handle_message(raw_msg)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+
+                base_http = str(self.valves.COMFYUI_URL or "").strip().rstrip("/")
+                if base_http.startswith("https://"):
+                    ws_url = f"wss://{base_http[8:]}/ws?clientId={client_id}"
+                elif base_http.startswith("http://"):
+                    ws_url = f"ws://{base_http[7:]}/ws?clientId={client_id}"
+                else:
+                    ws_url = ""
+                if ws_url:
+                    try:
+                        ws_client = _ComfyUIWsClient(ws_url, connect_timeout=4.0)
+                        await ws_client.connect()
+                        tracker.ws_connected = True
+                        ws_task = asyncio.create_task(_ws_pump(ws_client, tracker))
+                    except Exception as ws_err:
+                        logger.debug(
+                            "ComfyUI WebSocket progress connection unavailable (falling back to elapsed time): %s",
+                            ws_err,
+                        )
+                        if ws_client:
+                            await ws_client.close()
+                            ws_client = None
+
                 try:
+                    prompt_payload: Dict[str, Any] = {"prompt": iter_workflow}
+                    if ws_client is not None:
+                        prompt_payload["client_id"] = client_id
                     res = await asyncio.to_thread(
                         self._http_post_json,
                         f"{self.valves.COMFYUI_URL}/prompt",
-                        {"prompt": iter_workflow},
+                        prompt_payload,
                         15,
                     )
                     submitted = True
                     prompt_id = res["prompt_id"]
+                    tracker.set_prompt_id(prompt_id)
                     node_err_summary, failed_outputs = (
                         self._extract_comfyui_node_errors(res.get("node_errors"))
                     )
@@ -4158,6 +5099,10 @@ class Tools:
                             f"Please check the model/file paths and node settings in ComfyUI, then re-export the workflow (Export API)."
                         )
                 except urllib.error.HTTPError as e:
+                    if ws_task:
+                        ws_task.cancel()
+                    if ws_client:
+                        await ws_client.close()
                     if all_native_files and __event_emitter__:
                         await __event_emitter__(
                             {"type": "files", "data": {"files": all_native_files}}
@@ -4179,6 +5124,10 @@ class Tools:
                         )
                     return f"ComfyUI rejected the job ({e.code}): {err_detail[:400]}"
                 except Exception as e:
+                    if ws_task:
+                        ws_task.cancel()
+                    if ws_client:
+                        await ws_client.close()
                     if all_native_files and __event_emitter__:
                         await __event_emitter__(
                             {"type": "files", "data": {"files": all_native_files}}
@@ -4186,221 +5135,239 @@ class Tools:
                     return f"Could not submit the ComfyUI job: {e}"
 
                 iter_completed = False
-                for step in range(600):
-                    await asyncio.sleep(2)
-                    elapsed = int(time.time() - submit_ts)
-                    if __event_emitter__ and step % 5 == 0:
-                        await __event_emitter__(
-                            {
-                                "type": "status",
-                                "data": {
-                                    "description": f"{progress_prefix} rendering in ComfyUI ({elapsed}s elapsed)...",
-                                    "done": False,
-                                },
-                            }
-                        )
+                deadline_ts = submit_ts + 1200.0
+                try:
+                    while time.time() < deadline_ts:
+                        tracker.wake_event.clear()
+                        try:
+                            await asyncio.wait_for(tracker.wake_event.wait(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            pass
 
-                    try:
-                        history = await asyncio.to_thread(
-                            self._http_get_json,
-                            f"{self.valves.COMFYUI_URL}/history/{prompt_id}",
-                            10,
-                        )
-                    except Exception:
-                        continue
-
-                    if prompt_id in history:
-                        record = history[prompt_id]
-                        if record.get("status", {}).get("status_str") == "error":
-                            if all_native_files and __event_emitter__:
-                                await __event_emitter__(
-                                    {
-                                        "type": "files",
-                                        "data": {"files": all_native_files},
-                                    }
-                                )
-                            if __event_emitter__:
-                                await __event_emitter__(
-                                    {
-                                        "type": "status",
-                                        "data": {
-                                            "description": f"{progress_prefix} ComfyUI reported an execution error.",
-                                            "done": True,
-                                        },
-                                    }
-                                )
-                            err_msg = self._format_comfyui_execution_error(
-                                record, wf_name, applied_loaders
+                        now_ts = time.time()
+                        elapsed = int(now_ts - submit_ts)
+                        if __event_emitter__ and not tracker.execution_done and tracker.should_emit(now_ts):
+                            tracker.mark_emitted(now_ts)
+                            await __event_emitter__(
+                                {
+                                    "type": "status",
+                                    "data": {
+                                        "description": tracker.format_status(progress_prefix, elapsed),
+                                        "done": False,
+                                    },
+                                }
                             )
-                            if all_native_files:
-                                return f"{err_msg} Kept {len(all_native_files)} previously generated image(s)."
-                            return err_msg
 
-                        outputs = record.get("outputs", {})
-                        target_node_ids = (
-                            whitelist if whitelist else list(outputs.keys())
-                        )
+                        try:
+                            history = await asyncio.to_thread(
+                                self._http_get_json,
+                                f"{self.valves.COMFYUI_URL}/history/{prompt_id}",
+                                10,
+                            )
+                        except Exception:
+                            continue
 
-                        collected_imgs: List[Dict[str, Any]] = []
-                        seen_keys = set()
+                        if prompt_id in history:
+                            record = history[prompt_id]
+                            if record.get("status", {}).get("status_str") == "error":
+                                if all_native_files and __event_emitter__:
+                                    await __event_emitter__(
+                                        {
+                                            "type": "files",
+                                            "data": {"files": all_native_files},
+                                        }
+                                    )
+                                if __event_emitter__:
+                                    await __event_emitter__(
+                                        {
+                                            "type": "status",
+                                            "data": {
+                                                "description": f"{progress_prefix} ComfyUI reported an execution error.",
+                                                "done": True,
+                                            },
+                                        }
+                                    )
+                                err_msg = self._format_comfyui_execution_error(
+                                    record, wf_name, applied_loaders
+                                )
+                                if all_native_files:
+                                    return f"{err_msg} Kept {len(all_native_files)} previously generated image(s)."
+                                return err_msg
 
-                        for node_id in target_node_ids:
-                            out = outputs.get(node_id)
-                            if not isinstance(out, dict):
-                                continue
-                            for val in out.values():
-                                if not isinstance(val, list):
+                            outputs = record.get("outputs", {})
+                            target_node_ids = (
+                                whitelist if whitelist else list(outputs.keys())
+                            )
+
+                            collected_imgs: List[Dict[str, Any]] = []
+                            seen_keys = set()
+
+                            for node_id in target_node_ids:
+                                out = outputs.get(node_id)
+                                if not isinstance(out, dict):
                                     continue
-                                for item in val:
-                                    if not (
-                                        isinstance(item, dict) and "filename" in item
-                                    ):
+                                for val in out.values():
+                                    if not isinstance(val, list):
                                         continue
-                                    img_type = item.get("type", "output")
-                                    sub = (
-                                        item.get("subfolder", "")
-                                        .replace("\\", "/")
-                                        .strip("/")
-                                    )
-                                    dedup_key = (
-                                        node_id,
-                                        sub,
-                                        item["filename"],
-                                        img_type,
-                                    )
-                                    if dedup_key in seen_keys:
-                                        continue
-                                    seen_keys.add(dedup_key)
-
-                                    source_file: Optional[Path] = None
-                                    if img_type == "output" and out_root.exists():
-                                        cand = (
-                                            out_root / sub / item["filename"]
-                                            if sub
-                                            else out_root / item["filename"]
+                                    for item in val:
+                                        if not (
+                                            isinstance(item, dict) and "filename" in item
+                                        ):
+                                            continue
+                                        img_type = item.get("type", "output")
+                                        sub = (
+                                            item.get("subfolder", "")
+                                            .replace("\\", "/")
+                                            .strip("/")
                                         )
-                                        if cand.exists():
-                                            source_file = cand
+                                        dedup_key = (
+                                            node_id,
+                                            sub,
+                                            item["filename"],
+                                            img_type,
+                                        )
+                                        if dedup_key in seen_keys:
+                                            continue
+                                        seen_keys.add(dedup_key)
 
+                                        source_file: Optional[Path] = None
+                                        if img_type == "output" and out_root.exists():
+                                            cand = (
+                                                out_root / sub / item["filename"]
+                                                if sub
+                                                else out_root / item["filename"]
+                                            )
+                                            if cand.exists():
+                                                source_file = cand
+
+                                        collected_imgs.append(
+                                            {
+                                                "node_id": node_id,
+                                                "filename": item["filename"],
+                                                "subfolder": sub,
+                                                "type": img_type,
+                                                "source_file": source_file,
+                                            }
+                                        )
+
+                            if not collected_imgs and not whitelist and out_root.exists():
+                                recent = sorted(
+                                    [
+                                        p
+                                        for p in out_root.rglob("*")
+                                        if p.is_file()
+                                        and p.suffix.lower()
+                                        in {".png", ".jpg", ".jpeg", ".webp"}
+                                        and p.stat().st_mtime >= submit_ts - 2
+                                    ],
+                                    key=lambda p: p.stat().st_mtime,
+                                )
+                                for p in recent:
+                                    rel_sub = str(p.parent.relative_to(out_root)).replace(
+                                        "\\", "/"
+                                    )
+                                    if rel_sub == ".":
+                                        rel_sub = ""
                                     collected_imgs.append(
                                         {
-                                            "node_id": node_id,
-                                            "filename": item["filename"],
-                                            "subfolder": sub,
-                                            "type": img_type,
-                                            "source_file": source_file,
+                                            "node_id": "scan",
+                                            "filename": p.name,
+                                            "subfolder": rel_sub,
+                                            "type": "output",
+                                            "source_file": p,
                                         }
                                     )
 
-                        if not collected_imgs and not whitelist and out_root.exists():
-                            recent = sorted(
-                                [
-                                    p
-                                    for p in out_root.rglob("*")
-                                    if p.is_file()
-                                    and p.suffix.lower()
-                                    in {".png", ".jpg", ".jpeg", ".webp"}
-                                    and p.stat().st_mtime >= submit_ts - 2
-                                ],
-                                key=lambda p: p.stat().st_mtime,
-                            )
-                            for p in recent:
-                                rel_sub = str(p.parent.relative_to(out_root)).replace(
-                                    "\\", "/"
-                                )
-                                if rel_sub == ".":
-                                    rel_sub = ""
-                                collected_imgs.append(
-                                    {
-                                        "node_id": "scan",
-                                        "filename": p.name,
-                                        "subfolder": rel_sub,
-                                        "type": "output",
-                                        "source_file": p,
-                                    }
-                                )
-
-                        if not collected_imgs:
-                            if all_native_files and __event_emitter__:
-                                await __event_emitter__(
-                                    {
-                                        "type": "files",
-                                        "data": {"files": all_native_files},
-                                    }
-                                )
-                            if __event_emitter__:
-                                await __event_emitter__(
-                                    {
-                                        "type": "status",
-                                        "data": {
-                                            "description": f"{progress_prefix} completed, but the output node allowlist produced no images.",
-                                            "done": True,
-                                        },
-                                    }
-                                )
-                            if node_err_summary:
+                            if not collected_imgs:
+                                if all_native_files and __event_emitter__:
+                                    await __event_emitter__(
+                                        {
+                                            "type": "files",
+                                            "data": {"files": all_native_files},
+                                        }
+                                    )
+                                if __event_emitter__:
+                                    await __event_emitter__(
+                                        {
+                                            "type": "status",
+                                            "data": {
+                                                "description": f"{progress_prefix} completed, but the output node allowlist produced no images.",
+                                                "done": True,
+                                            },
+                                        }
+                                    )
+                                if node_err_summary:
+                                    return (
+                                        f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]. "
+                                        f"ComfyUI reported validation errors that likely caused these outputs to be ignored: {node_err_summary}. "
+                                        f"Please check the model/file paths and node settings in ComfyUI, re-export the workflow (Export API), and verify output_node_whitelist."
+                                    )
                                 return (
                                     f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]. "
-                                    f"ComfyUI reported validation errors that likely caused these outputs to be ignored: {node_err_summary}. "
-                                    f"Please check the model/file paths and node settings in ComfyUI, re-export the workflow (Export API), and verify output_node_whitelist."
+                                    f"Please verify that output_node_whitelist matches an active Save/Preview node and check ComfyUI for missing models, "
+                                    f"mismatched file paths (re-export the workflow via Export API if folders/filenames changed), or server-side validation errors."
                                 )
-                            return (
-                                f"The job completed, but no output images were found from the allowlisted nodes ({whitelist_cfg}) in workflow [{wf_name}]. "
-                                f"Please verify that output_node_whitelist matches an active Save/Preview node and check ComfyUI for missing models, "
-                                f"mismatched file paths (re-export the workflow via Export API if folders/filenames changed), or server-side validation errors."
-                            )
 
-                        batch_id = f"{int(time.time() * 1000) % 65536:04x}_{run_idx + 1}"
-                        for idx, entry in enumerate(collected_imgs, start=1):
-                            fname = entry["filename"]
-                            sub = entry["subfolder"]
-                            img_type = entry["type"]
-                            src_file: Optional[Path] = entry["source_file"]
+                            batch_id = f"{int(time.time() * 1000) % 65536:04x}_{run_idx + 1}"
+                            for idx, entry in enumerate(collected_imgs, start=1):
+                                fname = entry["filename"]
+                                sub = entry["subfolder"]
+                                img_type = entry["type"]
+                                src_file: Optional[Path] = entry["source_file"]
 
-                            ext = Path(fname).suffix or ".png"
-                            local_name = f"{batch_id}_{idx}{ext}"
-                            local_file = cache_dir / local_name
+                                ext = Path(fname).suffix or ".png"
+                                local_name = f"{batch_id}_{idx}{ext}"
+                                local_file = cache_dir / local_name
 
-                            def _fetch_to_local(
-                                _src: Optional[Path] = src_file,
-                                _fname: str = fname,
-                                _sub: str = sub,
-                                _itype: str = img_type,
-                                _dst: Path = local_file,
-                            ):
-                                if _src and _src.exists():
-                                    _dst.write_bytes(_src.read_bytes())
-                                    return
-                                q = urllib.parse.urlencode(
+                                def _fetch_to_local(
+                                    _src: Optional[Path] = src_file,
+                                    _fname: str = fname,
+                                    _sub: str = sub,
+                                    _itype: str = img_type,
+                                    _dst: Path = local_file,
+                                ):
+                                    if _src and _src.exists():
+                                        _dst.write_bytes(_src.read_bytes())
+                                        return
+                                    q = urllib.parse.urlencode(
+                                        {
+                                            "filename": _fname,
+                                            "subfolder": _sub,
+                                            "type": _itype,
+                                        }
+                                    )
+                                    view_url = f"{self.valves.COMFYUI_URL}/view?{q}"
+                                    with urllib.request.urlopen(view_url, timeout=30) as r:
+                                        _dst.write_bytes(r.read())
+
+                                try:
+                                    await asyncio.to_thread(_fetch_to_local)
+                                except Exception:
+                                    continue
+
+                                all_native_files.append(
                                     {
-                                        "filename": _fname,
-                                        "subfolder": _sub,
-                                        "type": _itype,
+                                        "type": "image",
+                                        "url": f"/cache/image/generations/{local_name}",
                                     }
                                 )
-                                view_url = f"{self.valves.COMFYUI_URL}/view?{q}"
-                                with urllib.request.urlopen(view_url, timeout=30) as r:
-                                    _dst.write_bytes(r.read())
+                                all_saved_paths.append(str(local_file))
+                                tag_label = "Save" if img_type == "output" else "Preview"
+                                note_str = f"Node {entry['node_id']} ({tag_label})"
+                                if note_str not in all_node_notes:
+                                    all_node_notes.append(note_str)
 
-                            try:
-                                await asyncio.to_thread(_fetch_to_local)
-                            except Exception:
-                                continue
-
-                            all_native_files.append(
-                                {
-                                    "type": "image",
-                                    "url": f"/cache/image/generations/{local_name}",
-                                }
-                            )
-                            all_saved_paths.append(str(local_file))
-                            tag_label = "Save" if img_type == "output" else "Preview"
-                            note_str = f"Node {entry['node_id']} ({tag_label})"
-                            if note_str not in all_node_notes:
-                                all_node_notes.append(note_str)
-
-                        iter_completed = True
-                        break
+                            iter_completed = True
+                            break
+                finally:
+                    if ws_task:
+                        ws_task.cancel()
+                        try:
+                            await ws_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                    if ws_client:
+                        await ws_client.close()
 
                 if not iter_completed:
                     if all_native_files and __event_emitter__:
@@ -4503,7 +5470,7 @@ class Tools:
 
                 return (
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
-                    f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, pipeline: {' -> '.join(all_node_notes)}, "
+                    f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, resolution: {resolution_summary}, pipeline: {' -> '.join(all_node_notes)}, "
                     f"verbatim: {bool(verbatim)}, used_prompt: {used_prompt_text}, used_negative_prompt: {used_neg_text}{neg_ignore_suffix}, "
                     f"LoRAs: {lora_text}{trigger_note}{model_loader_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "

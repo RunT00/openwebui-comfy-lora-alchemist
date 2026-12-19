@@ -130,6 +130,8 @@ Click the **gear icon (Settings / Valves)** next to any installed tool or functi
 |  | `LORA_DIR` | `/loras` | **🔍 Check** | Mounted LoRA root directory inside the container. |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 Check** | Mounted ComfyUI output directory inside the container. |
 |  | `DEFAULT_WORKFLOW` | `default` | **🔍 Check** | Default workflow key (must match a key in `WORKFLOW_PROFILES`). |
+|  | `DEFAULT_RESOLUTION` | empty | ⚪ Optional | Optional default resolution: `'832x1216'` (global; chat requests can still override ratio/size) or per-node fixed sizes like `'5:832x1216, 18:1024x1024'`. Skips `DEFAULT_MEGAPIXEL` when non-empty and aborts if no matching writable resolution node exists. |
+|  | `DEFAULT_MEGAPIXEL` | empty | ⚪ Optional | Optional target megapixel budget (`1024x1024` = `1.0` MP base, e.g., `'1.0'`, `'1.5'`). Automatically skipped when `DEFAULT_RESOLUTION` is set; rescales model-chosen aspect ratios to the target pixel count (aligned to 16). |
 |  | `AUTO_FREE_MEMORY` | `true` | ⚪ Optional | Automatically call ComfyUI `POST /free` after a generation batch finishes when the queue is idle (`false` keeps models warm in VRAM/RAM). |
 |  | `ENABLE_NSFW_LORAS` | `false` | **🔍 Check** | Whether to include LoRAs marked as NSFW in the index. |
 |  | `LORA_CATALOG_PATH` | empty | ⚪ Optional | Leave empty to auto-detect `/loras/.pairing_catalog.json`. |
@@ -192,7 +194,7 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 | **Positive Prompt** (`CLIPTextEncode` wired to `positive`) | `positive_node_id` | **Required**; check the wire so you don't pick the negative prompt node (e.g., `"6"`). |
 | **Negative Prompt** (`CLIPTextEncode` wired to `negative`) | `negative_node_id`, `negative_input_key` | Optional; supports comma-separated IDs. Leave `""` or omit for distilled / `CFG=1` / no-negative workflows. |
 | **LoRA Loader** (`LoraLoader` or `Power Lora Loader (rgthree)`) | `lora_node_map` | **Required**; loads LoRAs selected by the model (e.g., `"10"`). |
-| **Empty Latent** (`EmptyLatentImage` / `EmptySD3LatentImage`) | `latent_node_id` | Optional; controls output width/height (e.g., `"5"`). Auto-detected if omitted. |
+| **Empty Latent** (`EmptyLatentImage` / `EmptySD3LatentImage`) | `latent_node_id` | Optional; controls output width/height (`5` or `5, 18`, or pin fixed sizes per node with `5:832x1216, 18:1024x1024`). Auto-detected if omitted; aborts with an error if resolution/megapixel Valves are set and no writable node matches. |
 | **Sampler** (`KSampler`) | `ksampler_nodes` | Optional; enables seed locking and sampler overrides (e.g., `"3"`). |
 | **Output Image** (`SaveImage` or `PreviewImage`) | `output_node_whitelist` | Optional; returns images only from the listed node IDs (e.g., `"9"`, comma-separated). Using `PreviewImage` avoids cluttering ComfyUI's `output` folder. |
 | **Load Image** (`LoadImage`) | `load_image_node_id` | Required only for reference / `img2img` workflows (e.g., `"12"`). |

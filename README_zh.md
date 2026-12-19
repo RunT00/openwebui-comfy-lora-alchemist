@@ -130,6 +130,8 @@ services:
 |  | `LORA_DIR` | `/loras` | **🔍 建议核对** | 容器内挂载的 LoRA 根目录路径。 |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | 容器内挂载的 ComfyUI 输出目录路径。 |
 |  | `DEFAULT_WORKFLOW` | `default` | **🔍 建议核对** | 默认使用的工作流名称（须与 `WORKFLOW_PROFILES` 里的键一致）。 |
+|  | `DEFAULT_RESOLUTION` | 空 | ⚪ 保持默认 | 可选默认分辨率：填写 `'832x1216'`（全局生效；对话中明确要求改比例/尺寸时允许模型临时覆盖），或按节点固定宽高 `'5:832x1216, 18:1024x1024'`。非空时跳过 `DEFAULT_MEGAPIXEL`；未找到可写分辨率节点时直接中止并报错。 |
+|  | `DEFAULT_MEGAPIXEL` | 空 | ⚪ 保持默认 | 可选目标百万像素（按 `1024x1024` = `1.0` MP 计算，如 `'1.0'`、`'1.5'`）。当 `DEFAULT_RESOLUTION` 非空时自动跳过；留空分辨率时由模型自由选择画面比例并自动按 16 倍数等比缩放到目标像素量。 |
 |  | `AUTO_FREE_MEMORY` | `true` | ⚪ 保持默认 | 生图批次完成且队列空闲时，自动调用 ComfyUI `POST /free` 卸载模型并释放显存/内存（设为 `false` 可保留热模型缓存）。 |
 |  | `ENABLE_NSFW_LORAS` | `false` | **🔍 建议核对** | 是否允许检索索引中标记为 NSFW 的 LoRA。 |
 |  | `LORA_CATALOG_PATH` | 空 | ⚪ 保持默认 | 留空会自动读取 `/loras/.pairing_catalog.json`。 |
@@ -192,7 +194,7 @@ services:
 | **正向提示词输入框**（连到采样器 `positive` 的 `CLIPTextEncode`） | `positive_node_id` | **必填**，注意看清连线，别填成负向提示词的 ID（如 `"6"`） |
 | **负向提示词输入框**（连到采样器 `negative` 的 `CLIPTextEncode`） | `negative_node_id`、`negative_input_key` | 选填，多个节点用逗号分隔；蒸馏 / `CFG=1` / 无负向分支的工作流留空 `""` 或省略即可 |
 | **LoRA 加载器**（`LoraLoader` 或 `Power Lora Loader (rgthree)`） | `lora_node_map` | **必填**，用于挂载大模型挑选的 LoRA（如 `"10"`） |
-| **潜空间尺寸节点**（`EmptyLatentImage` / `EmptySD3LatentImage`） | `latent_node_id` | 选填，用于控制生成宽高（如 `"5"`，不填也会自动搜索） |
+| **潜空间尺寸节点**（`EmptyLatentImage` / `EmptySD3LatentImage`） | `latent_node_id` | 选填，用于控制生成宽高（如 `5` 或 `5, 18`；也可按节点固定尺寸，如 `5:832x1216, 18:1024x1024`）。不填也会自动搜索；若配置了分辨率/megapixel Valve 但无匹配节点则会直接中止并报错 |
 | **采样器**（`KSampler`） | `ksampler_nodes` | 选填，用于控制随机种子与采样步数（如 `"3"`） |
 | **输出图像节点**（`SaveImage` 或 `PreviewImage`） | `output_node_whitelist` | 选填，指定回传哪几个节点的图片（如 `"9"`，多个用逗号隔开）；用 `PreviewImage` 不会在本地 `output` 目录残留文件 |
 | **参考图加载节点**（`LoadImage`） | `load_image_node_id` | 仅图生图/参考图工作流需要（如 `"12"`） |
