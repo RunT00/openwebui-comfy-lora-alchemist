@@ -8,7 +8,7 @@ set "TOOL_LANG=zh"
 set "WORKSPACE_DIR=%~dp0workspace"
 if not exist "%WORKSPACE_DIR%" mkdir "%WORKSPACE_DIR%"
 set "CONFIG_FILE=%WORKSPACE_DIR%\user_config.bat"
-set "SHARED_CFG_SCRIPT=%~dp0..\config\shared_config.py"
+set "SHARED_CFG_SCRIPT=%~dp0..\config\src\shared_config.py"
 set "PYTHON_EXE="
 
 where python >nul 2>nul

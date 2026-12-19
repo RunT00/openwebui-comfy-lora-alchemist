@@ -28,7 +28,7 @@ SUPPORTED_KEYS = (
 )
 PATH_KEYS = {"LORA_DIR", "MODEL_DIR"}
 SECRET_KEYS = {"CIVITAI_API_KEY"}
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "shared_config.local.json"
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "shared_config.local.json"
 
 
 def load_shared_config(path: Optional[Path] = None) -> Dict[str, str]:
