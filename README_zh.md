@@ -169,7 +169,7 @@ services:
 
 > **AI 自动生成配置**：如果你不想自己找节点、改 JSON，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
 
-刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认自带一份**挖空 INI 模板**（不需要写 JSON 引号或花括号），**至少填好 `workflow_path` 和 `positive_node_id` 才能生图**。同时 100% 向后兼容以 `{` 开头的旧版 JSON 格式。
+刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认自带一份**挖空 INI 模板**（不需要写 JSON 引号或花括号），**至少填好 `workflow_path` 和 `positive_node_id_and_key` 才能生图**。同时 100% 向后兼容以 `{` 开头的旧版 JSON 格式。
 
 #### 1. 开启节点 ID 显示并导出 API 格式工作流
 
@@ -206,16 +206,16 @@ services:
 [default]
 desc = 默认文生图工作流
 workflow_path = /workflows/txt2img_api.json
-positive_node_id = 6
-positive_input_key = text
-negative_node_id =
-negative_input_key = text
+# 格式：<id>.<input_key>（多个节点用逗号分隔），例如 '6.text' 或 '6.text, 7.prompt'。
+positive_node_id_and_key = 6.text
+# 选填，同样格式：<id>.<input_key>，例如 '7.text' 或 '7.text, 8.prompt'。
+negative_node_id_and_key =
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3
-# 格式：<文件夹或底模名>:<节点ID> | 可选说明
-# 建议明确填写 LoRA 文件夹或底模名（如 Flux/:10 或 SDXL:10），防止模型挑错底模文件夹。
-# 仅当整个 LORA_DIR 都是同一底模时，才使用 *:10。
+# LoRA 格式：<文件夹或底模名>:<节点ID> | 可选说明
+# 例如：'lora = Flux/:10 | Flux LoRA' 或 'lora = wan2.2/high_noise/:10 | Wan 高噪 LoRA'
+# 建议明确填写 LoRA 文件夹或底模名，防止模型挑错底模文件夹；仅当整个 LORA_DIR 都是同一底模时才用 *:10。
 lora = Flux/:10 | Flux LoRA 加载器
 ```
 
@@ -225,16 +225,15 @@ lora = Flux/:10 | Flux LoRA 加载器
 [default]
 desc = 标准文生图工作流
 workflow_path = /workflows/txt2img_api.json
-positive_node_id = 6
-positive_input_key = text
-negative_node_id =
-negative_input_key = text
+positive_node_id_and_key = 6.text
+negative_node_id_and_key =
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3 | 主采样器
 lora = wan2.2/high_noise/:10 | Wan 高噪 LoRA 加载器
 lora = Flux/:22 | Flux LoRA 加载器
-# 可选覆盖模型权重（格式：<节点ID>:<相对路径>；DualCLIPLoader 用 | 分隔多个路径）：
+# 可选覆盖模型权重（无需双引号；格式：<节点ID>:<相对路径>；DualCLIPLoader 用 | 分隔多个路径）：
+# 例如：'load_model = 12:ZImageBase/model.safetensors'、'load_clip = 11:clip_l.safetensors | t5xxl.safetensors'、'load_vae = 13:ae.safetensors'
 # load_model = 12:ZImageBase/model.safetensors
 # load_clip = 11:clip_l.safetensors | t5xxl.safetensors
 # load_vae = 13:ae.safetensors
@@ -242,8 +241,7 @@ lora = Flux/:22 | Flux LoRA 加载器
 [img2img_ref]
 desc = 参考图修改与垫图工作流（需要用户上传参考图）
 workflow_path = /workflows/img2img_api.json
-positive_node_id = 6
-positive_input_key = text
+positive_node_id_and_key = 6.text
 load_image_node_id = 12
 output_node_whitelist = 9
 ksampler = base:3 | 图生图采样器
@@ -252,7 +250,7 @@ lora = SDXL/:10 | SDXL LoRA 加载器
 
 **配置项解释：**
 
-* **多节点 `positive_node_id` / `negative_node_id`**：支持三种写法——共用一个字段名（如 `6, 7` + `text`）、逗号分隔按顺序一一对应（如 `6, 7` + `text, prompt`），或直接写节点绑定字段名（如 `6.text, 7.prompt`）。
+* **`positive_node_id_and_key` / `negative_node_id_and_key`**：直接写 `<id>.<input_key>`（如 `6.text`），多个节点用逗号分隔（如 `6.text, 7.prompt`）；若只写数字 `6` 会默认使用 `.text`。旧版的 `positive_node_id` / `positive_input_key` / `negative_node_id` / `negative_input_key` 仍保持兼容。
 * **`ksampler`**：支持 `base:3`、直接写数字 `3`（自动归为 `base`），或用逗号 / 重复多行配置多个阶段（如 `base:3 | 主采样, hires:15 | 高清放大`）。`"base"` 只是阶段外号，不是模型名。
 * **`lora`（对应 `lora_node_map`）怎么填？** 每条**必须**写成 `<文件夹或底模名>:<节点ID>`（可选在后面加 `| 说明`）；直接写裸数字 `lora = 10` 会被拒绝，以防模型挑错底模文件夹：
   1. **写文件夹路径（最直观）**：填 `ComfyUI/models/loras/` 下的子文件夹路径（如 `Flux/:22`、`wan2.2/high_noise/:10`），子文件夹优先级高于父文件夹。

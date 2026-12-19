@@ -169,7 +169,7 @@ The filter checks `num_ctx` in the active request and model settings. If your Op
 
 > **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` JSON for you.
 
-When you first import `comfyui_image_generator.py`, `WORKFLOW_PROFILES` in its Settings comes pre-filled with a **blank INI template** (no JSON braces or quotes needed). **Fill in at least `workflow_path` and `positive_node_id` before generating images.** Legacy JSON format starting with `{` is also still fully supported.
+When you first import `comfyui_image_generator.py`, `WORKFLOW_PROFILES` in its Settings comes pre-filled with a **blank INI template** (no JSON braces or quotes needed). **Fill in at least `workflow_path` and `positive_node_id_and_key` before generating images.** Legacy JSON format starting with `{` is also still fully supported.
 
 #### 1. Show Node IDs on Canvas & Export API-Format Workflow
 
@@ -206,15 +206,16 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 [default]
 desc = Default text-to-image workflow
 workflow_path = /workflows/txt2img_api.json
-positive_node_id = 6
-positive_input_key = text
-negative_node_id =
-negative_input_key = text
+# Format: <id>.<input_key> (comma-separated for multiple nodes), e.g. '6.text' or '6.text, 7.prompt'.
+positive_node_id_and_key = 6.text
+# Optional; same format: <id>.<input_key>, e.g. '7.text' or '7.text, 8.prompt'.
+negative_node_id_and_key =
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3
-# Format: <folder_or_base_model>:<node_id> | optional description
-# Specify your LoRA folder or base model name (e.g. Flux/:10 or SDXL:10) so the model does not pick the wrong LoRA folder.
+# LoRA format: <folder_or_base_model>:<node_id> | optional description
+# e.g. 'lora = Flux/:10 | Flux LoRA' or 'lora = wan2.2/high_noise/:10 | Wan high-noise LoRA'
+# Specify your LoRA folder or base model name so the model does not pick the wrong LoRA folder.
 # Use '*:10' only if every LoRA in LORA_DIR shares the same base model.
 lora = Flux/:10 | Flux LoRA loader
 ```
@@ -225,16 +226,15 @@ lora = Flux/:10 | Flux LoRA loader
 [default]
 desc = Standard text-to-image workflow
 workflow_path = /workflows/txt2img_api.json
-positive_node_id = 6
-positive_input_key = text
-negative_node_id =
-negative_input_key = text
+positive_node_id_and_key = 6.text
+negative_node_id_and_key =
 latent_node_id = 5
 output_node_whitelist = 9
 ksampler = base:3 | Main KSampler
 lora = wan2.2/high_noise/:10 | Wan high-noise LoRA loader
 lora = Flux/:22 | Flux LoRA loader
-# Optional model weight overrides (format: <node_id>:<relative_path>, or use '|' for DualCLIPLoader):
+# Optional model weight overrides (no quotes needed; format: <node_id>:<relative_path>, or '|' for DualCLIPLoader):
+# e.g. 'load_model = 12:ZImageBase/model.safetensors', 'load_clip = 11:clip_l.safetensors | t5xxl.safetensors', 'load_vae = 13:ae.safetensors'
 # load_model = 12:ZImageBase/model.safetensors
 # load_clip = 11:clip_l.safetensors | t5xxl.safetensors
 # load_vae = 13:ae.safetensors
@@ -242,8 +242,7 @@ lora = Flux/:22 | Flux LoRA loader
 [img2img_ref]
 desc = Reference image editing workflow (requires an uploaded image)
 workflow_path = /workflows/img2img_api.json
-positive_node_id = 6
-positive_input_key = text
+positive_node_id_and_key = 6.text
 load_image_node_id = 12
 output_node_whitelist = 9
 ksampler = base:3 | Img2Img KSampler
@@ -252,7 +251,7 @@ lora = SDXL/:10 | SDXL LoRA loader
 
 **Plain-English Guide to Key Names:**
 
-* **`positive_node_id` / `negative_node_id` with multiple nodes**: You can pass a single shared `*_input_key` (e.g., `6, 7` + `text`), matching comma-separated keys in order (e.g., `6, 7` + `text, prompt`), or inline `<node_id>.<input_key>` bindings (e.g., `6.text, 7.prompt`).
+* **`positive_node_id_and_key` / `negative_node_id_and_key`**: Use `<id>.<input_key>` (e.g., `6.text`), or comma-separate multiple nodes (e.g., `6.text, 7.prompt`). Bare IDs like `6` default to `.text`. Legacy `positive_node_id` / `positive_input_key` / `negative_node_id` / `negative_input_key` keys also remain supported.
 * **`ksampler`**: Accepts `base:3`, a bare node ID `3` (defaults to `base`), or multiple stages separated by commas or repeated lines (e.g., `base:3 | Main, hires:15 | HiRes`). `"base"` is just a stage label you pick—not a model name.
 * **`lora` (mapped to `lora_node_map`)**: Each entry **must** include its routing key in `<folder_or_base_model>:<node_id>` format (optional `| description` after it). Bare node IDs like `lora = 10` are rejected to prevent routing LoRAs from the wrong base model folder:
   1. **Use folder paths (most intuitive)**: e.g., `Flux/:22` or `wan2.2/high_noise/:10` (relative to `ComfyUI/models/loras/`). Longer/more specific subfolders win over parent folders.

@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.5.1
+version: 1.5.2
 license: MIT
 """
 
@@ -54,19 +54,20 @@ _DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one [section] per ComfyUI API
 [default]
 desc = Default text-to-image workflow
 workflow_path =
-# Supports multiple nodes (e.g. '6, 7' with shared key, matching comma-separated keys, or '6.text, 7.prompt').
-positive_node_id =
-positive_input_key = text
-negative_node_id =
-negative_input_key = text
+# Format: <id>.<input_key> (comma-separated for multiple nodes), e.g. '6.text' or '6.text, 7.prompt'.
+positive_node_id_and_key =
+# Optional; same format: <id>.<input_key>, e.g. '7.text' or '7.text, 8.prompt'.
+negative_node_id_and_key =
 latent_node_id =
 output_node_whitelist =
 ksampler = base:
 # LoRA format: <folder_or_base_model>:<node_id> | optional description
+# e.g. 'lora = Flux/:10 | Flux LoRA' or 'lora = wan2.2/high_noise/:10 | Wan high-noise LoRA'
 # Repeat the 'lora =' line for multiple loaders (use '*:<node_id>' only if all LoRAs share one base model).
 lora =
 load_image_node_id =
 # Optional model loader overrides (no quotes needed; format: <node_id>:<relative_path>, or '|' for DualCLIPLoader):
+# e.g. 'load_model = 12:ZImageBase/model.safetensors', 'load_clip = 11:clip_l.safetensors | t5xxl.safetensors', 'load_vae = 13:ae.safetensors'
 load_model =
 load_clip =
 load_vae ="""
@@ -969,11 +970,13 @@ class Tools:
         "description": "desc",
         "workflow_path": "workflow_path",
         "workflow": "workflow_path",
+        "positive_node_id_and_key": "positive_node_id",
         "positive_node_id": "positive_node_id",
         "positive_node": "positive_node_id",
         "positive": "positive_node_id",
         "positive_input_key": "positive_input_key",
         "positive_key": "positive_input_key",
+        "negative_node_id_and_key": "negative_node_id",
         "negative_node_id": "negative_node_id",
         "negative_node": "negative_node_id",
         "negative": "negative_node_id",
@@ -1356,7 +1359,7 @@ class Tools:
             raise ValueError(
                 f"Workflow profile [{chosen_key}] is missing 'workflow_path'. "
                 "Open Tool Settings (Valves) -> WORKFLOW_PROFILES and fill in 'workflow_path' "
-                "(e.g. /workflows/txt2img_api.json) and 'positive_node_id'."
+                "(e.g. /workflows/txt2img_api.json) and 'positive_node_id_and_key' (e.g. 6.text)."
             )
         return chosen_key, chosen_profile, available_summary
 
@@ -3441,7 +3444,11 @@ class Tools:
             # 1.5 Set the positive prompt on configured nodes.
             try:
                 pos_targets = self._resolve_prompt_node_targets(
-                    str(profile.get("positive_node_id", "")),
+                    str(
+                        profile.get("positive_node_id_and_key")
+                        or profile.get("positive_node_id")
+                        or ""
+                    ),
                     profile.get("positive_input_key", "text"),
                     default_key="text",
                     label="positive",
@@ -3450,7 +3457,7 @@ class Tools:
             except ValueError as e:
                 return str(e)
             if not pos_targets:
-                return f"Workflow [{wf_name}] has no positive_node_id configured."
+                return f"Workflow [{wf_name}] has no positive_node_id_and_key (or positive_node_id) configured."
 
             for pid, pos_key in pos_targets:
                 pos_node = base_workflow.get(pid)
@@ -3467,7 +3474,11 @@ class Tools:
             # 1.6 Set the negative prompt on configured nodes when negative_prompt is provided.
             try:
                 neg_targets = self._resolve_prompt_node_targets(
-                    str(profile.get("negative_node_id") or ""),
+                    str(
+                        profile.get("negative_node_id_and_key")
+                        or profile.get("negative_node_id")
+                        or ""
+                    ),
                     profile.get("negative_input_key"),
                     default_key="text",
                     label="negative",
