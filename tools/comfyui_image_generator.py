@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.7.0
+version: 1.7.1
 license: MIT
 """
 
@@ -2373,6 +2373,29 @@ class Tools:
                     return v
         return None
 
+    @staticmethod
+    def _suggest_similar_loras(
+        raw_input: str, lora_map: Dict[str, str], limit: int = 3
+    ) -> List[str]:
+        """Return up to `limit` close real ComfyUI LoRA names for a missing/mistyped lookup."""
+        if not raw_input or not lora_map:
+            return []
+        query_rel = raw_input.strip().replace("\\", "/").lower()
+        query_no_ext = str(Path(query_rel).with_suffix("")).replace("\\", "/")
+        query_stem = Path(query_rel).stem or query_rel
+        scored: List[Tuple[float, str]] = []
+        for norm_path, real_name in lora_map.items():
+            cand_no_ext = str(Path(norm_path).with_suffix("")).replace("\\", "/")
+            cand_stem = Path(norm_path).stem or norm_path
+            score = max(
+                difflib.SequenceMatcher(None, query_no_ext, cand_no_ext).ratio(),
+                difflib.SequenceMatcher(None, query_stem, cand_stem).ratio(),
+            )
+            if score >= 0.55:
+                scored.append((score, real_name))
+        scored.sort(key=lambda item: (-item[0], item[1].lower()))
+        return [name for _, name in scored[:limit]]
+
     def _read_safetensors_meta(self, file_path: Path) -> Dict[str, Any]:
         try:
             with open(file_path, "rb") as f:
@@ -3709,11 +3732,25 @@ class Tools:
 
         priority_list: List[Dict[str, Any]] = []
         for nk, wf_item in wf_loras.items():
-            canonical_name = lora_map.get(nk, wf_item["raw_lora"])
+            resolved_exact = self._resolve_exact_lora(wf_item["raw_lora"], lora_map)
+            canonical_name = resolved_exact or lora_map.get(nk, wf_item["raw_lora"])
             meta = await asyncio.to_thread(
                 self._extract_lora_info, canonical_name, catalog_map
             )
-            if wf_item["is_on"]:
+            if resolved_exact is None:
+                meta["missing_in_comfyui"] = True
+                meta["workflow_status"] = (
+                    "ACTIVE_IN_WORKFLOW" if wf_item["is_on"] else "DISABLED_PRESET_IN_WORKFLOW"
+                )
+                if wf_item["is_on"]:
+                    meta["workflow_strength"] = wf_item["strength"]
+                else:
+                    meta["preset_strength"] = wf_item["strength"]
+                meta["usage_instruction"] = (
+                    "Stale/missing in ComfyUI's live LoraLoader list (not found on disk or ComfyUI needs refresh). "
+                    "Do NOT pass this path to get_lora_details or selected_loras; pick valid LoRAs from other_available_loras instead."
+                )
+            elif wf_item["is_on"]:
                 meta["workflow_status"] = "ACTIVE_IN_WORKFLOW"
                 meta["workflow_strength"] = wf_item["strength"]
                 meta["usage_instruction"] = (
@@ -3964,7 +4001,18 @@ class Tools:
         for req in lora_names:
             exact = self._resolve_exact_lora(req, lora_map)
             if not exact:
-                details.append({"requested": req, "error": "LoRA not found in the configured directory."})
+                err_entry: Dict[str, Any] = {
+                    "requested": req,
+                    "error": (
+                        "LoRA not found in ComfyUI's live /object_info/LoraLoader list. "
+                        "Do NOT invent or reconstruct LoRA paths—copy exact `lora_name` values verbatim from the latest `list_local_loras` result "
+                        "(or refresh/restart ComfyUI if files were recently moved)."
+                    ),
+                }
+                suggestions = self._suggest_similar_loras(req, lora_map, limit=3)
+                if suggestions:
+                    err_entry["did_you_mean"] = suggestions
+                details.append(err_entry)
                 continue
 
             nk = exact.replace("\\", "/").lower()
