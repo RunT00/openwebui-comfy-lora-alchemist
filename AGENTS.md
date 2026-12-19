@@ -14,6 +14,7 @@
 - When testing or refactoring `lora_organizer` / `model_organizer` / indexing logic, use temporary directories and mock data; do not modify real LoRA/model files, `lora_organizer/workspace/`, `model_organizer/workspace/`, or live catalog files unless explicitly asked.
 - Keep `pairing_catalog.json` as a flat `{rel_path: {...}}` mapping mirrored byte-for-byte to `<LORA_DIR>/.pairing_catalog.json` unless a schema change is explicitly requested.
 - When making functional changes to files under `tools/`, `functions/`, or `userscripts/`, bump each modified file's header version (e.g., `version:` in Python top docstrings, `// @version` in userscript metadata blocks) once per logical change/commit—using SemVer (`patch` for fixes/small tweaks, `minor` for new features/Valves, `major` for breaking changes). Skip version bumps for comment-only or formatting-only edits; if a modified file has no version header, mention it in your final report instead of inventing a new format.
+- When making functional changes to JSON presets under `models/` or `prompts/`, keep filenames fixed (do not add version suffixes to filenames), bump each modified preset's SemVer `vX.Y.Z` tag in its tags array (`meta.tags` for `models/*.json`, top-level `tags` for `prompts/*.json`; once per logical change/commit, replacing any previous `v*` version tag), and update the version table in both `README.md` and `README_zh.md` inside that directory.
 
 ## Git Commit Rules (for AI Agents)
 
