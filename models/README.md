@@ -8,8 +8,8 @@ This directory contains exportable Open WebUI **Model** presets pre-configured w
 
 | File | Name & Version | Core Function | Notes |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.1.0`) | English assistant preset for LoRA pairing, ComfyUI generation, recipe import/export, and visual self-inspection. | Version tag `v1.1.0` stored in `meta.tags`; aligned with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`) from both `list_local_loras` and `read_lora_recipe`. |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.1.0`) | Simplified Chinese assistant preset matching the same workflow, tool, and filter bindings. | Version tag `v1.1.0` stored in `meta.tags`; aligned with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`) from both `list_local_loras` and `read_lora_recipe`. |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.1.1`) | English assistant preset for LoRA pairing, ComfyUI generation, recipe import/export, and visual self-inspection. | Version tag `v1.1.1` stored in `meta.tags`; re-calls `list_local_loras` whenever earlier catalog output is archived/missing, and aligns with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`) from both `list_local_loras` and `read_lora_recipe`. |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.1.1`) | Simplified Chinese assistant preset matching the same workflow, tool, and filter bindings. | Version tag `v1.1.1` stored in `meta.tags`; re-calls `list_local_loras` whenever earlier catalog output is archived/missing, and aligns with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`) from both `list_local_loras` and `read_lora_recipe`. |
 
 ## Usage Tips
 

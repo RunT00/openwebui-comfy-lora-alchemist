@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.3.0
+version: 2.3.1
 license: MIT
 """
 
@@ -2735,6 +2735,25 @@ class Tools:
         scored.sort(key=lambda item: (-item[0], item[1].lower()))
         return [name for _, name in scored[:limit]]
 
+    @staticmethod
+    def _list_same_folder_loras(
+        raw_input: str, lora_map: Dict[str, str], limit: int = 20
+    ) -> Tuple[List[str], int]:
+        """Return (up to `limit` sorted real ComfyUI LoRA names in the same folder, total count in folder)."""
+        if not raw_input or not lora_map:
+            return [], 0
+        query_rel = raw_input.strip().replace("\\", "/").lower()
+        target_parent = str(Path(query_rel).parent).replace("\\", "/").strip("/")
+        if not target_parent or target_parent == ".":
+            return [], 0
+        matches = [
+            real_name
+            for norm_path, real_name in lora_map.items()
+            if str(Path(norm_path).parent).replace("\\", "/").strip("/") == target_parent
+        ]
+        matches.sort(key=lambda name: name.lower())
+        return matches[:limit], len(matches)
+
     def _read_safetensors_meta(self, file_path: Path) -> Dict[str, Any]:
         try:
             with open(file_path, "rb") as f:
@@ -5193,6 +5212,13 @@ class Tools:
                         suggestions = self._suggest_similar_loras(raw_req, lora_map, limit=3)
                         if suggestions:
                             miss_item["did_you_mean"] = suggestions
+                        folder_loras, folder_total = self._list_same_folder_loras(
+                            raw_req, lora_map, limit=20
+                        )
+                        if folder_loras:
+                            miss_item["same_folder_loras"] = folder_loras
+                            if folder_total > len(folder_loras):
+                                miss_item["same_folder_total"] = folder_total
                         missing_loras.append(miss_item)
                         continue
                     nk = exact.replace("\\", "/").lower()
@@ -5235,9 +5261,10 @@ class Tools:
                             ),
                             "missing_loras": missing_loras,
                             "next_step": (
-                                "Do NOT invent or reconstruct LoRA names. Call `list_local_loras(keyword=\"\", stage=\"\", category=\"\")` "
-                                "to inspect real available LoRAs (or use an exact `did_you_mean` entry ONLY if it clearly matches the intended LoRA), "
-                                "copy exact `lora_name` strings verbatim, and retry `generate_image_with_loras`."
+                                "Do NOT invent or reconstruct LoRA names. Pick exact `lora_name` strings verbatim from "
+                                "`same_folder_loras` / `did_you_mean` if a real match is listed above, or call "
+                                "`list_local_loras(keyword=\"\", stage=\"\", category=\"\")` to inspect all real available LoRAs, "
+                                "then retry `generate_image_with_loras`."
                             ),
                         },
                         ensure_ascii=False,
