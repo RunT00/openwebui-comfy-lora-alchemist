@@ -28,6 +28,7 @@ Thumbs.db
 
 # Local organizers workspace and mirror indexes
 config/base_models.local.json
+config/shared_config.local.json
 lora_organizer/workspace/
 model_organizer/workspace/
 **/.pairing_catalog.json

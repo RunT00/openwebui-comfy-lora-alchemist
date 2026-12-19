@@ -8,6 +8,7 @@ set "TOOL_LANG=zh"
 set "WORKSPACE_DIR=%~dp0workspace"
 if not exist "%WORKSPACE_DIR%" mkdir "%WORKSPACE_DIR%"
 set "CONFIG_FILE=%WORKSPACE_DIR%\user_config.bat"
+set "SHARED_CFG_SCRIPT=%~dp0..\config\shared_config.py"
 set "PYTHON_EXE="
 
 where python >nul 2>nul
@@ -36,10 +37,13 @@ exit /b 1
 :check_config
 if exist "%CONFIG_FILE%" (
     call "%CONFIG_FILE%"
+    if not defined CIVITAI_API_KEY call :load_shared_key
     if defined MODEL_DIR goto :main_menu
 )
+call :load_shared_defaults
 
 :setup_wizard
+call :load_shared_defaults
 cls
 echo ============================================================
 echo   首次使用向导（配置会自动保存至 workspace\user_config.bat）
@@ -128,6 +132,7 @@ if /i "%INPUT_CIVITAI_KEY%"=="b" goto :setup_back_from_civitai
 if /i "%INPUT_CIVITAI_KEY%"=="back" goto :setup_back_from_civitai
 if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY="
+    set "CLEAR_CIVITAI=1"
 ) else if defined INPUT_CIVITAI_KEY (
     set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
 )
@@ -245,6 +250,7 @@ if defined INPUT_CIVITAI_KEY set "INPUT_CIVITAI_KEY=%INPUT_CIVITAI_KEY:"=%"
 if not defined INPUT_CIVITAI_KEY goto :settings_menu
 if /i "%INPUT_CIVITAI_KEY%"=="CLEAR" (
     set "CIVITAI_API_KEY="
+    set "CLEAR_CIVITAI=1"
 ) else (
     set "CIVITAI_API_KEY=%INPUT_CIVITAI_KEY%"
 )
@@ -408,7 +414,29 @@ goto :main_menu
     echo set "LLM_MODEL=%LLM_MODEL%"
     if defined CIVITAI_API_KEY echo set "CIVITAI_API_KEY=%CIVITAI_API_KEY%"
 ) > "%CONFIG_FILE%"
+if exist "%SHARED_CFG_SCRIPT%" (
+    if defined CLEAR_CIVITAI (
+        "%PYTHON_EXE%" "%SHARED_CFG_SCRIPT%" sync --lang zh --keys MODEL_DIR LLM_URL LLM_MODEL CIVITAI_API_KEY --allow-clear CIVITAI_API_KEY
+        set "CLEAR_CIVITAI="
+    ) else (
+        "%PYTHON_EXE%" "%SHARED_CFG_SCRIPT%" sync --lang zh --keys MODEL_DIR LLM_URL LLM_MODEL CIVITAI_API_KEY
+    )
+)
 echo.
 echo [成功] 配置已保存至 %CONFIG_FILE%！
 timeout /t 1 >nul
+goto :eof
+
+:load_shared_defaults
+if not exist "%SHARED_CFG_SCRIPT%" goto :eof
+for /f "usebackq tokens=1,* delims==" %%A in (`""%PYTHON_EXE%" "%SHARED_CFG_SCRIPT%" export"`) do (
+    if not defined %%A set "%%A=%%B"
+)
+goto :eof
+
+:load_shared_key
+if not exist "%SHARED_CFG_SCRIPT%" goto :eof
+for /f "usebackq tokens=1,* delims==" %%A in (`""%PYTHON_EXE%" "%SHARED_CFG_SCRIPT%" export --keys CIVITAI_API_KEY"`) do (
+    if not defined %%A set "%%A=%%B"
+)
 goto :eof

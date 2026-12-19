@@ -60,6 +60,7 @@ TEXT_EN = {
         "  - Press Enter to accept the default below, or type 'b' to go back."
     ),
     "ask_lora_dir": "Local ComfyUI models/loras folder (optional; Enter to skip, or drag folder): ",
+    "ask_lora_dir_default": "Local ComfyUI models/loras folder (Enter to keep [{default}], or drag folder): ",
     "warn_lora_dir_missing": "[Warning] LoRA folder not found, skipping directory scan: {path}",
     "info_lora_scan": "Found {folders} subfolder(s) and {bases} indexed base_model name(s).",
     "hdr_pos": "\n--- Positive Prompt Node(s) ---",
@@ -123,6 +124,7 @@ TEXT_ZH = {
         "  - 如果工作流已放在 /workflows 根目录，直接回车即可；输入 'b' 可回退。"
     ),
     "ask_lora_dir": "请输入本地 ComfyUI models/loras 文件夹路径（选填，直接回车跳过）: ",
+    "ask_lora_dir_default": "请输入本地 ComfyUI models/loras 文件夹路径（回车保留 [{default}]，或拖入新目录）: ",
     "warn_lora_dir_missing": "[提示] 找不到该 LoRA 文件夹，已跳过目录扫描: {path}",
     "info_lora_scan": "已扫描到 {folders} 个子文件夹，{bases} 个索引 base_model 名称。",
     "hdr_pos": "\n--- 正向提示词节点 ---",
@@ -741,20 +743,58 @@ def _pick_lora_route(
         return (route_key, item["node_id"], ldesc)
 
 
-def _prompt_lora_dir(msg: Dict[str, str], prev_raw: str = "") -> Tuple[str, List[str], List[str]]:
+def _load_shared_cfg_module():
+    """Load repo-level config/shared_config.py if available."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parent.parent.parent / "config" / "shared_config.py"
+    if not script_path.is_file():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("shared_config", script_path)
+        if not spec or not spec.loader:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _prompt_lora_dir(
+    msg: Dict[str, str], prev_raw: str = "", lang: str = "en"
+) -> Tuple[str, List[str], List[str]]:
+    shared_mod = _load_shared_cfg_module()
+    default_dir = prev_raw
+    if not default_dir and shared_mod is not None:
+        try:
+            default_dir = shared_mod.load_shared_config().get("LORA_DIR", "")
+        except Exception:
+            default_dir = ""
+
+    prompt_txt = (
+        msg["ask_lora_dir_default"].format(default=default_dir)
+        if default_dir
+        else msg["ask_lora_dir"]
+    )
     while True:
         try:
-            raw = strip_wrapping_quotes(_ask(msg["ask_lora_dir"], allow_back=True))
+            raw = strip_wrapping_quotes(_ask(prompt_txt, allow_back=True))
         except _GoBack:
             print(msg["at_first_step"])
             continue
-        if not raw and prev_raw:
-            raw = prev_raw
+        if not raw and default_dir:
+            raw = default_dir
         folders: List[str] = []
         base_models: List[str] = []
         if raw:
             ldir = Path(raw)
             if ldir.is_dir():
+                if shared_mod is not None:
+                    try:
+                        shared_mod.sync_shared_values({"LORA_DIR": str(raw)}, lang=lang)
+                    except Exception:
+                        pass
                 folders, base_models = scan_lora_directory(ldir)
                 print(msg["info_lora_scan"].format(folders=len(folders), bases=len(base_models)))
             else:
@@ -773,7 +813,7 @@ def run_interactive(lang: str = "en") -> int:
     print(f"  {msg['back_tip']}")
     print()
 
-    lora_dir_raw, folders, base_models = _prompt_lora_dir(msg)
+    lora_dir_raw, folders, base_models = _prompt_lora_dir(msg, lang=lang)
 
     while True:
         # Per-workflow state so stepping back preserves previous inputs as defaults.
@@ -815,7 +855,9 @@ def run_interactive(lang: str = "en") -> int:
                         wf_raw = strip_wrapping_quotes(_ask(prompt_txt))
                     except _GoBack:
                         print(msg["going_back"])
-                        lora_dir_raw, folders, base_models = _prompt_lora_dir(msg, prev_raw=lora_dir_raw)
+                        lora_dir_raw, folders, base_models = _prompt_lora_dir(
+                            msg, prev_raw=lora_dir_raw, lang=lang
+                        )
                         continue
                     if not wf_raw:
                         if wf_path is not None and c is not None:
