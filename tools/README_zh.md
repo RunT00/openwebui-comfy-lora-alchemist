@@ -9,7 +9,7 @@
 | 文件 | 名称与版本 | 核心功能 | 关键备注 |
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | 提供 `clear_comfyui_memory` 方法，通过 `/free` 接口卸载空闲 ComfyUI 模型并释放显存。 | 依赖 `requests`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`COMFYUI_URL`、`UNLOAD_MODELS`、`FREE_MEMORY`。 |
-| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`1.7.1`) | 提供 `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe` 和 `read_lora_recipe`，支持 ComfyUI 生图与 `.recipe.json` 配方流转。 | 依赖 `Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。**必须配置 `WORKFLOW_PROFILES`**（Valves；默认自带 `=== start ===` / `=== end ===` 填空模板，同时兼容 `{` 开头的标准 JSON，漏填/错填节点时会自动扫描 API JSON 并吐出填空草稿）；通过 WebSocket 实时推送 ComfyUI 总进度与当前采样节点百分比（排队/加载无步数时自动回退显示等待秒数）；支持 `DEFAULT_RESOLUTION`（全局 `WxH` 或按节点 `id:WxH`，无匹配节点直接中止报错）与互斥的 `DEFAULT_MEGAPIXEL`（`1024x1024` 基准，`DEFAULT_RESOLUTION` 非空时跳过）；支持在配置中通过 `load_model`、`load_clip`、`load_vae` 手动覆盖模型权重路径并提供路径错误诊断；支持通过 `AUTO_FREE_MEMORY` 在队列空闲时自动 `POST /free` 释放显存；存在时自动读取 `/loras/.pairing_catalog.json`（由 `lora_organizer` 生成）；支持 `UserValves.PREFERRED_WORKFLOW`。 |
+| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.0.0`) | 提供 `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe` 和 `read_lora_recipe`，支持 ComfyUI 生图与 `.recipe.json` 配方流转。 | 依赖 `Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。**必须配置 `WORKFLOW_PROFILES`**（Valves；默认自带 `=== start ===` / `=== end ===` 填空模板，同时兼容 `{` 开头的标准 JSON，漏填/错填节点时会自动扫描 API JSON 并吐出填空草稿）；通过 WebSocket 实时推送 ComfyUI 总进度与当前采样节点百分比（排队/加载无步数时自动回退显示等待秒数）；支持 `SEED`、`RESOLUTION`（全局 `WxH` 或按节点 `id:WxH`，无匹配节点直接中止报错）、`MEGAPIXEL`（`1024x1024` 基准，`RESOLUTION` 非空时跳过）与 `ASPECT_RATIO`（`W:H` 格式，仅在 `RESOLUTION` 留空且 `MEGAPIXEL` 非空时生效）；支持在配置中通过 `load_model`、`load_clip`、`load_vae` 手动覆盖模型权重路径并提供路径错误诊断；支持通过 `AUTO_FREE_MEMORY` 在队列空闲时自动 `POST /free` 释放显存；存在时自动读取 `/loras/.pairing_catalog.json`（由 `lora_organizer` 生成）；支持 `UserValves.PREFERRED_WORKFLOW`。 |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.0.0`) | 提供 `inspect_image` 方法，检查生成图是否存在严重肢体/道具缺陷，并允许最多一次锁定种子的重试。 | 依赖 `requests`、`Pillow`、`pydantic`（Open WebUI `>= 0.4.0`）。主要 Valves：`api_url`、`model_name`（必填视觉模型 ID）、`api_key`、`max_image_side`（`1280`）。需配合 `comfyui_image_generator.py` 使用。 |
 
 ## 参数设置速查表（Valves）
@@ -23,9 +23,10 @@
 |  | `LORA_DIR` | `/loras` | **🔍 建议核对** | 容器内挂载的 LoRA 根目录路径。 |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | 容器内挂载的 ComfyUI 输出目录路径。 |
 |  | `DEFAULT_WORKFLOW` | `default` | **🔍 建议核对** | 默认使用的工作流名称（须与 `WORKFLOW_PROFILES` 里的键一致）。 |
-|  | `DEFAULT_SEED` | 空 | ⚪ 保持默认 | 留空或负数（如 `-1`）每次随机种子；`0` 或正整数为固定默认种子。 |
-|  | `DEFAULT_RESOLUTION` | 空 | ⚪ 保持默认 | 可选默认分辨率：填写 `'832x1216'`（全局生效；对话中明确要求改比例/尺寸时允许模型临时覆盖），或按节点固定宽高 `'5:832x1216, 18:1024x1024'`。非空时跳过 `DEFAULT_MEGAPIXEL`；未找到可写分辨率节点时直接中止并报错。 |
-|  | `DEFAULT_MEGAPIXEL` | 空 | ⚪ 保持默认 | 可选目标百万像素（按 `1024x1024` = `1.0` MP 计算，如 `'1.0'`、`'1.5'`）。当 `DEFAULT_RESOLUTION` 非空时自动跳过；留空分辨率时由模型自由选择画面比例并自动按 16 倍数等比缩放到目标像素量。 |
+|  | `SEED` | 空 | ⚪ 保持默认 | 留空或负数（如 `-1`）每次随机种子；`0` 或正整数为固定种子。 |
+|  | `RESOLUTION` | 空 | ⚪ 保持默认 | 可选固定分辨率：填写 `'832x1216'`（全局生效；对话中明确要求改比例/尺寸时允许模型临时覆盖），或按节点固定宽高 `'5:832x1216, 18:1024x1024'`。非空时同时跳过 `MEGAPIXEL` 与 `ASPECT_RATIO`；未找到可写分辨率节点时直接中止并报错。 |
+|  | `MEGAPIXEL` | 空 | ⚪ 保持默认 | 可选目标百万像素（按 `1024x1024` = `1.0` MP 计算，如 `'1.0'`、`'1.5'`）。当 `RESOLUTION` 非空时自动跳过；搭配 `ASPECT_RATIO` 时按指定比例计算，否则按模型选择的比例等比缩放到目标像素量（16 的倍数）。 |
+|  | `ASPECT_RATIO` | 空 | ⚪ 保持默认 | 可选画面比例，格式 `'W:H'`（如 `'4:3'`、`'16:9'`、`'2.35:1'`，也兼容全角 `'：'` 或 `'/'`）。**仅在 `RESOLUTION` 留空且 `MEGAPIXEL` 非空时生效**，否则自动跳过。 |
 |  | `AUTO_FREE_MEMORY` | `true` | ⚪ 保持默认 | 生图批次完成且队列空闲时，自动调用 ComfyUI `POST /free` 卸载模型并释放显存/内存（设为 `false` 可保留热模型缓存）。 |
 |  | `ENABLE_NSFW_LORAS` | `false` | **🔍 建议核对** | 是否允许检索索引中标记为 NSFW 的 LoRA。 |
 |  | `LORA_CATALOG_PATH` | 空 | ⚪ 保持默认 | 留空会自动读取 `/loras/.pairing_catalog.json`。 |

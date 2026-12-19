@@ -8,8 +8,8 @@
 
 | 文件 | 名称与版本 | 核心功能 | 关键备注 |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.0.0`) | 英文界面版生图助手预设，覆盖 LoRA 搭配、ComfyUI 生图、配方导入导出与视觉自检。 | 版本标签 `v1.0.0` 写在 JSON 的 `meta.tags` 中；已包含 `DEFAULT_RESOLUTION` / `DEFAULT_MEGAPIXEL` 对应的 `resolution_policy` 规则。 |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.0.0`) | 简体中文界面版生图助手预设，工具与过滤器绑定与英文版保持一致。 | 版本标签 `v1.0.0` 写在 JSON 的 `meta.tags` 中；已包含 `DEFAULT_RESOLUTION` / `DEFAULT_MEGAPIXEL` 对应的 `resolution_policy` 规则。 |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.0.1`) | 英文界面版生图助手预设，覆盖 LoRA 搭配、ComfyUI 生图、配方导入导出与视觉自检。 | 版本标签 `v1.0.1` 写在 JSON 的 `meta.tags` 中；已对齐 `Valves.SEED` 与 `resolution_policy`（`fixed_valve` / `megapixel_with_ratio` / `megapixel` / `default`）。 |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.0.1`) | 简体中文界面版生图助手预设，工具与过滤器绑定与英文版保持一致。 | 版本标签 `v1.0.1` 写在 JSON 的 `meta.tags` 中；已对齐 `Valves.SEED` 与 `resolution_policy`（`fixed_valve` / `megapixel_with_ratio` / `megapixel` / `default`）。 |
 
 ## 使用提示
 

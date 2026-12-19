@@ -8,8 +8,8 @@ This directory contains exportable Open WebUI **Model** presets pre-configured w
 
 | File | Name & Version | Core Function | Notes |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.0.0`) | English assistant preset for LoRA pairing, ComfyUI generation, recipe import/export, and visual self-inspection. | Version tag `v1.0.0` stored in `meta.tags`; includes `resolution_policy` guidance for `DEFAULT_RESOLUTION` / `DEFAULT_MEGAPIXEL`. |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.0.0`) | Simplified Chinese assistant preset matching the same workflow, tool, and filter bindings. | Version tag `v1.0.0` stored in `meta.tags`; includes `resolution_policy` guidance for `DEFAULT_RESOLUTION` / `DEFAULT_MEGAPIXEL`. |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.0.1`) | English assistant preset for LoRA pairing, ComfyUI generation, recipe import/export, and visual self-inspection. | Version tag `v1.0.1` stored in `meta.tags`; aligned with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `default`). |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.0.1`) | Simplified Chinese assistant preset matching the same workflow, tool, and filter bindings. | Version tag `v1.0.1` stored in `meta.tags`; aligned with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `default`). |
 
 ## Usage Tips
 

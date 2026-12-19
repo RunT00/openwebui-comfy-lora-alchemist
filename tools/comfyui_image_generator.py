@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.7.1
+version: 2.0.0
 license: MIT
 """
 
@@ -598,17 +598,21 @@ class Tools:
             default="default",
             description="Default workflow profile key. It must match an entry in WORKFLOW_PROFILES.",
         )
-        DEFAULT_SEED: str = Field(
+        SEED: str = Field(
             default="",
-            description="Default seed mode. Random: default (leave blank) or any negative integer (e.g. -1) generates a random seed each time. Fixed: 0 or any positive integer uses that fixed seed by default.",
+            description="Seed mode. Random: default (leave blank) or any negative integer (e.g. -1) generates a random seed each time. Fixed: 0 or any positive integer uses that fixed seed.",
         )
-        DEFAULT_RESOLUTION: str = Field(
+        RESOLUTION: str = Field(
             default="",
-            description="Optional default resolution (leave blank for dynamic/default sizing). Format: '832x1216' (applies globally; user can still override ratio/size in chat) or per-node fixed sizes like '5:832x1216, 18:1024x1024'. When non-empty, DEFAULT_MEGAPIXEL is skipped. Aborts with an error if no matching writable resolution node exists.",
+            description="Optional fixed resolution (leave blank for dynamic/default sizing). Format: '832x1216' (applies globally; user can still override ratio/size in chat) or per-node fixed sizes like '5:832x1216, 18:1024x1024'. When non-empty, both MEGAPIXEL and ASPECT_RATIO are skipped. Aborts with an error if no matching writable resolution node exists.",
         )
-        DEFAULT_MEGAPIXEL: str = Field(
+        MEGAPIXEL: str = Field(
             default="",
-            description="Optional target megapixel budget (1024x1024 = 1.0 MP base), e.g. '1.0', '1.5', or '2.0'. Leave blank to disable. Automatically skipped whenever DEFAULT_RESOLUTION is set. Lets the model pick the aspect ratio and rescales width/height to match the target pixel count (aligned to multiples of 16).",
+            description="Optional target megapixel budget (1024x1024 = 1.0 MP base), e.g. '1.0', '1.5', or '2.0'. Leave blank to disable. Automatically skipped whenever RESOLUTION is set. Combined with ASPECT_RATIO when set, or rescales model-chosen width/height (aligned to multiples of 16).",
+        )
+        ASPECT_RATIO: str = Field(
+            default="",
+            description="Optional aspect ratio as 'W:H' (e.g. '4:3', '16:9', '9:16', '2.35:1'; also accepts fullwidth '：' or '/'). Takes effect ONLY when RESOLUTION is blank AND MEGAPIXEL is set; otherwise skipped.",
         )
         AUTO_FREE_MEMORY: bool = Field(
             default=True,
@@ -3090,7 +3094,7 @@ class Tools:
         cls, raw_val: Any
     ) -> Tuple[Optional[Tuple[int, int]], Dict[str, Tuple[int, int]], bool]:
         """
-        Parse Valves.DEFAULT_RESOLUTION into (global_wh, per_node_wh_map, is_configured).
+        Parse Valves.RESOLUTION into (global_wh, per_node_wh_map, is_configured).
         Supports '832x1216', '832,1216', '5:832x1216, 18:1024x1024', or mixed '832x1216, 18:1024x1024'.
         """
         text = ("" if raw_val is None else str(raw_val)).strip()
@@ -3099,7 +3103,7 @@ class Tools:
 
         # Bare '832,1216' (two integers separated by comma, no ':' or 'x')
         if ":" not in text and re.fullmatch(r"\d+\s*,\s*\d+", text):
-            return cls._parse_resolution_pair(text, "Valves.DEFAULT_RESOLUTION"), {}, True
+            return cls._parse_resolution_pair(text, "Valves.RESOLUTION"), {}, True
 
         global_res: Optional[Tuple[int, int]] = None
         per_node: Dict[str, Tuple[int, int]] = {}
@@ -3112,28 +3116,28 @@ class Tools:
                 nid = cls._strip_wrapping_quotes(nid_raw).strip()
                 if not nid:
                     raise ValueError(
-                        f"Invalid Valves.DEFAULT_RESOLUTION entry '{item}': missing node ID before ':'."
+                        f"Invalid Valves.RESOLUTION entry '{item}': missing node ID before ':'."
                     )
                 if nid in per_node:
                     raise ValueError(
-                        f"Duplicate node ID '{nid}' in Valves.DEFAULT_RESOLUTION."
+                        f"Duplicate node ID '{nid}' in Valves.RESOLUTION."
                     )
                 per_node[nid] = cls._parse_resolution_pair(
-                    wh_raw, f"Valves.DEFAULT_RESOLUTION[{nid}]"
+                    wh_raw, f"Valves.RESOLUTION[{nid}]"
                 )
             else:
                 if global_res is not None:
                     raise ValueError(
-                        f"Multiple global resolutions in Valves.DEFAULT_RESOLUTION ('{text}'): "
+                        f"Multiple global resolutions in Valves.RESOLUTION ('{text}'): "
                         "provide at most one bare 'WxH' default and use 'node_id:WxH' for node-specific sizes."
                     )
-                global_res = cls._parse_resolution_pair(item, "Valves.DEFAULT_RESOLUTION")
+                global_res = cls._parse_resolution_pair(item, "Valves.RESOLUTION")
 
         return global_res, per_node, (global_res is not None or bool(per_node))
 
     @classmethod
     def _parse_megapixel_valve(cls, raw_val: Any) -> Optional[float]:
-        """Parse Valves.DEFAULT_MEGAPIXEL into a positive float (1024x1024 = 1.0 MP base), or None when blank."""
+        """Parse Valves.MEGAPIXEL into a positive float (1024x1024 = 1.0 MP base), or None when blank."""
         text = ("" if raw_val is None else str(raw_val)).strip()
         if not text:
             return None
@@ -3142,20 +3146,46 @@ class Tools:
             mp = float(cleaned)
         except ValueError as e:
             raise ValueError(
-                f"Invalid Valves.DEFAULT_MEGAPIXEL '{raw_val}': leave blank or enter a positive number (e.g. '1.0', '1.5')."
+                f"Invalid Valves.MEGAPIXEL '{raw_val}': leave blank or enter a positive number (e.g. '1.0', '1.5')."
             ) from e
         if not math.isfinite(mp) or mp <= 0 or mp > 64.0:
             raise ValueError(
-                f"Invalid Valves.DEFAULT_MEGAPIXEL '{raw_val}': value must be > 0 and <= 64.0."
+                f"Invalid Valves.MEGAPIXEL '{raw_val}': value must be > 0 and <= 64.0."
             )
         return mp
 
     @classmethod
-    def _rescale_to_megapixel(cls, req_w: int, req_h: int, mp: float) -> Tuple[int, int]:
-        safe_req_w = max(1, int(req_w))
-        safe_req_h = max(1, int(req_h))
+    def _parse_aspect_ratio_valve(cls, raw_val: Any) -> Optional[Tuple[float, float, str]]:
+        """
+        Parse Valves.ASPECT_RATIO strictly as 'W:H' (e.g. '4:3', '16:9', '2.35:1').
+        Returns (rw, rh, normalized_label) or None when blank.
+        """
+        text = ("" if raw_val is None else str(raw_val)).strip()
+        if not text:
+            return None
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*[:：/]\s*(\d+(?:\.\d+)?)", text)
+        if not m:
+            raise ValueError(
+                f"Invalid Valves.ASPECT_RATIO '{raw_val}': leave blank or use 'W:H' format (e.g. '4:3', '16:9')."
+            )
+        rw, rh = float(m.group(1)), float(m.group(2))
+        if not (math.isfinite(rw) and math.isfinite(rh)) or rw <= 0 or rh <= 0:
+            raise ValueError(
+                f"Invalid Valves.ASPECT_RATIO '{raw_val}': both sides must be positive numbers."
+            )
+        ratio = rw / rh
+        if ratio < 0.1 or ratio > 10.0:
+            raise ValueError(
+                f"Invalid Valves.ASPECT_RATIO '{raw_val}': ratio must be between 1:10 and 10:1."
+            )
+        return rw, rh, f"{m.group(1)}:{m.group(2)}"
+
+    @classmethod
+    def _rescale_to_megapixel(cls, req_w: float, req_h: float, mp: float) -> Tuple[int, int]:
+        safe_req_w = max(1e-6, float(req_w))
+        safe_req_h = max(1e-6, float(req_h))
         target_px = float(mp) * cls._MEGAPIXEL_BASE_PIXELS
-        scale = math.sqrt(target_px / float(safe_req_w * safe_req_h))
+        scale = math.sqrt(target_px / (safe_req_w * safe_req_h))
         return cls._align_dim_16(safe_req_w * scale, 64), cls._align_dim_16(
             safe_req_h * scale, 64
         )
@@ -3219,9 +3249,10 @@ class Tools:
         return items
 
     def _build_resolution_policy_info(self) -> Dict[str, Any]:
-        """Describe active DEFAULT_RESOLUTION / DEFAULT_MEGAPIXEL settings for list_local_loras."""
-        raw_res = getattr(self.valves, "DEFAULT_RESOLUTION", "")
-        raw_mp = getattr(self.valves, "DEFAULT_MEGAPIXEL", "")
+        """Describe active RESOLUTION / MEGAPIXEL / ASPECT_RATIO settings for list_local_loras."""
+        raw_res = getattr(self.valves, "RESOLUTION", "")
+        raw_mp = getattr(self.valves, "MEGAPIXEL", "")
+        raw_ar = getattr(self.valves, "ASPECT_RATIO", "")
         try:
             global_res, per_node_res, res_configured = self._parse_resolution_valve(raw_res)
         except ValueError as e:
@@ -3230,28 +3261,45 @@ class Tools:
             mp_val = self._parse_megapixel_valve(raw_mp)
         except ValueError as e:
             return {"mode": "invalid", "error": str(e)}
+        try:
+            ar_val = self._parse_aspect_ratio_valve(raw_ar)
+        except ValueError as e:
+            return {"mode": "invalid", "error": str(e)}
 
         if res_configured:
             info: Dict[str, Any] = {
                 "mode": "fixed_valve",
                 "megapixel_skipped": mp_val is not None,
+                "aspect_ratio_skipped": ar_val is not None,
                 "note": (
-                    "Leave width and height omitted (None) by default so Valves.DEFAULT_RESOLUTION applies. "
+                    "Leave width and height omitted (None) by default so Valves.RESOLUTION applies. "
                     "Only pass width/height if the user explicitly asks to change the aspect ratio or resolution."
                 ),
             }
             if global_res:
-                info["default_resolution"] = f"{global_res[0]}x{global_res[1]}"
+                info["resolution"] = f"{global_res[0]}x{global_res[1]}"
             if per_node_res:
                 info["per_node_resolutions"] = {
                     nid: f"{wh[0]}x{wh[1]}" for nid, wh in per_node_res.items()
                 }
             return info
 
+        if mp_val is not None and ar_val is not None:
+            return {
+                "mode": "megapixel_with_ratio",
+                "megapixel": mp_val,
+                "aspect_ratio": ar_val[2],
+                "base_pixels_per_mp": "1024x1024",
+                "note": (
+                    f"Leave width and height omitted (None) by default so Valves.MEGAPIXEL ({mp_val} MP) "
+                    f"and Valves.ASPECT_RATIO ({ar_val[2]}) apply. Only pass width/height if the user explicitly asks to change the ratio or size."
+                ),
+            }
+
         if mp_val is not None:
             return {
                 "mode": "megapixel",
-                "default_megapixel": mp_val,
+                "megapixel": mp_val,
                 "base_pixels_per_mp": "1024x1024",
                 "note": (
                     f"Pass width/height to pick the best aspect ratio for the subject/scene; "
@@ -3259,11 +3307,18 @@ class Tools:
                 ),
             }
 
-        return {
+        info = {
             "mode": "default",
-            "default_resolution": f"{self._DEFAULT_BASE_WIDTH}x{self._DEFAULT_BASE_HEIGHT}",
+            "resolution": f"{self._DEFAULT_BASE_WIDTH}x{self._DEFAULT_BASE_HEIGHT}",
             "note": "Leave width/height omitted for 832x1216, or pass width/height to match the requested aspect ratio.",
         }
+        if ar_val is not None:
+            info["aspect_ratio_skipped"] = True
+            info["note"] = (
+                "Valves.ASPECT_RATIO is ignored because Valves.MEGAPIXEL is blank. "
+                + info["note"]
+            )
+        return info
 
     def _apply_resolution_settings(
         self,
@@ -3274,15 +3329,17 @@ class Tools:
         height: Optional[int],
     ) -> Dict[str, Any]:
         """
-        Validate and apply resolution/megapixel rules to workflow latent nodes.
+        Validate and apply RESOLUTION / MEGAPIXEL / ASPECT_RATIO rules to workflow latent nodes.
         Raises ValueError (aborting generation) if inputs are invalid or required resolution nodes are missing.
         """
-        raw_res = getattr(self.valves, "DEFAULT_RESOLUTION", "")
-        raw_mp = getattr(self.valves, "DEFAULT_MEGAPIXEL", "")
+        raw_res = getattr(self.valves, "RESOLUTION", "")
+        raw_mp = getattr(self.valves, "MEGAPIXEL", "")
+        raw_ar = getattr(self.valves, "ASPECT_RATIO", "")
         valve_global_res, valve_per_node_res, res_valve_configured = (
             self._parse_resolution_valve(raw_res)
         )
         mp_valve = self._parse_megapixel_valve(raw_mp)
+        ar_valve = self._parse_aspect_ratio_valve(raw_ar)
         profile_latents = self._parse_latent_node_config(
             profile.get("latent_node_id"), wf_name=wf_name
         )
@@ -3310,6 +3367,13 @@ class Tools:
         has_llm_size = (arg_w is not None) or (arg_h is not None)
         has_pinned_profile = any(wh is not None for _, wh in profile_latents)
         mp_skipped = bool(res_valve_configured and mp_valve is not None)
+        ar_skipped_reason = ""
+        if ar_valve is not None:
+            if res_valve_configured:
+                ar_skipped_reason = "ASPECT_RATIO skipped because RESOLUTION is set"
+            elif mp_valve is None:
+                ar_skipped_reason = "ASPECT_RATIO skipped because MEGAPIXEL is blank"
+        ar_active = bool(ar_valve is not None and not res_valve_configured and mp_valve is not None)
         strict_require = bool(
             res_valve_configured or mp_valve is not None or has_pinned_profile or has_llm_size
         )
@@ -3337,6 +3401,9 @@ class Tools:
             dyn_w = self._align_dim_16(valve_global_res[0], 64)
             dyn_h = self._align_dim_16(valve_global_res[1], 64)
             dyn_source = "valve"
+        elif ar_active and ar_valve is not None and mp_valve is not None:
+            dyn_w, dyn_h = self._rescale_to_megapixel(ar_valve[0], ar_valve[1], mp_valve)
+            dyn_source = f"megapixel:{mp_valve}MP@{ar_valve[2]}"
         elif not res_valve_configured and mp_valve is not None:
             dyn_w, dyn_h = self._rescale_to_megapixel(
                 self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT, mp_valve
@@ -3406,11 +3473,11 @@ class Tools:
                 applied_nodes.append({"node_id": nid, "width": tw, "height": th, "source": src})
                 handled_ids.add(nid)
 
-        # 2) Any node IDs explicitly specified in Valves.DEFAULT_RESOLUTION not already handled above
+        # 2) Any node IDs explicitly specified in Valves.RESOLUTION not already handled above
         for nid, valve_wh in valve_per_node_res.items():
             if nid in handled_ids:
                 continue
-            inputs = _check_writable_wh_node(nid, "Valves.DEFAULT_RESOLUTION")
+            inputs = _check_writable_wh_node(nid, "Valves.RESOLUTION")
             tw = self._align_dim_16(valve_wh[0], 64)
             th = self._align_dim_16(valve_wh[1], 64)
             inputs["width"] = tw
@@ -3450,9 +3517,11 @@ class Tools:
         if strict_require and not applied_nodes:
             reason_bits = []
             if res_valve_configured:
-                reason_bits.append(f"DEFAULT_RESOLUTION='{str(raw_res).strip()}'")
+                reason_bits.append(f"RESOLUTION='{str(raw_res).strip()}'")
             if mp_valve is not None and not mp_skipped:
-                reason_bits.append(f"DEFAULT_MEGAPIXEL='{mp_valve}'")
+                reason_bits.append(f"MEGAPIXEL='{mp_valve}'")
+            if ar_active and ar_valve is not None:
+                reason_bits.append(f"ASPECT_RATIO='{ar_valve[2]}'")
             if has_llm_size:
                 reason_bits.append(f"requested {dyn_w}x{dyn_h}")
             req_desc = ", ".join(reason_bits) or "resolution override"
@@ -3483,7 +3552,9 @@ class Tools:
             summary = f"{safe_w}x{safe_h} (workflow default; no latent node matched)"
 
         if mp_skipped:
-            summary = f"{summary}; DEFAULT_MEGAPIXEL skipped because DEFAULT_RESOLUTION is set"
+            summary = f"{summary}; MEGAPIXEL skipped because RESOLUTION is set"
+        if ar_skipped_reason:
+            summary = f"{summary}; {ar_skipped_reason}"
 
         return {
             "width": safe_w,
@@ -3491,6 +3562,7 @@ class Tools:
             "source": primary["source"] if primary else dyn_source,
             "applied_nodes": applied_nodes,
             "megapixel_skipped": mp_skipped,
+            "aspect_ratio_skipped": bool(ar_skipped_reason),
             "summary": summary,
         }
 
@@ -3500,7 +3572,7 @@ class Tools:
         """
         Resolve generation seed and its source ('arg', 'valve', or 'random') with 3-tier priority:
         1. Explicit call argument `seed`: >= 0 uses int(seed) ('arg'); < 0 forces random ('random').
-        2. Valve `DEFAULT_SEED`: blank/None or negative -> ('random'); non-negative int -> ('valve').
+        2. Valve `SEED`: blank/None or negative -> ('random'); non-negative int -> ('valve').
            Non-integer values raise ValueError instead of falling back silently.
         """
         if (
@@ -3519,7 +3591,7 @@ class Tools:
             return random.randint(0, 2**32 - 1), "random"
 
         raw_valve = (
-            self.valves.DEFAULT_SEED if default_seed is None else default_seed
+            self.valves.SEED if default_seed is None else default_seed
         )
         valve_str = ("" if raw_valve is None else str(raw_valve)).strip()
         if not valve_str:
@@ -3527,7 +3599,7 @@ class Tools:
 
         if not re.fullmatch(r"[+-]?\d+", valve_str):
             raise ValueError(
-                f"Invalid Valves.DEFAULT_SEED '{raw_valve}': leave it blank or enter an integer "
+                f"Invalid Valves.SEED '{raw_valve}': leave it blank or enter an integer "
                 "(negative for random, non-negative for a fixed seed)."
             )
         parsed_valve = int(valve_str)
@@ -4525,13 +4597,13 @@ class Tools:
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
         Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
         :param prompt: Positive image prompt, including trigger words for all active LoRAs. When the user supplies a finished prompt or asks to use their prompt directly without rewriting, set verbatim=True and copy the positive prompt word-for-word (preserving exact English casing, punctuation, newlines, and weight syntax like (xxx:1.2) or [a:b:0.5]). When the user's input contains labeled positive/negative sections (e.g. Positive:/Negative:, 正向：/负向：, Prompt:/Neg:, Negative prompt:, or clearly separated prompt blocks), strip only the section labels and pass positive and negative parts separately into prompt and negative_prompt without mixing them.
-        :param width: Optional base image width in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.DEFAULT_RESOLUTION or Valves.DEFAULT_MEGAPIXEL applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
-        :param height: Optional base image height in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.DEFAULT_RESOLUTION or Valves.DEFAULT_MEGAPIXEL applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
+        :param width: Optional base image width in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.RESOLUTION or Valves.MEGAPIXEL / Valves.ASPECT_RATIO applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
+        :param height: Optional base image height in pixels (aligned to multiples of 16). Leave omitted (None) by default so Valves.RESOLUTION or Valves.MEGAPIXEL / Valves.ASPECT_RATIO applies. Only pass width/height when the user explicitly requests a resolution or aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
         :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
-        :param seed: Optional seed. Leave empty (None) by default so it follows Valves.DEFAULT_SEED (and automatically generates a random seed when the Valve is blank or negative); do NOT invent random numbers. Only pass 0 or a positive integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
+        :param seed: Optional seed. Leave empty (None) by default so it follows Valves.SEED (and automatically generates a random seed when the Valve is blank or negative); do NOT invent random numbers. Only pass 0 or a positive integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
         :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
         :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim while still auto-injecting missing LoRA trigger words into prompt only.
