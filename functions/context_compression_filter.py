@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Prune old tool output and summarize earlier turns, automatically detecting the chat context window and triggering compression at a configurable percentage.
 required_open_webui_version: 0.4.0
 requirements: pydantic
-version: 1.0.0
+version: 1.0.1
 license: MIT
 """
 
@@ -15,9 +15,11 @@ import hashlib
 import json
 import os
 import re
+import socket
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 from pydantic import BaseModel, Field
@@ -378,6 +380,61 @@ class Filter:
             transcript = "...(earlier transcript truncated)...\n\n" + transcript[-max_chars:]
         return transcript
 
+    def _sanitize_endpoint_url(self, raw_url: str) -> str:
+        """Return the summary endpoint URL without credentials, query strings, or fragments."""
+        url = (raw_url or "").strip()
+        if not url:
+            return "(empty SUMMARY_API_URL)"
+        try:
+            parts = urllib.parse.urlsplit(url)
+            if not parts.scheme or not parts.netloc:
+                return "(invalid SUMMARY_API_URL)"
+            host = parts.hostname or ""
+            if ":" in host:
+                host = f"[{host}]"
+            netloc = f"{host}:{parts.port}" if parts.port is not None else host
+            return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+        except Exception:
+            return "(invalid SUMMARY_API_URL)"
+
+    def _format_summary_error(
+        self, error: Exception, raw_url: str, model_id: str
+    ) -> str:
+        """Format summary request failures into a concise, actionable status message."""
+        endpoint = self._sanitize_endpoint_url(raw_url)
+        target = f"{endpoint} (model: {model_id})" if model_id else endpoint
+
+        if isinstance(error, urllib.error.HTTPError):
+            http_reason = f" {error.reason}" if error.reason else ""
+            return (
+                f"HTTP {error.code}{http_reason} from {target}. "
+                "Check SUMMARY_API_URL, SUMMARY_MODEL_NAME, and SUMMARY_API_KEY."
+            )
+        if isinstance(error, urllib.error.URLError):
+            reason = error.reason
+            if isinstance(reason, ConnectionRefusedError) or getattr(
+                reason, "errno", None
+            ) in (61, 111, 10061):
+                return (
+                    f"connection refused at {target}. "
+                    "Check SUMMARY_API_URL or set ENABLE_AUTO_SUMMARY=false."
+                )
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                return f"request timed out at {target}."
+            return f"unable to reach {target}: {reason}."
+        if isinstance(error, (TimeoutError, socket.timeout)):
+            return f"request timed out at {target}."
+        if isinstance(error, json.JSONDecodeError):
+            return f"invalid JSON response from {target}."
+        if isinstance(error, ValueError):
+            return (
+                f"invalid endpoint configuration ({endpoint}). "
+                "Check SUMMARY_API_URL or set ENABLE_AUTO_SUMMARY=false."
+            )
+        if isinstance(error, (KeyError, IndexError, TypeError)):
+            return f"unexpected response format from {target}: {error}."
+        return f"{type(error).__name__} from {target}: {error}."
+
     def _call_summary_llm(
         self, model_id: str, transcript: str, previous_summary: str = ""
     ) -> str:
@@ -596,11 +653,14 @@ class Filter:
                                 )
                     except Exception as e:
                         if __event_emitter__:
+                            detail = self._format_summary_error(
+                                e, self.valves.SUMMARY_API_URL, target_model
+                            )
                             await __event_emitter__(
                                 {
                                     "type": "status",
                                     "data": {
-                                        "description": f"Summarization was skipped (endpoint error: {e}); basic pruning was kept.",
+                                        "description": f"Summarization skipped: {detail} Basic pruning was kept.",
                                         "done": True,
                                     },
                                 }
