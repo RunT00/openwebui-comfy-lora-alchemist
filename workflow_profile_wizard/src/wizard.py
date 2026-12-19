@@ -52,6 +52,13 @@ TEXT_EN = {
     "ask_desc": "Short description [{default}]: ",
     "default_desc": "Default text-to-image workflow",
     "ask_container_path": "Container workflow_path inside Open WebUI [{default}]: ",
+    "hint_container_path": (
+        "\n--- Open WebUI workflow_path ---\n"
+        "  This is the path seen by Open WebUI (NOT your local Windows path).\n"
+        "  - Docker default mount: /workflows/<filename.json> (or /workflows/<subfolder>/<filename.json>).\n"
+        "  - Host (non-Docker) Open WebUI: enter the full path readable by Open WebUI.\n"
+        "  - Press Enter to accept the default below, or type 'b' to go back."
+    ),
     "ask_lora_dir": "Local ComfyUI models/loras folder (optional; Enter to skip, or drag folder): ",
     "warn_lora_dir_missing": "[Warning] LoRA folder not found, skipping directory scan: {path}",
     "info_lora_scan": "Found {folders} subfolder(s) and {bases} indexed base_model name(s).",
@@ -107,6 +114,13 @@ TEXT_ZH = {
     "ask_desc": "请输入简短描述 [{default}]: ",
     "default_desc": "默认文生图工作流",
     "ask_container_path": "请输入 Open WebUI 容器内的 workflow_path [{default}]: ",
+    "hint_container_path": (
+        "\n--- Open WebUI 工作流路径（workflow_path）---\n"
+        "  注意：这里填的是 Open WebUI 进程/容器内看到的路径，不是你的 Windows 本机路径。\n"
+        "  - Docker 默认挂载（/workflows）：格式为 /workflows/文件名.json（子目录则写 /workflows/子目录/文件名.json）。\n"
+        "  - 非 Docker 本机部署：填写 Open WebUI 实际能读取到的完整路径。\n"
+        "  - 如果工作流已放在 /workflows 根目录，直接回车即可；输入 'b' 可回退。"
+    ),
     "ask_lora_dir": "请输入本地 ComfyUI models/loras 文件夹路径（选填，直接回车跳过）: ",
     "warn_lora_dir_missing": "[提示] 找不到该 LoRA 文件夹，已跳过目录扫描: {path}",
     "info_lora_scan": "已扫描到 {folders} 个子文件夹，{bases} 个索引 base_model 名称。",
@@ -820,6 +834,7 @@ def run_interactive(lang: str = "en") -> int:
 
                 elif step == "container_path":
                     assert wf_path is not None
+                    print(msg["hint_container_path"])
                     default_container = state.get("container_path", f"/workflows/{wf_path.name}")
                     raw = strip_wrapping_quotes(
                         _ask(msg["ask_container_path"].format(default=default_container))
