@@ -248,7 +248,7 @@ def main() -> None:
                         continue
                     raw_aliases = entered if entered else prev_aliases
                     break
-        extra = [a.strip() for a in raw_aliases.split(",") if a.strip()]
+        extra = [a.strip() for a in raw_aliases.replace("，", ",").split(",") if a.strip()]
         target = register_custom_base_model(name, extra_aliases=extra)
         if args.lang == "zh":
             print(f"[完成] 已将底模 '{name}' 写入共享配置: {target}（lora_organizer 和 model_organizer 同时生效）")

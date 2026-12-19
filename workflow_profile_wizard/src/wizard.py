@@ -606,6 +606,11 @@ def _ask(prompt: str, allow_back: bool = True) -> str:
     return raw
 
 
+def _split_csv(raw: str) -> List[str]:
+    """Split a comma-separated input string, accepting both English ',' and Chinese '，'."""
+    return [tok.strip() for tok in str(raw or "").replace("，", ",").split(",") if tok.strip()]
+
+
 def _prompt_multi_choice(
     prompt_candidates: List[Tuple[str, str, str]],
     msg: Dict[str, str],
@@ -620,7 +625,7 @@ def _prompt_multi_choice(
             return list(prev_entries) if prev_entries is not None else []
         if raw == "0":
             return []
-        return [x.strip() for x in raw.split(",") if x.strip()]
+        return _split_csv(raw)
 
     for idx, (nid, cls, key) in enumerate(prompt_candidates, start=1):
         print(f"  [{idx}] #{nid} ({cls}.{key})")
@@ -637,10 +642,7 @@ def _prompt_multi_choice(
     if raw == "0":
         return []
     out: List[str] = []
-    for tok in raw.split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
+    for tok in _split_csv(raw):
         if tok.isdigit() and 1 <= int(tok) <= len(prompt_candidates):
             nid, _, key = prompt_candidates[int(tok) - 1]
             out.append(f"{nid}.{key}")
@@ -665,7 +667,7 @@ def _prompt_node_choice(
             return list(prev_ids) if prev_ids is not None else []
         if raw == "0":
             return []
-        return [x.strip() for x in raw.split(",") if x.strip()] if multi else [raw]
+        return _split_csv(raw) if multi else [raw]
 
     for idx, it in enumerate(items, start=1):
         print(f"  [{idx}] #{it['node_id']} ({it['class_type']})")
@@ -683,10 +685,7 @@ def _prompt_node_choice(
         return []
     if multi:
         out = []
-        for tok in raw.split(","):
-            tok = tok.strip()
-            if not tok:
-                continue
+        for tok in _split_csv(raw):
             if tok.isdigit() and 1 <= int(tok) <= len(items):
                 out.append(items[int(tok) - 1]["node_id"])
             else:
@@ -812,7 +811,7 @@ def _pick_lora_routes(
         if raw == "0":
             return []
 
-        tokens = [t.strip() for t in raw.split(",") if t.strip()]
+        tokens = _split_csv(raw)
         if not tokens:
             continue
 
@@ -1066,7 +1065,7 @@ def run_interactive(lang: str = "en") -> int:
                     print(msg["hdr_latent"])
                     print(msg["hint_latent"])
                     if "latent_id" in state:
-                        prev_lat = [x.strip() for x in state["latent_id"].split(",") if x.strip()]
+                        prev_lat = _split_csv(state["latent_id"])
                     else:
                         prev_lat = None
                     lat_pick = _prompt_node_choice(
