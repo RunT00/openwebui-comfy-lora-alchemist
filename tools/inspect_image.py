@@ -3,10 +3,10 @@ title: Image Self-Inspector
 author: RunT00
 author_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist
 git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
-description: Review generated images for anatomy, distortion, melting, and prop defects using original-resolution region-by-region inspection.
+description: Review generated images for anatomy, cross-limb grafting, disconnected hands, POV contradictions, melting, and prop defects using original-resolution topology tracing.
 required_open_webui_version: 0.4.0
 requirements: requests,Pillow,pydantic
-version: 1.1.0
+version: 1.2.0
 license: MIT
 """
 
@@ -160,34 +160,47 @@ class Tools:
         return None
 
     def _build_prompts(self, criteria: str, strictness: str) -> Tuple[str, str]:
+        topology_rules = (
+            "Topology & POV checks (CRITICAL across all modes — never assume continuity):\n"
+            "- Cross-limb grafting / limb-type swap: a thigh or knee transitioning continuously into a wrist, forearm, or hand; a hand growing from a leg; a foot attached to an arm; or a lower leg/shin ending as a hand.\n"
+            "- Disconnected / phantom off-frame hands: a hand entering directly from a frame edge with no visible, anatomically plausible path back to the subject's own visible shoulder/upper arm (especially when it reads like a second person's hand or conflicts with single-person criteria).\n"
+            "- Lower-limb direction / attachment mismatch: a visible foot or toes that do not align with the direction of the shin entering from above, an ambiguous/swapped foot, or extra overlapping toe-like stubs fused near a foot or hand boundary.\n"
+            "- POV / camera-orientation contradiction: when `criteria` requests a first-person self-POV (looking down at one's own body), a front-facing third-person chest/neck/shoulders view combined with foreground hands entering from the bottom or side edges as if belonging to the viewer is a critical failure.\n"
+        )
+
         if strictness == "strict":
             policy_block = (
-                "Strictness mode: STRICT (prioritize anatomical cleanliness and sharp limb boundaries over keeping a flawed image).\n"
+                "Strictness mode: STRICT (prioritize anatomical cleanliness, valid topology, and sharp limb boundaries over keeping a flawed image).\n"
                 "1. Add every clearly noticeable defect below to `critical_defects`:\n"
                 "   - Missing/extra limbs, heads, or wrong/malformed finger counts;\n"
+                "   - Cross-limb grafting (e.g., leg/knee morphing into wrist/hand), disconnected/off-frame phantom hands, shin-to-foot mismatch, or POV contradiction against `criteria`;\n"
                 "   - Any visible limb/joint twisting, awkward bend, unnatural length, or joint reversal;\n"
                 "   - Any visible blurring, smearing, melting, or fusion on hands, fingers, wrists, elbows, knees, ankles, feet, or limb-to-clothing/background boundaries;\n"
                 "   - Noticeable facial asymmetry, warped eyes/pupils/mouth, or distorted body proportions;\n"
                 "   - Any broken key interaction prop, finger clipping through an object, or contradictory mirror reflection;\n"
                 "   - Subject mismatch against the user's core request.\n"
-                "2. Use `minor_flaws` ONLY for barely perceptible micro-artifacts that do not affect anatomy, limbs, hands, or face (e.g., tiny distant background inconsistency).\n"
+                "2. Use `minor_flaws` ONLY for barely perceptible micro-artifacts that do not affect anatomy, limb topology, hands, or face (e.g., tiny distant background inconsistency).\n"
             )
         elif strictness == "lenient":
             policy_block = (
                 "Strictness mode: LENIENT (preserve attractive images with strong lighting and composition; reject only severe failures).\n"
-                "1. Add an item to `critical_defects` only for a severe structural or essential prop defect:\n"
+                "1. Add an item to `critical_defects` only for a severe structural, topology, or essential prop defect:\n"
                 "   - Missing or extra full arm, leg, or head;\n"
-                "   - Severe limb/body/object fusion, melting, truncation, or unnatural joint reversal;\n"
+                "   - Obvious cross-limb grafting (e.g., hand attached to a leg/knee), disconnected phantom hands contradicting single-person criteria, or severe limb/body/object fusion, melting, truncation, or joint reversal;\n"
                 "   - Major facial distortion (e.g., extra eyes or severely misaligned features) or extreme body proportions;\n"
-                "   - Major failure in an essential interaction prop or reflection (e.g., visibly distorted phone, fingers passing through it, or contradictory mirror pose);\n"
+                "   - Major failure in an essential interaction prop, reflection, or core POV requirement;\n"
                 "   - Subject completely conflicts with the user's core request.\n"
-                "2. Put smaller local issues in `minor_flaws` (e.g., slightly blurred/merged fingers when overall pose is strong, tiny local skin creases, minor distant perspective errors).\n"
+                "2. Put smaller local issues in `minor_flaws` (e.g., slightly blurred/merged fingers when overall pose and topology are valid, tiny local skin creases, minor distant perspective errors).\n"
             )
         else:
             policy_block = (
-                "Strictness mode: BALANCED (do not excuse clearly visible anatomy distortion or limb melting just because lighting or composition looks good).\n"
-                "1. Add an item to `critical_defects` for any clearly visible structural, limb, hand, melting, or prop defect:\n"
+                "Strictness mode: BALANCED (do not excuse clearly visible anatomy distortion, limb grafting, or limb melting just because lighting, skin, or finger count looks good).\n"
+                "1. Add an item to `critical_defects` for any clearly visible structural, topology, limb, hand, melting, POV, or prop defect:\n"
                 "   - Missing or extra full arm, leg, or head;\n"
+                "   - Cross-limb grafting / limb-type swap (e.g., thigh/knee morphing into wrist/forearm/hand, or hand attached to a leg);\n"
+                "   - Disconnected or off-frame phantom hands whose wrists enter straight from a frame edge without a plausible path to the subject's visible shoulders;\n"
+                "   - Shin-to-foot direction/attachment mismatch, swapped feet, or extra overlapping toe-like fusion stubs;\n"
+                "   - POV / camera-orientation contradiction against `criteria` (e.g., front-facing third-person chest/shoulders paired with foreground viewer hands when first-person self-POV is requested);\n"
                 "   - Clearly visible limb twisting, bent/warped bone, unnatural joint angle, reversed joint, or mismatched limb lengths;\n"
                 "   - Clearly visible limb/hand/finger melting, smearing, abnormal blur, or fusion with another limb, torso, clothing, or background;\n"
                 "   - Noticeably malformed, extra, missing, or fused fingers when the hand is clearly in view (not tiny/heavily occluded);\n"
@@ -200,20 +213,25 @@ class Tools:
             )
 
         system_prompt = (
-            "You are a careful AI art quality inspector. Inspect the image objectively region by region before judging severity.\n"
-            "Do NOT rationalize away visible defects because the overall lighting, face, or vibe looks appealing.\n"
+            "You are a skeptical AI art quality inspector. NEVER assume anatomical continuity from human priors — verify every limb connection strictly from visible pixels.\n"
+            "Do NOT rationalize away wrong limb attachment, off-frame hands, or wrong camera POV just because skin texture, lighting, or finger counts look convincing.\n"
             "Distinguish intentional photographic shallow depth-of-field (bokeh) on the background from abnormal generative blur, smearing, or melting on the main subject's limbs, joints, hands, or face.\n"
             "Normal muscle shadows, natural joint creases, and clothing seams are not defects.\n\n"
+            f"{topology_rules}\n"
             f"{policy_block}"
-            "3. Consistency rule: If ANY entry in `region_checks` notes a defect that meets the `critical_defects` criteria above, you MUST list that specific defect in `critical_defects`. Never describe a clearly twisted, fused, melted, or abnormally blurred limb/hand in `region_checks` and then leave `critical_defects` empty or downgrade it to `minor_flaws`.\n"
-            "4. For `prompt_suggestion`, give a minimal English edit to only the pose, limb, or prop phrase that likely caused the critical defect. Do not add generic filler such as `clear anatomy`, `natural limbs`, `anatomically correct`, `detailed hands`, or `slim`."
+            "3. Consistency rule: If `camera_pov_check` reports a POV mismatch against `criteria`, OR `limb_origin_trace` classifies ANY hand as `(b)` (disconnected off-frame/phantom hand) or `(c)` (cross-limb grafting such as leg→hand), OR `lower_limb_check` finds a shin-to-foot mismatch / extra toe stub / leg→hand transition, OR ANY other `region_checks` entry notes a defect meeting the `critical_defects` criteria above, you MUST list that specific defect in `critical_defects`. Never describe a grafted, disconnected, twisted, fused, melted, or abnormally blurred limb in `region_checks` and leave `critical_defects` empty or downgrade it to `minor_flaws`.\n"
+            "4. For `prompt_suggestion`, give a minimal English edit to only the camera/POV, pose, limb, or prop phrase that likely caused the critical defect. Do not add generic filler such as `clear anatomy`, `natural limbs`, `anatomically correct`, `detailed hands`, or `slim`."
         )
 
         user_prompt = (
             f"Inspect the image against these criteria: {criteria}\n\n"
-            "Follow these steps strictly in order (evidence first, verdict last):\n"
+            "Follow these steps strictly in order (pixel evidence first, verdict last — do NOT guess hidden connections):\n"
             "1. Summarize subject match, framing, lighting, and overall proportions in `overall_check`.\n"
-            "2. Carefully inspect every anatomical region and boundary in `region_checks`, explicitly noting any twisting, unnatural angle, fusion, smearing, or abnormal blur (write 'ok' if genuinely clean, 'occluded/not visible' if hidden).\n"
+            "2. Fill `region_checks` using concrete pixel observations:\n"
+            "   - `camera_pov_check`: Is the torso/neck/shoulders seen looking DOWN from the subject's own eye level (self-POV), or facing straight toward a third-person camera? Compare explicitly against `criteria`.\n"
+            "   - `limb_origin_trace`: For EACH visible hand separately, trace backward from hand -> wrist -> forearm and classify its visible origin as `(a)` continuously connected to a visible shoulder/upper arm, `(b)` entering straight from a frame edge with no visible connection to the subject's shoulders, or `(c)` attached to / emerging continuously from a leg, knee, or torso (cross-limb grafting). Do NOT write generic 'smooth' or 'ok' without stating `(a)`, `(b)`, or `(c)` and the exact side/edge.\n"
+            "   - `lower_limb_check`: Trace EACH thigh -> knee -> shin -> ankle -> foot path explicitly. Note if a thigh/knee flows into a forearm/hand instead of a shin/foot, if a visible foot/toes point differently from the shin entering above, or if extra overlapping toe-like stubs appear.\n"
+            "   - Check the remaining fields (`head_and_face`, `hands_and_fingers`, `torso_and_hips`, `props_reflections_and_fusion`), explicitly noting twisting, fusion, smearing, or abnormal blur.\n"
             "3. Map every defect found in `region_checks` into `critical_defects` or `minor_flaws` following the active strictness mode and consistency rule. Use `[]` only when no defects exist.\n"
             "4. Provide a minimal English edit in `prompt_suggestion` only when `critical_defects` is non-empty.\n\n"
             "Return valid JSON only, with no Markdown fences or extra text outside the JSON object:\n"
@@ -221,11 +239,12 @@ class Tools:
             '  "person_count": 1,\n'
             '  "overall_check": "Brief assessment of subject match, framing, lighting, and overall proportions",\n'
             '  "region_checks": {\n'
+            '    "camera_pov_check": "Objective description of torso/neck/shoulder camera angle (downward self-POV vs front-facing third-person) and whether it matches criteria",\n'
+            '    "limb_origin_trace": "Per-hand backward trace (hand -> wrist -> forearm -> origin classified as (a) visible shoulder, (b) disconnected frame edge, or (c) leg/knee/torso graft)",\n'
+            '    "lower_limb_check": "Per-leg path (thigh -> knee -> shin -> ankle -> foot), shin-to-foot alignment, extra/overlapping toes, and any leg-to-hand transition",\n'
             '    "head_and_face": "Eyes, pupils, mouth, symmetry, facial blur or distortion",\n'
-            '    "arms_and_shoulders": "Shoulder-elbow-wrist continuity, lengths, joint angles, twisting, smearing",\n'
-            '    "hands_and_fingers": "Left and right hand visibility, finger count, merging, blur, wrist joints",\n'
+            '    "hands_and_fingers": "Left and right hand visibility, finger count, handedness/thumb side, merging, blur, wrist joints",\n'
             '    "torso_and_hips": "Waist/hip/ribcage proportions, spine twist, body-clothing boundaries",\n'
-            '    "legs_and_feet": "Hip-knee-ankle-foot continuity, perspective, lengths, joint reversal, fusion",\n'
             '    "props_reflections_and_fusion": "Key props, mirrors, contact points, limb/clothing/background fusion or melted patches"\n'
             "  },\n"
             '  "critical_defects": [],\n'
@@ -244,7 +263,7 @@ class Tools:
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
     ) -> str:
         """
-        Inspect a generated image region by region for anatomy distortion, limb/hand fusion or melting, abnormal blur, and prop/reflection defects.
+        Inspect a generated image with backward limb-origin tracing and POV verification for anatomy distortion, cross-limb grafting, disconnected off-frame hands, limb/hand fusion or melting, abnormal blur, and prop/reflection defects.
         Triggers at most one seed-locked regeneration when critical defects are found under the configured strictness Valve.
         :param image_path: Path to the image available to the Open WebUI process.
         :param criteria: Description of the inspection criteria.
@@ -408,7 +427,7 @@ class Tools:
 
         if should_regen:
             action_msg = (
-                "A critical anatomy, limb/hand fusion, melting, abnormal blur, or essential prop defect was found. Allow one minimal regeneration only: "
+                "A critical anatomy, cross-limb grafting, disconnected hand, POV contradiction, limb/hand fusion, melting, abnormal blur, or essential prop defect was found. Allow one minimal regeneration only: "
                 "call `generate_image_with_loras` with `allow_regenerate=True`, "
                 "keep the original `seed` and LoRA strengths exactly, and edit only the conflicting phrase per `prompt_suggestion`. Do not add generic filler such as anatomically correct, clear anatomy, or slim."
             )
