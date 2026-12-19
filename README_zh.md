@@ -198,54 +198,84 @@ services:
 
 #### 3. 按 INI 模板填空并填入 `WORKFLOW_PROFILES`
 
-> **零 JSON 格式**：`WORKFLOW_PROFILES` 支持极简的 `key = value` INI 写法，支持 `#` 整行注释，每个 `[段落]` 代表一个工作流；选填项留空即可自动忽略。（也继续兼容以 `{` 开头的纯 JSON 格式，但 JSON 里不要写 `//` 注释。）
+> **零 JSON 格式**：`WORKFLOW_PROFILES` 支持极简的 `key = value` INI 写法——每个工作流用 `=== start ===` 和 `=== end ===` 包裹，支持 `#` 整行注释，选填项留空即可自动忽略。（也继续兼容不带分隔符的旧 INI 及以 `{` 开头的纯 JSON。）
 
 **模板 A：单工作流极简版（新手推荐，直接填空）**
 
 ```ini
+=== start ===
 [default]
+
 desc = 默认文生图工作流
+
 workflow_path = /workflows/txt2img_api.json
+
 # 格式：<id>.<input_key>（多个节点用逗号分隔），例如 '6.text' 或 '6.text, 7.prompt'。
 positive_node_id_and_key = 6.text
+
 # 选填，同样格式：<id>.<input_key>，例如 '7.text' 或 '7.text, 8.prompt'。
 negative_node_id_and_key =
+
 latent_node_id = 5
+
 output_node_whitelist = 9
+
 ksampler = base:3
+
 # LoRA 格式：<文件夹或底模名>:<节点ID> | 可选说明
 # 例如：'lora = Flux/:10 | Flux LoRA' 或 'lora = wan2.2/high_noise/:10 | Wan 高噪 LoRA'
 # 建议明确填写 LoRA 文件夹或底模名，防止模型挑错底模文件夹；仅当整个 LORA_DIR 都是同一底模时才用 *:10。
 lora = Flux/:10 | Flux LoRA 加载器
+=== end ===
 ```
 
 **模板 B：多工作流进阶版（文生图 + 参考图编辑 + 按文件夹路由 LoRA）**
 
 ```ini
+=== start ===
 [default]
+
 desc = 标准文生图工作流
+
 workflow_path = /workflows/txt2img_api.json
+
 positive_node_id_and_key = 6.text
+
 negative_node_id_and_key =
+
 latent_node_id = 5
+
 output_node_whitelist = 9
+
 ksampler = base:3 | 主采样器
+
 lora = wan2.2/high_noise/:10 | Wan 高噪 LoRA 加载器
 lora = Flux/:22 | Flux LoRA 加载器
+
 # 可选覆盖模型权重（无需双引号；格式：<节点ID>:<相对路径>；DualCLIPLoader 用 | 分隔多个路径）：
 # 例如：'load_model = 12:ZImageBase/model.safetensors'、'load_clip = 11:clip_l.safetensors | t5xxl.safetensors'、'load_vae = 13:ae.safetensors'
 # load_model = 12:ZImageBase/model.safetensors
 # load_clip = 11:clip_l.safetensors | t5xxl.safetensors
 # load_vae = 13:ae.safetensors
+=== end ===
 
+=== start ===
 [img2img_ref]
+
 desc = 参考图修改与垫图工作流（需要用户上传参考图）
+
 workflow_path = /workflows/img2img_api.json
+
 positive_node_id_and_key = 6.text
+
 load_image_node_id = 12
+
 output_node_whitelist = 9
+
 ksampler = base:3 | 图生图采样器
+
 lora = SDXL/:10 | SDXL LoRA 加载器
+=== end ===
 ```
 
 **配置项解释：**

@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.5.2
+version: 1.5.3
 license: MIT
 """
 
@@ -47,30 +47,43 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-_DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one [section] per ComfyUI API workflow (no JSON quotes or braces needed).
+_DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one workflow block per ComfyUI API workflow (no JSON quotes or braces needed).
+# Wrap each workflow between '=== start ===' and '=== end ==='.
 # Existing JSON format starting with '{' is still fully supported.
 # Optional blank fields can be left empty. Full-line comments start with '#'.
 
+=== start ===
 [default]
+
 desc = Default text-to-image workflow
+
 workflow_path =
+
 # Format: <id>.<input_key> (comma-separated for multiple nodes), e.g. '6.text' or '6.text, 7.prompt'.
 positive_node_id_and_key =
+
 # Optional; same format: <id>.<input_key>, e.g. '7.text' or '7.text, 8.prompt'.
 negative_node_id_and_key =
+
 latent_node_id =
+
 output_node_whitelist =
+
 ksampler = base:
+
 # LoRA format: <folder_or_base_model>:<node_id> | optional description
 # e.g. 'lora = Flux/:10 | Flux LoRA' or 'lora = wan2.2/high_noise/:10 | Wan high-noise LoRA'
 # Repeat the 'lora =' line for multiple loaders (use '*:<node_id>' only if all LoRAs share one base model).
 lora =
+
 load_image_node_id =
+
 # Optional model loader overrides (no quotes needed; format: <node_id>:<relative_path>, or '|' for DualCLIPLoader):
 # e.g. 'load_model = 12:ZImageBase/model.safetensors', 'load_clip = 11:clip_l.safetensors | t5xxl.safetensors', 'load_vae = 13:ae.safetensors'
 load_model =
 load_clip =
-load_vae ="""
+load_vae =
+=== end ==="""
 
 
 class Tools:
@@ -125,7 +138,7 @@ class Tools:
         )
         WORKFLOW_PROFILES: str = Field(
             default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
-            description="Workflow profiles in simple key=value INI format (recommended; supports '#' comments and one [section] per workflow) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional load_model, load_clip, and load_vae overrides (<node_id>:<relative_path>).",
+            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional load_model, load_clip, and load_vae overrides (<node_id>:<relative_path>).",
         )
 
     class UserValves(BaseModel):
@@ -1187,10 +1200,15 @@ class Tools:
         """
         Parse simplified key=value INI workflow profiles into the same dict schema
         used by JSON WORKFLOW_PROFILES so all downstream helpers remain unchanged.
+        Supports optional '=== start ===' / '=== end ===' block delimiters per workflow.
         """
         profiles: Dict[str, Dict[str, Any]] = {}
         loader_lists: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
         current_section: Optional[str] = None
+        uses_block_markers = False
+        in_block = False
+        block_start_line = 0
+        block_has_section = False
         valid_keys_hint = ", ".join(
             sorted(
                 set(cls._INI_SIMPLE_KEY_ALIASES.keys())
@@ -1203,12 +1221,50 @@ class Tools:
             if not stripped or stripped.startswith("#") or stripped.startswith(";"):
                 continue
 
+            if re.match(r"^===\s*start\s*===$", stripped, re.IGNORECASE):
+                if in_block:
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES line {line_no}: nested '=== start ===' found before closing "
+                        f"the previous block (opened on line {block_start_line})."
+                    )
+                uses_block_markers = True
+                in_block = True
+                block_start_line = line_no
+                block_has_section = False
+                current_section = None
+                continue
+
+            if re.match(r"^===\s*end\s*===$", stripped, re.IGNORECASE):
+                if not in_block:
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES line {line_no}: unexpected '=== end ===' without a matching '=== start ==='."
+                    )
+                if not block_has_section:
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES block starting at line {block_start_line} has no [profile_name] "
+                        "section before '=== end ==='."
+                    )
+                in_block = False
+                current_section = None
+                continue
+
+            if uses_block_markers and not in_block:
+                raise ValueError(
+                    f"WORKFLOW_PROFILES line {line_no} is outside a '=== start ===' / '=== end ===' block: {stripped!r}. "
+                    "Wrap each workflow section between '=== start ===' and '=== end ==='."
+                )
+
             if stripped.startswith("["):
                 m = re.match(r"^\[([^\[\]{}:\"',]+)\]$", stripped)
                 if not m:
                     raise ValueError(
                         f"WORKFLOW_PROFILES line {line_no} is invalid: {stripped!r}. "
                         "Use '[profile_name]' for INI sections, or start with '{' for legacy JSON."
+                    )
+                if in_block and block_has_section:
+                    raise ValueError(
+                        f"WORKFLOW_PROFILES line {line_no}: close the previous workflow block with '=== end ===' "
+                        "and open a new '=== start ===' before starting another [profile_name] section."
                     )
                 sec_name = m.group(1).strip()
                 if not sec_name:
@@ -1220,6 +1276,7 @@ class Tools:
                         f"Duplicate workflow profile section [{sec_name}] in WORKFLOW_PROFILES (line {line_no})."
                     )
                 current_section = sec_name
+                block_has_section = True
                 profiles[current_section] = {}
                 loader_lists[current_section] = {}
                 continue
@@ -1275,6 +1332,11 @@ class Tools:
                     f"Unknown field '{raw_key.strip()}' in WORKFLOW_PROFILES[{current_section}] (line {line_no}). "
                     f"Supported fields include: {valid_keys_hint}."
                 )
+
+        if in_block:
+            raise ValueError(
+                f"WORKFLOW_PROFILES block starting at line {block_start_line} is missing a closing '=== end ==='."
+            )
 
         if not profiles:
             raise ValueError(

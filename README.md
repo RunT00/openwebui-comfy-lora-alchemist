@@ -198,55 +198,85 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 
 #### 3. Fill in the INI Template in `WORKFLOW_PROFILES`
 
-> **Zero-JSON format**: `WORKFLOW_PROFILES` supports a simple `key = value` INI format with `#` full-line comments and one `[section]` per workflow. Blank optional fields are ignored automatically. (Legacy strict JSON starting with `{` is still supported—just don't mix `//` comments inside JSON.)
+> **Zero-JSON format**: `WORKFLOW_PROFILES` supports a simple `key = value` INI format—wrap each workflow block between `=== start ===` and `=== end ===`, use `#` for full-line comments, and leave blank optional fields empty. (Legacy INI without markers and strict JSON starting with `{` are still supported.)
 
 **Template A: Minimal Single-Workflow Config (Recommended for Beginners)**
 
 ```ini
+=== start ===
 [default]
+
 desc = Default text-to-image workflow
+
 workflow_path = /workflows/txt2img_api.json
+
 # Format: <id>.<input_key> (comma-separated for multiple nodes), e.g. '6.text' or '6.text, 7.prompt'.
 positive_node_id_and_key = 6.text
+
 # Optional; same format: <id>.<input_key>, e.g. '7.text' or '7.text, 8.prompt'.
 negative_node_id_and_key =
+
 latent_node_id = 5
+
 output_node_whitelist = 9
+
 ksampler = base:3
+
 # LoRA format: <folder_or_base_model>:<node_id> | optional description
 # e.g. 'lora = Flux/:10 | Flux LoRA' or 'lora = wan2.2/high_noise/:10 | Wan high-noise LoRA'
 # Specify your LoRA folder or base model name so the model does not pick the wrong LoRA folder.
 # Use '*:10' only if every LoRA in LORA_DIR shares the same base model.
 lora = Flux/:10 | Flux LoRA loader
+=== end ===
 ```
 
 **Template B: Multi-Workflow Config (Text-to-Image + Reference Image + Multi-Folder LoRA Routing)**
 
 ```ini
+=== start ===
 [default]
+
 desc = Standard text-to-image workflow
+
 workflow_path = /workflows/txt2img_api.json
+
 positive_node_id_and_key = 6.text
+
 negative_node_id_and_key =
+
 latent_node_id = 5
+
 output_node_whitelist = 9
+
 ksampler = base:3 | Main KSampler
+
 lora = wan2.2/high_noise/:10 | Wan high-noise LoRA loader
 lora = Flux/:22 | Flux LoRA loader
+
 # Optional model weight overrides (no quotes needed; format: <node_id>:<relative_path>, or '|' for DualCLIPLoader):
 # e.g. 'load_model = 12:ZImageBase/model.safetensors', 'load_clip = 11:clip_l.safetensors | t5xxl.safetensors', 'load_vae = 13:ae.safetensors'
 # load_model = 12:ZImageBase/model.safetensors
 # load_clip = 11:clip_l.safetensors | t5xxl.safetensors
 # load_vae = 13:ae.safetensors
+=== end ===
 
+=== start ===
 [img2img_ref]
+
 desc = Reference image editing workflow (requires an uploaded image)
+
 workflow_path = /workflows/img2img_api.json
+
 positive_node_id_and_key = 6.text
+
 load_image_node_id = 12
+
 output_node_whitelist = 9
+
 ksampler = base:3 | Img2Img KSampler
+
 lora = SDXL/:10 | SDXL LoRA loader
+=== end ===
 ```
 
 **Plain-English Guide to Key Names:**
