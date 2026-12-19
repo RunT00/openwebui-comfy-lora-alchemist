@@ -129,7 +129,7 @@ goto :settings_menu
 :add_base_model
 cls
 echo ============================================================
-echo   新增自定义底模名称 ^(写入共享 base_models.local.json^)
+echo   新增自定义底模名称 ^(写入共享 config/base_models.local.json^)
 echo ============================================================
 echo.
 "%PYTHON_EXE%" src\cli.py add-base-model --lang zh

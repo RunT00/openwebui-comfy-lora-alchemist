@@ -30,8 +30,9 @@ LLM_SEED = 42
 ROOT_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = ROOT_DIR.parent
 WORKSPACE_DIR = ROOT_DIR / "workspace"
-DEFAULT_BASE_MODELS_PATH = REPO_ROOT / "base_models.default.json"
-LOCAL_BASE_MODELS_PATH = REPO_ROOT / "base_models.local.json"
+CONFIG_DIR = REPO_ROOT / "config"
+DEFAULT_BASE_MODELS_PATH = CONFIG_DIR / "base_models.default.json"
+LOCAL_BASE_MODELS_PATH = CONFIG_DIR / "base_models.local.json"
 USER_BASE_MODELS_PATH = WORKSPACE_DIR / "base_models.json"
 
 
@@ -105,8 +106,8 @@ def load_base_model_config(
 ) -> tuple[dict[str, str], set[str], list[tuple[str, str]], list[str]]:
     """
     Load shared base model aliases, non-base folder exclusions, filename patterns,
-    and canonical prompt examples from base_models.default.json, incrementally merging
-    base_models.local.json (shared) and workspace/base_models.json (per-organizer).
+    and canonical prompt examples from config/base_models.default.json, incrementally merging
+    config/base_models.local.json (shared) and workspace/base_models.json (per-organizer).
     """
     aliases: dict[str, str] = {}
     excluded: set[str] = set()

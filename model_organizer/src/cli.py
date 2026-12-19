@@ -149,7 +149,7 @@ def main() -> None:
     # Subcommand 5: add-base-model.
     p_add_bm = subparsers.add_parser(
         "add-base-model",
-        help="Add a custom base model name to the shared base_models.local.json",
+        help="Add a custom base model name to the shared config/base_models.local.json",
     )
     p_add_bm.add_argument("--name", default="", help="Canonical base model name (e.g. Flux.3)")
     p_add_bm.add_argument("--aliases", default="", help="Optional comma-separated extra aliases")

@@ -130,7 +130,7 @@ goto :settings_menu
 :add_base_model
 cls
 echo ============================================================
-echo   Add Custom Base Model Name ^(Shared: base_models.local.json^)
+echo   Add Custom Base Model Name ^(Shared: config/base_models.local.json^)
 echo ============================================================
 echo.
 "%PYTHON_EXE%" src\cli.py add-base-model --lang en

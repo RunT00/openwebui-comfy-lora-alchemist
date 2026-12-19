@@ -32,8 +32,9 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = ROOT_DIR.parent
 SRC_DIR = ROOT_DIR / "src"
 WORKSPACE_DIR = ROOT_DIR / "workspace"
-DEFAULT_BASE_MODELS_PATH = REPO_ROOT / "base_models.default.json"
-LOCAL_BASE_MODELS_PATH = REPO_ROOT / "base_models.local.json"
+CONFIG_DIR = REPO_ROOT / "config"
+DEFAULT_BASE_MODELS_PATH = CONFIG_DIR / "base_models.default.json"
+LOCAL_BASE_MODELS_PATH = CONFIG_DIR / "base_models.local.json"
 USER_BASE_MODELS_PATH = WORKSPACE_DIR / "base_models.json"
 
 # Built-in fallback configuration used when categories.json is unavailable.
@@ -112,7 +113,7 @@ def load_base_model_config(
 ) -> tuple[dict[str, str], set[str], list[str]]:
     """
     Load shared base model aliases, non-base folder exclusions, and canonical prompt
-    examples from base_models.default.json, incrementally merging base_models.local.json
+    examples from config/base_models.default.json, incrementally merging config/base_models.local.json
     (shared) and workspace/base_models.json (per-organizer).
     """
     aliases: dict[str, str] = {}
