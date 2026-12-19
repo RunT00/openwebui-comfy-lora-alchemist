@@ -850,13 +850,17 @@ def run_interactive(lang: str = "en") -> int:
                     step_idx += 1
 
                 elif step == "profile_name":
-                    default_name = state.get("prof_name", "default")
+                    assert wf_path is not None
+                    stem_name = sanitize_profile_name(wf_path.stem or "default")
+                    default_name = state.get("prof_name", stem_name)
                     raw = _ask(msg["ask_profile_name"].format(default=default_name)).strip()
                     state["prof_name"] = sanitize_profile_name(raw or default_name)
                     step_idx += 1
 
                 elif step == "desc":
-                    default_desc = state.get("desc", msg["default_desc"])
+                    assert wf_path is not None
+                    stem_desc = wf_path.stem.strip() or msg["default_desc"]
+                    default_desc = state.get("desc", stem_desc)
                     raw = _ask(msg["ask_desc"].format(default=default_desc)).strip()
                     state["desc"] = raw or default_desc
                     step_idx += 1
