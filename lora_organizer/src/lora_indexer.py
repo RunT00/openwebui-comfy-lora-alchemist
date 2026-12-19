@@ -29,8 +29,11 @@ EDGE_HASH_BYTES = 64 * 1024
 LLM_TEMPERATURE = 0.0
 LLM_SEED = 42
 ROOT_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = ROOT_DIR.parent
 SRC_DIR = ROOT_DIR / "src"
 WORKSPACE_DIR = ROOT_DIR / "workspace"
+DEFAULT_BASE_MODELS_PATH = REPO_ROOT / "base_models.default.json"
+USER_BASE_MODELS_PATH = WORKSPACE_DIR / "base_models.json"
 
 # Built-in fallback configuration used when categories.json is unavailable.
 DEFAULT_CATEGORIES_CONFIG: dict[str, Any] = {
@@ -49,55 +52,85 @@ DEFAULT_CATEGORIES_CONFIG: dict[str, Any] = {
     },
 }
 
-BASE_MODEL_ALIASES = {
-    "krea2": "Krea2",
-    "krea_2": "Krea2",
-    "krea-2": "Krea2",
-    "krea 2": "Krea2",
-    "minimaxh3": "MiniMax_H3",
-    "minimax_h3": "MiniMax_H3",
-    "minimax-h3": "MiniMax_H3",
-    "minimax h3": "MiniMax_H3",
-    "moss": "MOSS_Image",
-    "moss_image": "MOSS_Image",
-    "moss-image": "MOSS_Image",
-    "moss image": "MOSS_Image",
-    "qwen2.1": "Qwen2.1",
-    "qwen_2.1": "Qwen2.1",
-    "qwen-2.1": "Qwen2.1",
-    "qwen-image": "Qwen2.1",
-    "qwen_image": "Qwen2.1",
-    "flux.1-d": "Flux.1-D",
-    "flux.1 d": "Flux.1-D",
-    "flux.1-dev": "Flux.1-D",
-    "flux.1-s": "Flux.1-S",
-    "sdxl 1.0": "SDXL",
-    "zib": "ZImageBase",
-    "zimagebase": "ZImageBase",
-    "zimage_base": "ZImageBase",
-    "zimage-base": "ZImageBase",
-    "zimage base": "ZImageBase",
-    "z_image_base": "ZImageBase",
-    "z-image-base": "ZImageBase",
-    "z-image base": "ZImageBase",
-    "z image base": "ZImageBase",
-    "zit": "ZImageTurbo",
-    "zimageturbo": "ZImageTurbo",
-    "zimage_turbo": "ZImageTurbo",
-    "zimage-turbo": "ZImageTurbo",
-    "zimage turbo": "ZImageTurbo",
-    "z_image_turbo": "ZImageTurbo",
-    "z-image-turbo": "ZImageTurbo",
-    "z-image turbo": "ZImageTurbo",
-    "z image turbo": "ZImageTurbo",
-}
+def load_base_model_config(
+    default_path: str | Path = DEFAULT_BASE_MODELS_PATH,
+    override_path: str | Path | None = USER_BASE_MODELS_PATH,
+    scope: str = "lora",
+) -> tuple[dict[str, str], set[str], list[str]]:
+    """
+    Load shared base model aliases, non-base folder exclusions, and canonical prompt
+    examples from base_models.default.json, optionally merging user overrides from
+    workspace/base_models.json.
+    """
+    aliases: dict[str, str] = {}
+    excluded: set[str] = set()
+    examples: list[str] = []
 
-NON_BASE_MODEL_FOLDERS = {
-    "unsorted", "new", "temp", "test", "misc", "other", "loras", "lora",
-    "nsfw", "sfw", "fav", "favorite", "favorites", "download", "downloads",
-    "style", "styles", "character", "characters", "clothing", "pose", "poses",
-    "concept", "detail", "lighting", "background", "camera", "pov", "utility",
-}
+    def _merge_file(cfg_path: Path) -> None:
+        nonlocal examples
+        if not cfg_path.is_file():
+            return
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        raw_aliases = data.get("aliases")
+        if isinstance(raw_aliases, dict):
+            for k, v in raw_aliases.items():
+                key = str(k).strip().lower()
+                val = str(v).strip()
+                if key and val:
+                    aliases[key] = val
+        raw_common = data.get("non_base_folders_common")
+        if isinstance(raw_common, list):
+            excluded.update(str(x).strip().lower() for x in raw_common if str(x).strip())
+        scoped_key = f"non_base_folders_{scope}"
+        raw_scoped = data.get(scoped_key)
+        if isinstance(raw_scoped, list):
+            excluded.update(str(x).strip().lower() for x in raw_scoped if str(x).strip())
+        raw_extra_excl = data.get("non_base_folders")
+        if isinstance(raw_extra_excl, list):
+            excluded.update(str(x).strip().lower() for x in raw_extra_excl if str(x).strip())
+        raw_examples = data.get("canonical_examples")
+        if isinstance(raw_examples, list):
+            cleaned_ex = [str(x).strip() for x in raw_examples if str(x).strip()]
+            if cleaned_ex:
+                examples = cleaned_ex
+
+    def_file = Path(default_path)
+    if def_file.is_file():
+        _merge_file(def_file)
+    else:
+        print(f"[Warning] Shared base model config not found: {def_file}; using identity normalization.")
+
+    if override_path:
+        ov_file = Path(override_path)
+        if ov_file.is_file():
+            try:
+                _merge_file(ov_file)
+            except Exception as e:
+                print(f"[Warning] Failed to load base model overrides from {ov_file}: {e}")
+
+    return aliases, excluded, examples
+
+
+BASE_MODEL_ALIASES: dict[str, str]
+NON_BASE_MODEL_FOLDERS: set[str]
+BASE_MODEL_EXAMPLES: list[str]
+BASE_MODEL_ALIASES, NON_BASE_MODEL_FOLDERS, BASE_MODEL_EXAMPLES = load_base_model_config(
+    scope="lora"
+)
+
+
+def reload_base_model_config(override_path: str | Path | None = USER_BASE_MODELS_PATH) -> None:
+    """Reload base model rules in-place (used when overriding config path dynamically)."""
+    aliases, excluded, examples = load_base_model_config(
+        override_path=override_path, scope="lora"
+    )
+    BASE_MODEL_ALIASES.clear()
+    BASE_MODEL_ALIASES.update(aliases)
+    NON_BASE_MODEL_FOLDERS.clear()
+    NON_BASE_MODEL_FOLDERS.update(excluded)
+    BASE_MODEL_EXAMPLES[:] = examples
 
 
 def resolve_active_categories_file(
@@ -547,7 +580,7 @@ def _build_distill_system_prompt(
             '- "primary_function": Concise phrase stating the single core visual or technical effect this LoRA controls\n'
             '- "category": One of the exact category keys above matching primary_function\n'
             '- "is_nsfw": Boolean (true/false), true if adult/NSFW content, otherwise false\n'
-            '- "base_model": Standardized base model name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
+            f'- "base_model": Standardized base model name (e.g., {", ".join(BASE_MODEL_EXAMPLES)}; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
             '- "trigger_words": List of core trigger words (max 8 items, or empty list [])\n'
             '- "recommended_weight": Recommended strength string (e.g., "0.8")\n'
             '- "summary": Concise English summary (under 25 words) describing visual effects and use cases'
@@ -565,7 +598,7 @@ def _build_distill_system_prompt(
         '- "primary_function": Short phrase describing the single core visual or technical effect controlled by this LoRA\n'
         '- "category": One of the exact category keys above matching primary_function\n'
         '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
-        '- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, SDXL)\n'
+        f'- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example {", ".join(BASE_MODEL_EXAMPLES)})\n'
         '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
         '- "recommended_weight": Recommended strength as a string (for example "0.8")\n'
         '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words'

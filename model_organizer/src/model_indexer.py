@@ -28,129 +28,115 @@ EDGE_HASH_BYTES = 64 * 1024
 LLM_TEMPERATURE = 0.0
 LLM_SEED = 42
 ROOT_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = ROOT_DIR.parent
 WORKSPACE_DIR = ROOT_DIR / "workspace"
+DEFAULT_BASE_MODELS_PATH = REPO_ROOT / "base_models.default.json"
+USER_BASE_MODELS_PATH = WORKSPACE_DIR / "base_models.json"
 
-BASE_MODEL_ALIASES = {
-    "krea2": "Krea2",
-    "krea_2": "Krea2",
-    "krea-2": "Krea2",
-    "krea 2": "Krea2",
-    "minimaxh3": "MiniMax_H3",
-    "minimax_h3": "MiniMax_H3",
-    "minimax-h3": "MiniMax_H3",
-    "minimax h3": "MiniMax_H3",
-    "moss": "MOSS_Image",
-    "moss_image": "MOSS_Image",
-    "moss-image": "MOSS_Image",
-    "moss image": "MOSS_Image",
-    "qwen2.1": "Qwen2.1",
-    "qwen_2.1": "Qwen2.1",
-    "qwen-2.1": "Qwen2.1",
-    "qwen-image": "Qwen2.1",
-    "qwen_image": "Qwen2.1",
-    "qwen image": "Qwen2.1",
-    "flux.1-d": "Flux.1-D",
-    "flux.1 d": "Flux.1-D",
-    "flux.1-dev": "Flux.1-D",
-    "flux.1 dev": "Flux.1-D",
-    "flux1-dev": "Flux.1-D",
-    "flux_dev": "Flux.1-D",
-    "flux-dev": "Flux.1-D",
-    "flux.1-s": "Flux.1-S",
-    "flux.1 s": "Flux.1-S",
-    "flux.1-schnell": "Flux.1-S",
-    "flux.1 schnell": "Flux.1-S",
-    "flux.1-krea": "Flux.1-Krea",
-    "flux.1 krea": "Flux.1-Krea",
-    "flux.2": "Flux.2",
-    "flux2": "Flux.2",
-    "flux.2-dev": "Flux.2-D",
-    "flux.2 dev": "Flux.2-D",
-    "sdxl 1.0": "SDXL",
-    "sdxl": "SDXL",
-    "sd 1.5": "SD1.5",
-    "sd1.5": "SD1.5",
-    "sd 3.5": "SD3.5",
-    "sd3.5": "SD3.5",
-    "sd 3.5 large": "SD3.5",
-    "sd 3.5 medium": "SD3.5",
-    "pony": "Pony",
-    "illustrious": "Illustrious",
-    "noobai": "NoobAI",
-    "wan2.1": "Wan2.1",
-    "wan 2.1": "Wan2.1",
-    "wan_2.1": "Wan2.1",
-    "wan-2.1": "Wan2.1",
-    "wan2.2": "Wan2.2",
-    "wan 2.2": "Wan2.2",
-    "wan_2.2": "Wan2.2",
-    "wan-2.2": "Wan2.2",
-    "hunyuan": "HunyuanVideo",
-    "hunyuanvideo": "HunyuanVideo",
-    "hunyuan video": "HunyuanVideo",
-    "hunyuan image": "HunyuanImage",
-    "hunyuanimage": "HunyuanImage",
-    "ltx-video": "LTX-Video",
-    "ltxv": "LTX-Video",
-    "ltx2": "LTX-2",
-    "chroma": "Chroma",
-    "hidream": "HiDream",
-    "auraflow": "AuraFlow",
-    "lumina2": "Lumina2",
-    "zib": "ZImageBase",
-    "zimagebase": "ZImageBase",
-    "zimage_base": "ZImageBase",
-    "zimage-base": "ZImageBase",
-    "zimage base": "ZImageBase",
-    "z_image_base": "ZImageBase",
-    "z-image-base": "ZImageBase",
-    "z-image base": "ZImageBase",
-    "z image base": "ZImageBase",
-    "zit": "ZImageTurbo",
-    "zimageturbo": "ZImageTurbo",
-    "zimage_turbo": "ZImageTurbo",
-    "zimage-turbo": "ZImageTurbo",
-    "zimage turbo": "ZImageTurbo",
-    "z_image_turbo": "ZImageTurbo",
-    "z-image-turbo": "ZImageTurbo",
-    "z-image turbo": "ZImageTurbo",
-    "z image turbo": "ZImageTurbo",
-}
 
-NON_BASE_MODEL_FOLDERS = {
-    "unsorted", "new", "temp", "test", "misc", "other", "models", "model",
-    "diffusion_models", "diffusion_model", "unet", "unets", "checkpoints",
-    "checkpoint", "gguf", "fp8", "bf16", "fp16", "nvfp4", "download", "downloads",
-}
+def load_base_model_config(
+    default_path: str | Path = DEFAULT_BASE_MODELS_PATH,
+    override_path: str | Path | None = USER_BASE_MODELS_PATH,
+    scope: str = "model",
+) -> tuple[dict[str, str], set[str], list[tuple[str, str]], list[str]]:
+    """
+    Load shared base model aliases, non-base folder exclusions, filename patterns,
+    and canonical prompt examples from base_models.default.json, optionally merging
+    user overrides from workspace/base_models.json.
+    """
+    aliases: dict[str, str] = {}
+    excluded: set[str] = set()
+    patterns: list[tuple[str, str]] = []
+    examples: list[str] = []
 
-# Ordered specific patterns used when metadata does not already name the base model.
-FILENAME_BASE_PATTERNS: list[tuple[str, str]] = [
-    (r"(?:^|[^a-z0-9])(z[-_\s]?image[-_\s]?turbo|zit)(?:$|[^a-z0-9])", "ZImageTurbo"),
-    (r"(?:^|[^a-z0-9])(z[-_\s]?image[-_\s]?base|zib)(?:$|[^a-z0-9])", "ZImageBase"),
-    (r"(?:^|[^a-z0-9])krea[-_\s]?2(?:$|[^a-z0-9])", "Krea2"),
-    (r"(?:^|[^a-z0-9])moss(?:[-_\s]?image)?(?:$|[^a-z0-9])", "MOSS_Image"),
-    (r"(?:^|[^a-z0-9])minimax[-_\s]?h3(?:$|[^a-z0-9])", "MiniMax_H3"),
-    (r"(?:^|[^a-z0-9])qwen[-_\s]?(?:2\.1|image)(?:$|[^a-z0-9])", "Qwen2.1"),
-    (r"(?:^|[^a-z0-9])wan[-_\s]?2\.?2(?:$|[^a-z0-9])", "Wan2.2"),
-    (r"(?:^|[^a-z0-9])wan[-_\s]?2\.?1(?:$|[^a-z0-9])", "Wan2.1"),
-    (r"(?:^|[^a-z0-9])flux[-_\s.]?2[-_\s.]?(?:dev|d)(?:$|[^a-z0-9])", "Flux.2-D"),
-    (r"(?:^|[^a-z0-9])flux[-_\s.]?2(?:$|[^a-z0-9])", "Flux.2"),
-    (r"(?:^|[^a-z0-9])flux[-_\s.]?1?[-_\s.]?krea(?:$|[^a-z0-9])", "Flux.1-Krea"),
-    (r"(?:^|[^a-z0-9])flux[-_\s.]?1?[-_\s.]?(?:schnell|s)(?:$|[^a-z0-9])", "Flux.1-S"),
-    (r"(?:^|[^a-z0-9])flux[-_\s.]?1?[-_\s.]?(?:dev|d)(?:$|[^a-z0-9])", "Flux.1-D"),
-    (r"(?:^|[^a-z0-9])hunyuan[-_\s]?image(?:$|[^a-z0-9])", "HunyuanImage"),
-    (r"(?:^|[^a-z0-9])hunyuan(?:[-_\s]?video)?(?:$|[^a-z0-9])", "HunyuanVideo"),
-    (r"(?:^|[^a-z0-9])sd[-_\s]?3\.?5(?:$|[^a-z0-9])", "SD3.5"),
-    (r"(?:^|[^a-z0-9])sdxl(?:$|[^a-z0-9])", "SDXL"),
-    (r"(?:^|[^a-z0-9])illustrious(?:$|[^a-z0-9])", "Illustrious"),
-    (r"(?:^|[^a-z0-9])noob[-_\s]?ai(?:$|[^a-z0-9])", "NoobAI"),
-    (r"(?:^|[^a-z0-9])pony(?:$|[^a-z0-9])", "Pony"),
-    (r"(?:^|[^a-z0-9])chroma(?:$|[^a-z0-9])", "Chroma"),
-    (r"(?:^|[^a-z0-9])hidream(?:$|[^a-z0-9])", "HiDream"),
-    (r"(?:^|[^a-z0-9])ltx[-_\s]?2(?:$|[^a-z0-9])", "LTX-2"),
-    (r"(?:^|[^a-z0-9])ltx[-_\s]?(?:v|video)(?:$|[^a-z0-9])", "LTX-Video"),
-    (r"(?:^|[^a-z0-9])lumina[-_\s]?2(?:$|[^a-z0-9])", "Lumina2"),
-]
+    def _merge_file(cfg_path: Path, is_override: bool = False) -> None:
+        nonlocal examples
+        if not cfg_path.is_file():
+            return
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        raw_aliases = data.get("aliases")
+        if isinstance(raw_aliases, dict):
+            for k, v in raw_aliases.items():
+                key = str(k).strip().lower()
+                val = str(v).strip()
+                if key and val:
+                    aliases[key] = val
+        raw_common = data.get("non_base_folders_common")
+        if isinstance(raw_common, list):
+            excluded.update(str(x).strip().lower() for x in raw_common if str(x).strip())
+        scoped_key = f"non_base_folders_{scope}"
+        raw_scoped = data.get(scoped_key)
+        if isinstance(raw_scoped, list):
+            excluded.update(str(x).strip().lower() for x in raw_scoped if str(x).strip())
+        raw_extra_excl = data.get("non_base_folders")
+        if isinstance(raw_extra_excl, list):
+            excluded.update(str(x).strip().lower() for x in raw_extra_excl if str(x).strip())
+        raw_patterns = data.get("filename_patterns")
+        if isinstance(raw_patterns, list):
+            parsed_pats: list[tuple[str, str]] = []
+            for item in raw_patterns:
+                if isinstance(item, dict):
+                    pat = str(item.get("pattern") or "").strip()
+                    can = str(item.get("canonical") or "").strip()
+                elif isinstance(item, (list, tuple)) and len(item) == 2:
+                    pat, can = str(item[0]).strip(), str(item[1]).strip()
+                else:
+                    continue
+                if pat and can:
+                    re.compile(pat)
+                    parsed_pats.append((pat, can))
+            if is_override:
+                patterns[:0] = parsed_pats
+            else:
+                patterns.extend(parsed_pats)
+        raw_examples = data.get("canonical_examples")
+        if isinstance(raw_examples, list):
+            cleaned_ex = [str(x).strip() for x in raw_examples if str(x).strip()]
+            if cleaned_ex:
+                examples = cleaned_ex
+
+    def_file = Path(default_path)
+    if def_file.is_file():
+        _merge_file(def_file, is_override=False)
+    else:
+        print(f"[Warning] Shared base model config not found: {def_file}; using identity normalization.")
+
+    if override_path:
+        ov_file = Path(override_path)
+        if ov_file.is_file():
+            try:
+                _merge_file(ov_file, is_override=True)
+            except Exception as e:
+                print(f"[Warning] Failed to load base model overrides from {ov_file}: {e}")
+
+    return aliases, excluded, patterns, examples
+
+
+BASE_MODEL_ALIASES: dict[str, str]
+NON_BASE_MODEL_FOLDERS: set[str]
+FILENAME_BASE_PATTERNS: list[tuple[str, str]]
+BASE_MODEL_EXAMPLES: list[str]
+(
+    BASE_MODEL_ALIASES,
+    NON_BASE_MODEL_FOLDERS,
+    FILENAME_BASE_PATTERNS,
+    BASE_MODEL_EXAMPLES,
+) = load_base_model_config(scope="model")
+
+
+def reload_base_model_config(override_path: str | Path | None = USER_BASE_MODELS_PATH) -> None:
+    """Reload base model rules in-place (used when overriding config path dynamically)."""
+    aliases, excluded, patterns, examples = load_base_model_config(
+        override_path=override_path, scope="model"
+    )
+    BASE_MODEL_ALIASES.clear()
+    BASE_MODEL_ALIASES.update(aliases)
+    NON_BASE_MODEL_FOLDERS.clear()
+    NON_BASE_MODEL_FOLDERS.update(excluded)
+    FILENAME_BASE_PATTERNS[:] = patterns
+    BASE_MODEL_EXAMPLES[:] = examples
 
 PRECISION_PATTERNS: list[tuple[str, str]] = [
     (r"(?:^|[^a-z0-9])(nvfp4|fp4)(?:$|[^a-z0-9])", "nvfp4"),
@@ -748,7 +734,7 @@ def _build_distill_system_prompt(lang: str) -> str:
         "Output ONLY valid JSON without Markdown code blocks.\n"
         f"Required JSON fields (write natural-language values in {output_language}):\n"
         '- "clean_name": Concise human-readable model name without cluttered file extensions\n'
-        '- "base_model": Standardized base model family name (e.g., Krea2, MiniMax_H3, MOSS_Image, Qwen2.1, ZImageBase, ZImageTurbo, Flux.1-D, Flux.1-S, Flux.2-D, Wan2.2, Wan2.1, SDXL, SD3.5, HunyuanVideo, Chroma, HiDream; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
+        f'- "base_model": Standardized base model family name (e.g., {", ".join(BASE_MODEL_EXAMPLES)}; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
         '- "precision": Quantization or precision string if known (e.g., bf16, fp8, fp16, Q4_K_M, Q8_0, or "")\n'
         '- "is_nsfw": Boolean (true/false)\n'
         '- "summary": Concise 1-sentence description of the diffusion model architecture and intended use'

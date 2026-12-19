@@ -25,6 +25,7 @@ The repository includes:
 ├── prompts/          # Slash-command prompt presets (/handoff session summary)
 ├── lora_organizer/   # Local LoRA metadata indexer and optional folder organizer
 ├── model_organizer/  # Local diffusion model SHA-256/Civitai indexer and base-model organizer
+├── base_models.default.json # Shared base-model aliases, regex patterns, and exclusions
 ├── docs/             # Guides, reference docs, and prompt examples
 ├── userscripts/      # Tampermonkey / Violentmonkey browser helpers
 ├── AGENTS.md         # Instructions for AI coding assistants
@@ -100,6 +101,8 @@ Building an index lets the LLM browse clean summaries, trigger words, and recomm
 4. The tool writes a hidden **`.pairing_catalog.json`** file in your `loras` root folder. Because that folder is mounted at `/loras`, the image tool detects it automatically.
 
 > **Optional — Organize `diffusion_models/` with `model_organizer/`**: Open `model_organizer/` and run **`model_organizer_en.bat`** (or `model_organizer_zh.bat`) to scan `ComfyUI/models/diffusion_models/`, compute full `SHA-256` hashes, look up Civitai model metadata, verify `semantic_hash` to detect weight or metadata changes, generate `.model_catalog.json`, and optionally organize models into base-model folders (such as `Krea2/`, `MOSS_Image/`, `ZImageBase/`).
+>
+> **Customize Base Model Names (shared by both organizers)**: Defaults live in [`base_models.default.json`](base_models.default.json) (`aliases`, `filename_patterns`, `canonical_examples`, and `non_base_folders_*`). To add or override base models without editing code, place a partial `base_models.json` inside `lora_organizer/workspace/` and/or `model_organizer/workspace/` (both are gitignored).
 
 ---
 
