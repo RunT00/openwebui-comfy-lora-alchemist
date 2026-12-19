@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-SKIP_DIR_NAMES = {".git", "__pycache__", "workspace", "node_modules"}
+SKIP_DIR_NAMES = {".git", "__pycache__", "workspace", "node_modules", "recipes"}
 
 SKIP_PROMPT_TRACE_CLASSES = {
     "CheckpointLoaderSimple",
@@ -88,12 +88,19 @@ TEXT_EN = {
     "lora_upstream": "    Upstream base model: {model}",
     "lora_existing": "    Existing lora_name folder: {folder}",
     "lora_opt_skip": "Skip this LoRA node",
-    "lora_opt_wild": "* (ALL LoRAs — only if every LoRA in LORA_DIR shares this base model!)",
+    "lora_opt_wild": "Type '*' to match ALL LoRAs (only if every LoRA in LORA_DIR shares this base model)",
     "lora_opt_base_tag": " [base_model]",
     "lora_opt_folder_tag": " [folder]",
+    "lora_opt_subfolder_tag": " [subfolder]",
     "lora_opt_existing_tag": " [current in workflow]",
-    "ask_lora_choice": "  Choose number, or type a folder prefix (e.g. Flux/) / base_model name [{default}]: ",
-    "ask_lora_desc": "  Optional LoRA node description [{default}] (Enter to keep, 'b' to go back): ",
+    "lora_opt_matched_tag": " [recommended: matches upstream]",
+    "lora_toggle_sub_show": "  [s] Show depth-2 subfolders (currently hidden for safety)",
+    "lora_toggle_sub_hide": "  [s] Hide depth-2 subfolders",
+    "ask_lora_choice": "  Enter number(s) (comma-separated), manual prefix/base_model, 's' subfolders, '*' all, or '0' skip [{default}]: ",
+    "err_lora_bad_num": "  [Invalid] Number '{num}' is out of range (valid: 1-{max_num}, or 0 to skip).",
+    "confirm_lora_wild": "  [Confirm] '*' routes ALL LoRAs to node #{nid}, even wrong base models. Are you sure? [y/N]: ",
+    "confirm_lora_unknown": "  [Confirm] '{key}' was not found in scanned folders/base_models. Keep it anyway? [y/N]: ",
+    "ask_lora_desc": "  Optional label/note for this node shown as '| note' in config (e.g. high-noise) [{default}] (Enter to skip/keep, 'b' back): ",
     "ask_include_loaders": "Uncomment detected load_model / load_clip / load_vae overrides? [{default}] (y/N, 'b' to go back): ",
     "done_hdr": "\n================ Generated Profile Block ================",
     "done_ftr": "=========================================================",
@@ -152,12 +159,19 @@ TEXT_ZH = {
     "lora_upstream": "    上游连接的底模文件: {model}",
     "lora_existing": "    工作流里当前 LoRA 所在子目录: {folder}",
     "lora_opt_skip": "跳过此 LoRA 节点",
-    "lora_opt_wild": "* （全部 LoRA —— 仅当 LORA_DIR 下所有 LoRA 都属于同一底模时才选！）",
+    "lora_opt_wild": "输入 '*' 表示匹配全部 LoRA（仅当 LORA_DIR 下所有 LoRA 都是同一底模时才用）",
     "lora_opt_base_tag": " [索引底模名]",
-    "lora_opt_folder_tag": " [本地文件夹]",
+    "lora_opt_folder_tag": " [顶层目录]",
+    "lora_opt_subfolder_tag": " [二级子目录]",
     "lora_opt_existing_tag": " [当前工作流目录]",
-    "ask_lora_choice": "  输入编号，或手填文件夹前缀（如 Flux/）/ 底模名 [{default}]: ",
-    "ask_lora_desc": "  可选节点说明 [{default}]（直接回车保留，输入 'b' 回退）: ",
+    "lora_opt_matched_tag": " [推荐：匹配上游底模]",
+    "lora_toggle_sub_show": "  [s] 展开二级子目录（默认隐藏，防误选子分类）",
+    "lora_toggle_sub_hide": "  [s] 收起二级子目录",
+    "ask_lora_choice": "  输入编号（逗号分隔多选）、手填前缀/底模名、's' 展开子目录、'*' 全部，或 0 跳过 [{default}]: ",
+    "err_lora_bad_num": "  [无效编号] '{num}' 超出范围（可选 1-{max_num}，或 0 跳过）。",
+    "confirm_lora_wild": "  [二次确认] '*' 会把所有底模的 LoRA 都路由到节点 #{nid}，确定继续？[y/N]: ",
+    "confirm_lora_unknown": "  [二次确认] 未在扫描结果中找到 '{key}'（可能是拼写错误），确定使用？[y/N]: ",
+    "ask_lora_desc": "  可选节点备注（写在配置 '| 备注' 后，供人与模型区分多节点，如 高噪/低噪）[{default}]（回车跳过/保留，'b' 回退）: ",
     "ask_include_loaders": "是否取消注释自动检测到的 load_model / load_clip / load_vae 覆盖项？[{default}]（y/N，输入 'b' 回退）: ",
     "done_hdr": "\n================ 已生成配置块 ================",
     "done_ftr": "==============================================",
@@ -466,7 +480,8 @@ def scan_lora_directory(lora_dir: Path, max_depth: int = 2) -> Tuple[List[str], 
                     for entry in data.values():
                         if not isinstance(entry, dict):
                             continue
-                        bm = str(entry.get("base_model") or "").strip()
+                        card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+                        bm = str(card.get("base_model") or entry.get("base_model") or "").strip()
                         if bm and bm.lower() != "unknown":
                             base_models.add(bm)
             except Exception:
@@ -672,82 +687,167 @@ def _prompt_node_choice(
     return [raw]
 
 
-def _pick_lora_route(
+def _norm_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _upstream_matches_route(upstream_model: str, route_key: str) -> bool:
+    if not upstream_model or not route_key or route_key == "*":
+        return False
+    norm_route = _norm_token(route_key)
+    if not norm_route or len(norm_route) < 2:
+        return False
+    up_norm_path = upstream_model.replace("\\", "/")
+    up_folder = up_norm_path.rsplit("/", 1)[0] if "/" in up_norm_path else ""
+    if up_folder:
+        for seg in up_folder.split("/"):
+            if _norm_token(seg) == norm_route:
+                return True
+    up_stem = Path(up_norm_path).stem
+    return norm_route in _norm_token(up_stem)
+
+
+def _pick_lora_routes(
     item: Dict[str, str],
     folders: List[str],
     base_models: List[str],
     msg: Dict[str, str],
-    prev_entry: Optional[Tuple[str, str, str]] = None,
+    prev_entries: Optional[List[Tuple[str, str, str]]] = None,
     has_prev: bool = False,
-) -> Optional[Tuple[str, str, str]]:
-    print(msg["lora_node_info"].format(nid=item["node_id"], cls=item["class_type"]))
-    if item["upstream_model"]:
-        print(msg["lora_upstream"].format(model=item["upstream_model"]))
+) -> List[Tuple[str, str, str]]:
+    top_folders = [f for f in folders if f.rstrip("/").count("/") == 0]
+    sub_folders = [f for f in folders if f.rstrip("/").count("/") >= 1]
+    known_lower = {f.lower() for f in folders} | {bm.lower() for bm in base_models}
     if item["lora_folder"]:
-        print(msg["lora_existing"].format(folder=item["lora_folder"]))
+        known_lower.add(item["lora_folder"].lower())
 
-    options: List[Tuple[str, str]] = []
-    seen = set()
-    if item["lora_folder"]:
-        options.append((item["lora_folder"], item["lora_folder"] + msg["lora_opt_existing_tag"]))
-        seen.add(item["lora_folder"].lower())
-    for f in folders:
-        if f.lower() not in seen:
-            options.append((f, f + msg["lora_opt_folder_tag"]))
-            seen.add(f.lower())
-    for bm in base_models:
-        if bm.lower() not in seen:
-            options.append((bm, bm + msg["lora_opt_base_tag"]))
-            seen.add(bm.lower())
+    prev_keys = [e[0] for e in (prev_entries or []) if e]
+    prev_desc = prev_entries[0][2] if prev_entries else ""
+    show_subs = any(k.lower() in {sf.lower() for sf in sub_folders} for k in prev_keys)
 
-    print(f"  [0] {msg['lora_opt_skip']}")
-    for idx, (_val, label) in enumerate(options, start=1):
-        print(f"  [{idx}] {label}")
-    wild_idx = len(options) + 1
-    print(f"  [{wild_idx}] {msg['lora_opt_wild']}")
+    def _build_options() -> Tuple[List[Tuple[str, str]], bool]:
+        raw_opts: List[Tuple[str, str, bool]] = []
+        seen = set()
+        if item["lora_folder"]:
+            matched = True
+            raw_opts.append(
+                (item["lora_folder"], item["lora_folder"] + msg["lora_opt_existing_tag"], matched)
+            )
+            seen.add(item["lora_folder"].lower())
+        for f in top_folders:
+            if f.lower() not in seen:
+                is_match = _upstream_matches_route(item["upstream_model"], f)
+                tag = msg["lora_opt_folder_tag"] + (msg["lora_opt_matched_tag"] if is_match else "")
+                raw_opts.append((f, f + tag, is_match))
+                seen.add(f.lower())
+        for bm in base_models:
+            if bm.lower() not in seen:
+                is_match = _upstream_matches_route(item["upstream_model"], bm)
+                tag = msg["lora_opt_base_tag"] + (msg["lora_opt_matched_tag"] if is_match else "")
+                raw_opts.append((bm, bm + tag, is_match))
+                seen.add(bm.lower())
+        if show_subs:
+            for sf in sub_folders:
+                if sf.lower() not in seen:
+                    raw_opts.append((sf, sf + msg["lora_opt_subfolder_tag"], False))
+                    seen.add(sf.lower())
 
-    default_choice = "1" if item["lora_folder"] else "0"
-    if has_prev:
-        if prev_entry is None:
-            default_choice = "0"
-        else:
-            prev_key = prev_entry[0]
-            if prev_key == "*":
-                default_choice = str(wild_idx)
-            else:
-                matched_idx = next(
-                    (i for i, (val, _lbl) in enumerate(options, start=1) if val == prev_key),
-                    None,
-                )
-                default_choice = str(matched_idx) if matched_idx is not None else prev_key
+        # Promote upstream-matched candidates to the top, preserving relative order.
+        matched_opts = [(k, lbl) for k, lbl, m in raw_opts if m]
+        other_opts = [(k, lbl) for k, lbl, m in raw_opts if not m]
+        return matched_opts + other_opts, bool(matched_opts)
 
-    prev_desc = prev_entry[2] if prev_entry is not None else ""
+    def _compute_default(options: List[Tuple[str, str]], has_match: bool) -> str:
+        if has_prev:
+            if not prev_keys:
+                return "0"
+            mapped: List[str] = []
+            for pk in prev_keys:
+                if pk == "*":
+                    mapped.append("*")
+                else:
+                    idx = next((i for i, (val, _lbl) in enumerate(options, start=1) if val == pk), None)
+                    mapped.append(str(idx) if idx is not None else pk)
+            return ", ".join(mapped)
+        return "1" if (item["lora_folder"] or has_match) else "0"
+
+    user_default_override: Optional[str] = None
     while True:
+        options, has_match = _build_options()
+        print(msg["lora_node_info"].format(nid=item["node_id"], cls=item["class_type"]))
+        if item["upstream_model"]:
+            print(msg["lora_upstream"].format(model=item["upstream_model"]))
+        if item["lora_folder"]:
+            print(msg["lora_existing"].format(folder=item["lora_folder"]))
+
+        print(f"  [0] {msg['lora_opt_skip']}")
+        for idx, (_val, label) in enumerate(options, start=1):
+            print(f"  [{idx}] {label}")
+        if sub_folders:
+            print(msg["lora_toggle_sub_hide"] if show_subs else msg["lora_toggle_sub_show"])
+        print(f"  [*] {msg['lora_opt_wild']}")
+
+        default_choice = (
+            user_default_override
+            if user_default_override is not None
+            else _compute_default(options, has_match)
+        )
         raw = _ask(msg["ask_lora_choice"].format(default=default_choice)).strip()
         if not raw:
             raw = default_choice
+        if raw.lower() == "s" and sub_folders:
+            show_subs = not show_subs
+            user_default_override = None
+            continue
         if raw == "0":
-            return None
-        if raw.isdigit():
-            num = int(raw)
-            if 1 <= num <= len(options):
-                route_key = options[num - 1][0]
-            elif num == wild_idx:
-                route_key = "*"
+            return []
+
+        tokens = [t.strip() for t in raw.split(",") if t.strip()]
+        if not tokens:
+            continue
+
+        chosen_keys: List[str] = []
+        seen_keys = set()
+        invalid = False
+        for tok in tokens:
+            if tok == "*":
+                ans = _ask(msg["confirm_lora_wild"].format(nid=item["node_id"])).strip().lower()
+                if ans not in ("y", "yes"):
+                    invalid = True
+                    break
+                rkey = "*"
+            elif tok.isdigit():
+                num = int(tok)
+                if 1 <= num <= len(options):
+                    rkey = options[num - 1][0]
+                else:
+                    print(msg["err_lora_bad_num"].format(num=tok, max_num=len(options)))
+                    invalid = True
+                    break
             else:
-                route_key = raw
-        else:
-            route_key = strip_wrapping_quotes(raw)
+                rkey = strip_wrapping_quotes(tok)
+                if rkey.lower() not in known_lower:
+                    ans = _ask(msg["confirm_lora_unknown"].format(key=rkey)).strip().lower()
+                    if ans not in ("y", "yes"):
+                        invalid = True
+                        break
+            if rkey.lower() not in seen_keys:
+                seen_keys.add(rkey.lower())
+                chosen_keys.append(rkey)
+
+        if invalid or not chosen_keys:
+            user_default_override = None
+            continue
 
         try:
             ldesc = _ask(msg["ask_lora_desc"].format(default=prev_desc)).strip()
         except _GoBack:
             print(msg["going_back"])
-            default_choice = raw
+            user_default_override = raw
             continue
         if not ldesc and prev_desc:
             ldesc = prev_desc
-        return (route_key, item["node_id"], ldesc)
+        return [(rk, item["node_id"], ldesc) for rk in chosen_keys]
 
 
 def _load_shared_cfg_module():
@@ -828,7 +928,7 @@ def run_interactive(lang: str = "en") -> int:
         c: Optional[Dict[str, Any]] = None
         state: Dict[str, Any] = {}
         sampler_slots: List[Optional[Tuple[str, str, str]]] = []
-        lora_slots: List[Tuple[bool, Optional[Tuple[str, str, str]]]] = []
+        lora_slots: List[Tuple[bool, List[Tuple[str, str, str]]]] = []
 
         steps = [
             "wf_json",
@@ -894,7 +994,7 @@ def run_interactive(lang: str = "en") -> int:
                         state = {}
                         c = scan_workflow(wf_data)
                         sampler_slots = [None] * len(c["samplers"])
-                        lora_slots = [(False, None)] * len(c["loras"])
+                        lora_slots = [(False, [])] * len(c["loras"])
                     wf_path = cand_path
                     step_idx += 1
 
@@ -1033,14 +1133,14 @@ def run_interactive(lang: str = "en") -> int:
                     l_idx = 0
                     while l_idx < len(c["loras"]):
                         item = c["loras"][l_idx]
-                        has_prev, prev_ent = lora_slots[l_idx]
+                        has_prev, prev_ents = lora_slots[l_idx]
                         try:
-                            picked = _pick_lora_route(
+                            picked = _pick_lora_routes(
                                 item,
                                 folders,
                                 base_models,
                                 msg,
-                                prev_entry=prev_ent,
+                                prev_entries=prev_ents,
                                 has_prev=has_prev,
                             )
                         except _GoBack:
@@ -1083,7 +1183,12 @@ def run_interactive(lang: str = "en") -> int:
                 elif step == "confirm":
                     assert c is not None
                     sampler_entries = [x for x in sampler_slots if x is not None]
-                    lora_entries = [ent for has_v, ent in lora_slots if has_v and ent is not None]
+                    lora_entries = [
+                        ent
+                        for has_v, ents in lora_slots
+                        if has_v
+                        for ent in ents
+                    ]
                     block = build_profile_block(
                         profile_name=state["prof_name"],
                         desc=state["desc"],
