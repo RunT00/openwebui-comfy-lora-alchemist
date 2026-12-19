@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.5.3
+version: 1.5.4
 license: MIT
 """
 
@@ -1198,14 +1198,12 @@ class Tools:
     @classmethod
     def _parse_ini_workflow_profiles(cls, raw_str: str) -> Dict[str, Dict[str, Any]]:
         """
-        Parse simplified key=value INI workflow profiles into the same dict schema
-        used by JSON WORKFLOW_PROFILES so all downstream helpers remain unchanged.
-        Supports optional '=== start ===' / '=== end ===' block delimiters per workflow.
+        Parse simplified key=value INI workflow profiles wrapped in '=== start ===' / '=== end ==='
+        into the same dict schema used by JSON WORKFLOW_PROFILES.
         """
         profiles: Dict[str, Dict[str, Any]] = {}
         loader_lists: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
         current_section: Optional[str] = None
-        uses_block_markers = False
         in_block = False
         block_start_line = 0
         block_has_section = False
@@ -1218,7 +1216,7 @@ class Tools:
 
         for line_no, raw_line in enumerate(raw_str.splitlines(), start=1):
             stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#") or stripped.startswith(";"):
+            if not stripped or stripped.startswith("#"):
                 continue
 
             if re.match(r"^===\s*start\s*===$", stripped, re.IGNORECASE):
@@ -1227,7 +1225,6 @@ class Tools:
                         f"WORKFLOW_PROFILES line {line_no}: nested '=== start ===' found before closing "
                         f"the previous block (opened on line {block_start_line})."
                     )
-                uses_block_markers = True
                 in_block = True
                 block_start_line = line_no
                 block_has_section = False
@@ -1248,10 +1245,10 @@ class Tools:
                 current_section = None
                 continue
 
-            if uses_block_markers and not in_block:
+            if not in_block:
                 raise ValueError(
                     f"WORKFLOW_PROFILES line {line_no} is outside a '=== start ===' / '=== end ===' block: {stripped!r}. "
-                    "Wrap each workflow section between '=== start ===' and '=== end ==='."
+                    "Use standard JSON starting with '{', or wrap each workflow between '=== start ===' and '=== end ==='."
                 )
 
             if stripped.startswith("["):
@@ -1340,7 +1337,8 @@ class Tools:
 
         if not profiles:
             raise ValueError(
-                "WORKFLOW_PROFILES has no [profile_name] sections. Configure at least one workflow profile in the Valves."
+                "WORKFLOW_PROFILES has no valid workflow blocks. "
+                "Wrap each workflow between '=== start ===' and '=== end ===', or provide standard JSON starting with '{'."
             )
 
         for sec_name, role_map in loader_lists.items():

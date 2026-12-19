@@ -198,7 +198,7 @@ services:
 
 #### 3. 按 INI 模板填空并填入 `WORKFLOW_PROFILES`
 
-> **零 JSON 格式**：`WORKFLOW_PROFILES` 支持极简的 `key = value` INI 写法——每个工作流用 `=== start ===` 和 `=== end ===` 包裹，支持 `#` 整行注释，选填项留空即可自动忽略。（也继续兼容不带分隔符的旧 INI 及以 `{` 开头的纯 JSON。）
+> **零 JSON 格式**：`WORKFLOW_PROFILES` 仅支持两种格式：用 `=== start ===` 和 `=== end ===` 包裹的 `key = value` 工作流块（支持 `#` 整行注释，选填项留空自动忽略），或以 `{` 开头的标准 JSON。
 
 **模板 A：单工作流极简版（新手推荐，直接填空）**
 
