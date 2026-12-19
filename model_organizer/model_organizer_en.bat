@@ -122,18 +122,31 @@ if defined CIVITAI_API_KEY (
     echo   [4] Civitai Key          : Not set ^(optional^)
 )
 echo   [5] Re-run Full Setup Wizard
+echo   [6] Add Custom Base Model Name ^(Shared with lora_organizer^)
 echo   [0] Back to Main Menu
 echo ============================================================
 echo.
 set "SET_CHOICE="
-set /p "SET_CHOICE=Enter a number [0-5] and press Enter: "
+set /p "SET_CHOICE=Enter a number [0-6] and press Enter: "
 
 if "%SET_CHOICE%"=="1" goto :edit_model_dir
 if "%SET_CHOICE%"=="2" goto :edit_llm_url
 if "%SET_CHOICE%"=="3" goto :edit_llm_model
 if "%SET_CHOICE%"=="4" goto :edit_civitai_key
 if "%SET_CHOICE%"=="5" goto :setup_wizard
+if "%SET_CHOICE%"=="6" goto :add_base_model
 if "%SET_CHOICE%"=="0" goto :main_menu
+goto :settings_menu
+
+:add_base_model
+cls
+echo ============================================================
+echo   Add Custom Base Model Name ^(Shared: base_models.local.json^)
+echo ============================================================
+echo.
+"%PYTHON_EXE%" src\cli.py add-base-model --lang en
+echo.
+pause
 goto :settings_menu
 
 :edit_model_dir

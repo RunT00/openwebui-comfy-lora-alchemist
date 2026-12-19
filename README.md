@@ -102,7 +102,7 @@ Building an index lets the LLM browse clean summaries, trigger words, and recomm
 
 > **Optional — Organize `diffusion_models/` with `model_organizer/`**: Open `model_organizer/` and run **`model_organizer_en.bat`** (or `model_organizer_zh.bat`) to scan `ComfyUI/models/diffusion_models/`, compute full `SHA-256` hashes, look up Civitai model metadata, verify `semantic_hash` to detect weight or metadata changes, generate `.model_catalog.json`, and optionally organize models into base-model folders (such as `Krea2/`, `MOSS_Image/`, `ZImageBase/`).
 >
-> **Customize Base Model Names (shared by both organizers)**: Defaults live in [`base_models.default.json`](base_models.default.json) (`aliases`, `filename_patterns`, `canonical_examples`, and `non_base_folders_*`). To add or override base models without editing code, place a partial `base_models.json` inside `lora_organizer/workspace/` and/or `model_organizer/workspace/` (both are gitignored).
+> **Customize Base Model Names (shared by both organizers)**: Defaults live in [`base_models.default.json`](base_models.default.json). To add a **new base model name** with zero regex, open **Settings → `[6]` Add Custom Base Model Name** in either `.bat` launcher (or add `"custom_base_models": ["Flux.3", "Wan2.3"]` in the gitignored root `base_models.local.json`); separator aliases, filename regexes, and LLM prompt examples are generated automatically for both organizers. For per-organizer overrides, use `lora_organizer/workspace/base_models.json` or `model_organizer/workspace/base_models.json` (also gitignored; `canonical_examples` now appends unless `"replace_canonical_examples": true`).
 
 ---
 

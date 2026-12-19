@@ -31,18 +31,82 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = ROOT_DIR.parent
 WORKSPACE_DIR = ROOT_DIR / "workspace"
 DEFAULT_BASE_MODELS_PATH = REPO_ROOT / "base_models.default.json"
+LOCAL_BASE_MODELS_PATH = REPO_ROOT / "base_models.local.json"
 USER_BASE_MODELS_PATH = WORKSPACE_DIR / "base_models.json"
+
+
+def _derive_custom_base_model_rules(
+    name: str, extra_aliases: list[str] | None = None
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Derive separator-variant aliases and a word-bounded filename regex from a model name."""
+    cleaned = name.strip()
+    low = cleaned.lower()
+    derived_aliases: dict[str, str] = {low: cleaned}
+    compact = re.sub(r"[-_\s.]+", "", low)
+    if compact:
+        derived_aliases[compact] = cleaned
+    for sep in ("_", "-", " "):
+        variant = re.sub(r"[-_\s]+", sep, low)
+        if variant:
+            derived_aliases[variant] = cleaned
+    for raw_a in extra_aliases or []:
+        alias = str(raw_a).strip().lower()
+        if alias:
+            derived_aliases[alias] = cleaned
+
+    tokens = [
+        re.escape(tok)
+        for chunk in re.split(r"[-_\s.]+", low)
+        for tok in re.findall(r"[a-z]+|\d+|[^a-z\d]+", chunk)
+        if tok
+    ]
+    patterns: list[tuple[str, str]] = []
+    if tokens:
+        body = r"[-_\s.]?".join(tokens)
+        patterns.append((rf"(?:^|[^a-z0-9]){body}(?:$|[^a-z0-9])", cleaned))
+    return derived_aliases, patterns
+
+
+def _parse_custom_base_models(raw_custom: Any) -> list[tuple[str, list[str]]]:
+    entries: list[tuple[str, list[str]]] = []
+    if isinstance(raw_custom, list):
+        for item in raw_custom:
+            if isinstance(item, str) and item.strip():
+                entries.append((item.strip(), []))
+            elif isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+                raw_al = item.get("aliases")
+                al_list = [str(a).strip() for a in raw_al if str(a).strip()] if isinstance(raw_al, list) else []
+                if name:
+                    entries.append((name, al_list))
+    elif isinstance(raw_custom, dict):
+        for k, v in raw_custom.items():
+            name = str(k).strip()
+            al_list = [str(a).strip() for a in v if str(a).strip()] if isinstance(v, list) else []
+            if name:
+                entries.append((name, al_list))
+    return entries
+
+
+def _append_unique(target: list[str], items: list[str]) -> None:
+    seen = {x.lower() for x in target}
+    for it in items:
+        clean = str(it).strip()
+        if clean and clean.lower() not in seen:
+            target.append(clean)
+            seen.add(clean.lower())
 
 
 def load_base_model_config(
     default_path: str | Path = DEFAULT_BASE_MODELS_PATH,
     override_path: str | Path | None = USER_BASE_MODELS_PATH,
+    local_path: str | Path | None = LOCAL_BASE_MODELS_PATH,
     scope: str = "model",
 ) -> tuple[dict[str, str], set[str], list[tuple[str, str]], list[str]]:
     """
     Load shared base model aliases, non-base folder exclusions, filename patterns,
-    and canonical prompt examples from base_models.default.json, optionally merging
-    user overrides from workspace/base_models.json.
+    and canonical prompt examples from base_models.default.json, incrementally merging
+    base_models.local.json (shared) and workspace/base_models.json (per-organizer).
     """
     aliases: dict[str, str] = {}
     excluded: set[str] = set()
@@ -50,7 +114,6 @@ def load_base_model_config(
     examples: list[str] = []
 
     def _merge_file(cfg_path: Path, is_override: bool = False) -> None:
-        nonlocal examples
         if not cfg_path.is_file():
             return
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -94,8 +157,20 @@ def load_base_model_config(
         raw_examples = data.get("canonical_examples")
         if isinstance(raw_examples, list):
             cleaned_ex = [str(x).strip() for x in raw_examples if str(x).strip()]
-            if cleaned_ex:
-                examples = cleaned_ex
+            if data.get("replace_canonical_examples"):
+                examples.clear()
+            _append_unique(examples, cleaned_ex)
+
+        # Expand simple user-added custom_base_models without requiring manual regex.
+        custom_entries = _parse_custom_base_models(data.get("custom_base_models"))
+        custom_pats: list[tuple[str, str]] = []
+        for cname, caliases in custom_entries:
+            _append_unique(examples, [cname])
+            d_aliases, d_pats = _derive_custom_base_model_rules(cname, caliases)
+            aliases.update(d_aliases)
+            custom_pats.extend(d_pats)
+        if custom_pats:
+            patterns[:0] = custom_pats
 
     def_file = Path(default_path)
     if def_file.is_file():
@@ -103,13 +178,14 @@ def load_base_model_config(
     else:
         print(f"[Warning] Shared base model config not found: {def_file}; using identity normalization.")
 
-    if override_path:
-        ov_file = Path(override_path)
-        if ov_file.is_file():
-            try:
-                _merge_file(ov_file, is_override=True)
-            except Exception as e:
-                print(f"[Warning] Failed to load base model overrides from {ov_file}: {e}")
+    for extra_path in (local_path, override_path):
+        if extra_path:
+            ov_file = Path(extra_path)
+            if ov_file.is_file():
+                try:
+                    _merge_file(ov_file, is_override=True)
+                except Exception as e:
+                    print(f"[Warning] Failed to load base model overrides from {ov_file}: {e}")
 
     return aliases, excluded, patterns, examples
 
@@ -126,10 +202,13 @@ BASE_MODEL_EXAMPLES: list[str]
 ) = load_base_model_config(scope="model")
 
 
-def reload_base_model_config(override_path: str | Path | None = USER_BASE_MODELS_PATH) -> None:
+def reload_base_model_config(
+    override_path: str | Path | None = USER_BASE_MODELS_PATH,
+    local_path: str | Path | None = LOCAL_BASE_MODELS_PATH,
+) -> None:
     """Reload base model rules in-place (used when overriding config path dynamically)."""
     aliases, excluded, patterns, examples = load_base_model_config(
-        override_path=override_path, scope="model"
+        override_path=override_path, local_path=local_path, scope="model"
     )
     BASE_MODEL_ALIASES.clear()
     BASE_MODEL_ALIASES.update(aliases)
@@ -137,6 +216,45 @@ def reload_base_model_config(override_path: str | Path | None = USER_BASE_MODELS
     NON_BASE_MODEL_FOLDERS.update(excluded)
     FILENAME_BASE_PATTERNS[:] = patterns
     BASE_MODEL_EXAMPLES[:] = examples
+
+
+def register_custom_base_model(
+    name: str,
+    extra_aliases: list[str] | None = None,
+    config_path: str | Path = LOCAL_BASE_MODELS_PATH,
+) -> Path:
+    """Add or update a custom base model name in the shared local config JSON."""
+    canonical = str(name or "").strip()
+    if not canonical:
+        raise ValueError("Base model name cannot be empty.")
+    target = Path(config_path)
+    data: dict[str, Any] = {}
+    if target.is_file():
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+
+    existing = _parse_custom_base_models(data.get("custom_base_models"))
+    cleaned_extra = [str(a).strip() for a in (extra_aliases or []) if str(a).strip()]
+    updated_list: list[Any] = []
+    matched = False
+    for ename, ealiases in existing:
+        if ename.lower() == canonical.lower():
+            merged_al: list[str] = []
+            _append_unique(merged_al, ealiases + cleaned_extra)
+            updated_list.append({"name": canonical, "aliases": merged_al} if merged_al else canonical)
+            matched = True
+        else:
+            updated_list.append({"name": ename, "aliases": ealiases} if ealiases else ename)
+    if not matched:
+        merged_al = []
+        _append_unique(merged_al, cleaned_extra)
+        updated_list.append({"name": canonical, "aliases": merged_al} if merged_al else canonical)
+
+    data["custom_base_models"] = updated_list
+    _write_text_atomic(target, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    reload_base_model_config(local_path=target)
+    return target
 
 PRECISION_PATTERNS: list[tuple[str, str]] = [
     (r"(?:^|[^a-z0-9])(nvfp4|fp4)(?:$|[^a-z0-9])", "nvfp4"),

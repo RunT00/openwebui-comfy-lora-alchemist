@@ -33,6 +33,7 @@ REPO_ROOT = ROOT_DIR.parent
 SRC_DIR = ROOT_DIR / "src"
 WORKSPACE_DIR = ROOT_DIR / "workspace"
 DEFAULT_BASE_MODELS_PATH = REPO_ROOT / "base_models.default.json"
+LOCAL_BASE_MODELS_PATH = REPO_ROOT / "base_models.local.json"
 USER_BASE_MODELS_PATH = WORKSPACE_DIR / "base_models.json"
 
 # Built-in fallback configuration used when categories.json is unavailable.
@@ -52,22 +53,73 @@ DEFAULT_CATEGORIES_CONFIG: dict[str, Any] = {
     },
 }
 
+def _derive_custom_base_model_aliases(
+    name: str, extra_aliases: list[str] | None = None
+) -> dict[str, str]:
+    """Derive common separator-variant aliases from a custom base model name."""
+    cleaned = name.strip()
+    low = cleaned.lower()
+    derived: dict[str, str] = {low: cleaned}
+    compact = re.sub(r"[-_\s.]+", "", low)
+    if compact:
+        derived[compact] = cleaned
+    for sep in ("_", "-", " "):
+        variant = re.sub(r"[-_\s]+", sep, low)
+        if variant:
+            derived[variant] = cleaned
+    for raw_a in extra_aliases or []:
+        alias = str(raw_a).strip().lower()
+        if alias:
+            derived[alias] = cleaned
+    return derived
+
+
+def _parse_custom_base_models(raw_custom: Any) -> list[tuple[str, list[str]]]:
+    entries: list[tuple[str, list[str]]] = []
+    if isinstance(raw_custom, list):
+        for item in raw_custom:
+            if isinstance(item, str) and item.strip():
+                entries.append((item.strip(), []))
+            elif isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+                raw_al = item.get("aliases")
+                al_list = [str(a).strip() for a in raw_al if str(a).strip()] if isinstance(raw_al, list) else []
+                if name:
+                    entries.append((name, al_list))
+    elif isinstance(raw_custom, dict):
+        for k, v in raw_custom.items():
+            name = str(k).strip()
+            al_list = [str(a).strip() for a in v if str(a).strip()] if isinstance(v, list) else []
+            if name:
+                entries.append((name, al_list))
+    return entries
+
+
+def _append_unique(target: list[str], items: list[str]) -> None:
+    seen = {x.lower() for x in target}
+    for it in items:
+        clean = str(it).strip()
+        if clean and clean.lower() not in seen:
+            target.append(clean)
+            seen.add(clean.lower())
+
+
 def load_base_model_config(
     default_path: str | Path = DEFAULT_BASE_MODELS_PATH,
     override_path: str | Path | None = USER_BASE_MODELS_PATH,
+    local_path: str | Path | None = LOCAL_BASE_MODELS_PATH,
     scope: str = "lora",
 ) -> tuple[dict[str, str], set[str], list[str]]:
     """
     Load shared base model aliases, non-base folder exclusions, and canonical prompt
-    examples from base_models.default.json, optionally merging user overrides from
-    workspace/base_models.json.
+    examples from base_models.default.json, incrementally merging base_models.local.json
+    (shared) and workspace/base_models.json (per-organizer).
     """
     aliases: dict[str, str] = {}
     excluded: set[str] = set()
     examples: list[str] = []
 
     def _merge_file(cfg_path: Path) -> None:
-        nonlocal examples
         if not cfg_path.is_file():
             return
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -93,8 +145,13 @@ def load_base_model_config(
         raw_examples = data.get("canonical_examples")
         if isinstance(raw_examples, list):
             cleaned_ex = [str(x).strip() for x in raw_examples if str(x).strip()]
-            if cleaned_ex:
-                examples = cleaned_ex
+            if data.get("replace_canonical_examples"):
+                examples.clear()
+            _append_unique(examples, cleaned_ex)
+
+        for cname, caliases in _parse_custom_base_models(data.get("custom_base_models")):
+            _append_unique(examples, [cname])
+            aliases.update(_derive_custom_base_model_aliases(cname, caliases))
 
     def_file = Path(default_path)
     if def_file.is_file():
@@ -102,13 +159,14 @@ def load_base_model_config(
     else:
         print(f"[Warning] Shared base model config not found: {def_file}; using identity normalization.")
 
-    if override_path:
-        ov_file = Path(override_path)
-        if ov_file.is_file():
-            try:
-                _merge_file(ov_file)
-            except Exception as e:
-                print(f"[Warning] Failed to load base model overrides from {ov_file}: {e}")
+    for extra_path in (local_path, override_path):
+        if extra_path:
+            ov_file = Path(extra_path)
+            if ov_file.is_file():
+                try:
+                    _merge_file(ov_file)
+                except Exception as e:
+                    print(f"[Warning] Failed to load base model overrides from {ov_file}: {e}")
 
     return aliases, excluded, examples
 
@@ -121,16 +179,61 @@ BASE_MODEL_ALIASES, NON_BASE_MODEL_FOLDERS, BASE_MODEL_EXAMPLES = load_base_mode
 )
 
 
-def reload_base_model_config(override_path: str | Path | None = USER_BASE_MODELS_PATH) -> None:
+def reload_base_model_config(
+    override_path: str | Path | None = USER_BASE_MODELS_PATH,
+    local_path: str | Path | None = LOCAL_BASE_MODELS_PATH,
+) -> None:
     """Reload base model rules in-place (used when overriding config path dynamically)."""
     aliases, excluded, examples = load_base_model_config(
-        override_path=override_path, scope="lora"
+        override_path=override_path, local_path=local_path, scope="lora"
     )
     BASE_MODEL_ALIASES.clear()
     BASE_MODEL_ALIASES.update(aliases)
     NON_BASE_MODEL_FOLDERS.clear()
     NON_BASE_MODEL_FOLDERS.update(excluded)
     BASE_MODEL_EXAMPLES[:] = examples
+
+
+def register_custom_base_model(
+    name: str,
+    extra_aliases: list[str] | None = None,
+    config_path: str | Path = LOCAL_BASE_MODELS_PATH,
+) -> Path:
+    """Add or update a custom base model name in the shared local config JSON."""
+    canonical = str(name or "").strip()
+    if not canonical:
+        raise ValueError("Base model name cannot be empty.")
+    target = Path(config_path)
+    data: dict[str, Any] = {}
+    if target.is_file():
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+
+    existing = _parse_custom_base_models(data.get("custom_base_models"))
+    cleaned_extra = [str(a).strip() for a in (extra_aliases or []) if str(a).strip()]
+    updated_list: list[Any] = []
+    matched = False
+    for ename, ealiases in existing:
+        if ename.lower() == canonical.lower():
+            merged_al: list[str] = []
+            _append_unique(merged_al, ealiases + cleaned_extra)
+            updated_list.append({"name": canonical, "aliases": merged_al} if merged_al else canonical)
+            matched = True
+        else:
+            updated_list.append({"name": ename, "aliases": ealiases} if ealiases else ename)
+    if not matched:
+        merged_al = []
+        _append_unique(merged_al, cleaned_extra)
+        updated_list.append({"name": canonical, "aliases": merged_al} if merged_al else canonical)
+
+    data["custom_base_models"] = updated_list
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, target)
+    reload_base_model_config(local_path=target)
+    return target
 
 
 def resolve_active_categories_file(

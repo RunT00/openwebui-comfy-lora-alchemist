@@ -102,7 +102,7 @@ services:
 
 > **可选 — 使用 `model_organizer/` 整理 `diffusion_models/`**：进入 `model_organizer/` 运行 **`model_organizer_zh.bat`**（或 `model_organizer_en.bat`），可扫描 `ComfyUI/models/diffusion_models/`、计算完整 `SHA-256` 并反查 Civitai 信息、核对 `semantic_hash` 判断模型与元数据是否有变更、生成 `.model_catalog.json`，并可选按底模自动整理到 `Krea2/`、`MOSS_Image/`、`ZImageBase/` 等子目录。
 >
-> **动态自定义底模名称（两个整理器共用）**：默认枚举与规则位于 [`base_models.default.json`](base_models.default.json)（含 `aliases`、`filename_patterns`、`canonical_examples`、`non_base_folders_*`）。如需新增或覆盖新底模且不改代码，在 `lora_organizer/workspace/base_models.json` 和/或 `model_organizer/workspace/base_models.json` 中写入增量配置即可（均已 gitignore）。
+> **动态自定义底模名称（两个整理器共用）**：默认枚举与规则位于 [`base_models.default.json`](base_models.default.json)。想**新增新底模名称**（无需手写正则），直接在任一 `.bat` 的**设置菜单 → `[6]` 新增自定义底模名称**即可（或在根目录 gitignored 的 `base_models.local.json` 里写 `"custom_base_models": ["Flux.3", "Wan2.3"]`），别名、文件名正则与 LLM 提示词示例都会自动生成并同时在两个整理器生效。如需单个整理器独立覆盖，可放在各自 `workspace/base_models.json` 中（`canonical_examples` 默认追加去重，除非显式设 `"replace_canonical_examples": true`）。
 
 ---
 

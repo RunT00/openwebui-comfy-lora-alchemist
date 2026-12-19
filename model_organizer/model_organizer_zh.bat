@@ -121,18 +121,31 @@ if defined CIVITAI_API_KEY (
     echo   [4] Civitai 密钥   : 未配置 ^(可选^)
 )
 echo   [5] 重新运行完整配置向导
+echo   [6] 新增自定义底模名称 ^(与 lora_organizer 共用^)
 echo   [0] 返回主菜单
 echo ============================================================
 echo.
 set "SET_CHOICE="
-set /p "SET_CHOICE=请输入要修改的项目编号 [0-5]: "
+set /p "SET_CHOICE=请输入要修改的项目编号 [0-6]: "
 
 if "%SET_CHOICE%"=="1" goto :edit_model_dir
 if "%SET_CHOICE%"=="2" goto :edit_llm_url
 if "%SET_CHOICE%"=="3" goto :edit_llm_model
 if "%SET_CHOICE%"=="4" goto :edit_civitai_key
 if "%SET_CHOICE%"=="5" goto :setup_wizard
+if "%SET_CHOICE%"=="6" goto :add_base_model
 if "%SET_CHOICE%"=="0" goto :main_menu
+goto :settings_menu
+
+:add_base_model
+cls
+echo ============================================================
+echo   新增自定义底模名称 ^(写入共享 base_models.local.json^)
+echo ============================================================
+echo.
+"%PYTHON_EXE%" src\cli.py add-base-model --lang zh
+echo.
+pause
 goto :settings_menu
 
 :edit_model_dir

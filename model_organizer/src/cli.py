@@ -11,10 +11,18 @@ import sys
 from pathlib import Path
 
 try:
-    from model_indexer import build_model_catalog, verify_model_catalog
+    from model_indexer import (
+        build_model_catalog,
+        register_custom_base_model,
+        verify_model_catalog,
+    )
     from model_organizer import organize_models, undo_organize
 except ImportError:
-    from .model_indexer import build_model_catalog, verify_model_catalog
+    from .model_indexer import (
+        build_model_catalog,
+        register_custom_base_model,
+        verify_model_catalog,
+    )
     from .model_organizer import organize_models, undo_organize
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -138,6 +146,15 @@ def main() -> None:
     p_undo.add_argument("--dir", required=True, help="Path to the ComfyUI models/diffusion_models directory")
     p_undo.add_argument("--catalog", default=DEFAULT_CATALOG, help="Path to the catalog file")
 
+    # Subcommand 5: add-base-model.
+    p_add_bm = subparsers.add_parser(
+        "add-base-model",
+        help="Add a custom base model name to the shared base_models.local.json",
+    )
+    p_add_bm.add_argument("--name", default="", help="Canonical base model name (e.g. Flux.3)")
+    p_add_bm.add_argument("--aliases", default="", help="Optional comma-separated extra aliases")
+    p_add_bm.add_argument("--lang", choices=("zh", "en"), default="en", help="Prompt language")
+
     args = parser.parse_args()
 
     if args.command == "index":
@@ -170,6 +187,28 @@ def main() -> None:
             sys.exit(2)
     elif args.command == "undo":
         undo_organize(model_dir=args.dir, catalog_path=args.catalog)
+    elif args.command == "add-base-model":
+        name = args.name.strip()
+        raw_aliases = args.aliases.strip()
+        if not name:
+            if args.lang == "zh":
+                name = input("请输入要新增的底模标准名称（如 Flux.3 / Wan2.3）: ").strip()
+                if not name:
+                    print("已取消。")
+                    return
+                raw_aliases = input("可选：输入额外简称/别名，逗号分隔（直接回车跳过）: ").strip()
+            else:
+                name = input("Enter the new canonical base model name (e.g. Flux.3 / Wan2.3): ").strip()
+                if not name:
+                    print("Cancelled.")
+                    return
+                raw_aliases = input("Optional: comma-separated extra aliases (Enter to skip): ").strip()
+        extra = [a.strip() for a in raw_aliases.split(",") if a.strip()]
+        target = register_custom_base_model(name, extra_aliases=extra)
+        if args.lang == "zh":
+            print(f"[完成] 已将底模 '{name}' 写入共享配置: {target}（lora_organizer 和 model_organizer 同时生效）")
+        else:
+            print(f"[Done] Added base model '{name}' to shared config: {target} (applies to both lora_organizer and model_organizer)")
 
 
 if __name__ == "__main__":
