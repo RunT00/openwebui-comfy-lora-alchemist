@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.3.1
+version: 2.4.0
 license: MIT
 """
 
@@ -624,7 +624,7 @@ class Tools:
         )
         WORKFLOW_PROFILES: str = Field(
             default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
-            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional load_model, load_clip, load_vae overrides (<node_id>:<relative_path>) and boolean switch entries (<name>:<node_id>.<input_key>[=<true|false>] | optional desc).",
+            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional ksampler parameter defaults like 'ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | desc', load_model/load_clip/load_vae overrides (<node_id>:<relative_path>), and boolean switch entries (<name>:<node_id>.<input_key>[=<true|false>] | optional desc).",
         )
 
     class UserValves(BaseModel):
@@ -1871,18 +1871,123 @@ class Tools:
     }
     _INI_SWITCH_KEYS = {"switch", "switches", "switch_nodes"}
 
-    @staticmethod
-    def _parse_ini_ksampler_entries(
-        raw_val: str, section_name: str, raw_key: str
-    ) -> Dict[str, Dict[str, str]]:
-        entries: Dict[str, Dict[str, str]] = {}
-        for chunk in raw_val.split(","):
-            item = chunk.strip()
-            if not item:
+    _SAMPLER_PARAM_ALIASES = {
+        "step": "steps",
+        "steps": "steps",
+        "cfg": "cfg",
+        "cfg_scale": "cfg",
+        "denoise": "denoise",
+        "sampler": "sampler_name",
+        "sampler_name": "sampler_name",
+        "scheduler": "scheduler",
+    }
+
+    @classmethod
+    def _split_top_level_commas(cls, raw_val: str) -> List[str]:
+        """Split a string on commas that are outside parentheses."""
+        parts: List[str] = []
+        buf: List[str] = []
+        depth = 0
+        for ch in raw_val:
+            if ch == "(":
+                depth += 1
+                buf.append(ch)
+            elif ch == ")":
+                if depth > 0:
+                    depth -= 1
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                item = "".join(buf).strip()
+                if item:
+                    parts.append(item)
+                buf = []
+            else:
+                buf.append(ch)
+        tail = "".join(buf).strip()
+        if tail:
+            parts.append(tail)
+        return parts
+
+    @classmethod
+    def _normalize_sampler_params(
+        cls, raw_params: Dict[str, Any], context: str = "ksampler"
+    ) -> Dict[str, Any]:
+        """Validate and normalize sampler parameter keys/types for a workflow profile stage."""
+        normalized: Dict[str, Any] = {}
+        for raw_k, raw_v in raw_params.items():
+            if raw_v is None:
                 continue
+            key_norm = str(raw_k).strip().lower()
+            if key_norm not in cls._SAMPLER_PARAM_ALIASES:
+                raise ValueError(
+                    f"Invalid sampler parameter '{raw_k}' in {context}. "
+                    "Supported keys: steps, cfg, denoise, sampler_name, scheduler."
+                )
+            canon = cls._SAMPLER_PARAM_ALIASES[key_norm]
+            text_v = cls._strip_wrapping_quotes(str(raw_v)).strip()
+            if not text_v:
+                continue
+            if canon == "steps":
+                try:
+                    normalized[canon] = int(float(text_v))
+                except ValueError as e:
+                    raise ValueError(
+                        f"Invalid 'steps' value '{raw_v}' in {context}: expected integer."
+                    ) from e
+            elif canon in ("cfg", "denoise"):
+                try:
+                    val_f = float(text_v)
+                except ValueError as e:
+                    raise ValueError(
+                        f"Invalid '{canon}' value '{raw_v}' in {context}: expected number."
+                    ) from e
+                if not math.isfinite(val_f):
+                    raise ValueError(
+                        f"Invalid '{canon}' value '{raw_v}' in {context}: must be finite."
+                    )
+                normalized[canon] = val_f
+            else:
+                normalized[canon] = text_v
+        return normalized
+
+    @classmethod
+    def _extract_stage_sampler_params(
+        cls, stage_cfg: Any, context: str = "ksampler"
+    ) -> Dict[str, Any]:
+        """Extract normalized default sampler parameters from a profile ksampler_nodes entry."""
+        if not isinstance(stage_cfg, dict):
+            return {}
+        raw_params: Dict[str, Any] = {}
+        nested = stage_cfg.get("params")
+        if isinstance(nested, dict):
+            raw_params.update(nested)
+        elif nested is not None and nested != "":
+            raise ValueError(
+                f"Invalid 'params' in {context}: expected an object/dict."
+            )
+        for k, v in stage_cfg.items():
+            if str(k).strip().lower() in cls._SAMPLER_PARAM_ALIASES:
+                raw_params[k] = v
+        if not raw_params:
+            return {}
+        return cls._normalize_sampler_params(raw_params, context=context)
+
+    @classmethod
+    def _parse_ini_ksampler_entries(
+        cls, raw_val: str, section_name: str, raw_key: str
+    ) -> Dict[str, Dict[str, Any]]:
+        entries: Dict[str, Dict[str, Any]] = {}
+        for item in cls._split_top_level_commas(raw_val):
             main_part, _, desc = item.partition("|")
             main_part = main_part.strip()
             desc = desc.strip()
+
+            params_raw = ""
+            m_params = re.search(r"\(([^)]*)\)\s*$", main_part)
+            if m_params:
+                params_raw = m_params.group(1).strip()
+                main_part = main_part[: m_params.start()].strip()
+
             if ":" in main_part:
                 stage, _, node_id = main_part.rpartition(":")
                 stage = stage.strip() or "base"
@@ -1894,9 +1999,29 @@ class Tools:
                 node_id = main_part
                 if not node_id:
                     continue
-            node_cfg: Dict[str, str] = {"node_id": node_id}
+
+            node_cfg: Dict[str, Any] = {"node_id": node_id}
             if desc:
                 node_cfg["desc"] = desc
+            if params_raw:
+                kv_dict: Dict[str, Any] = {}
+                for pair in re.split(r"[,;]", params_raw):
+                    tok = pair.strip()
+                    if not tok:
+                        continue
+                    if "=" not in tok:
+                        raise ValueError(
+                            f"Invalid sampler parameter entry '{tok}' in WORKFLOW_PROFILES[{section_name}].{raw_key}: "
+                            "expected 'key=value' (e.g. steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple)."
+                        )
+                    pk, _, pv = tok.partition("=")
+                    kv_dict[pk.strip()] = pv.strip()
+                parsed_params = cls._normalize_sampler_params(
+                    kv_dict,
+                    context=f"WORKFLOW_PROFILES[{section_name}].{raw_key}[{stage}]",
+                )
+                if parsed_params:
+                    node_cfg["params"] = parsed_params
             entries[stage] = node_cfg
         return entries
 
@@ -3401,15 +3526,29 @@ class Tools:
             if not isinstance(node, dict):
                 continue
             inputs = node.get("inputs", {})
-            summary[stage_name] = {
+            effective_params = {
+                k: inputs[k]
+                for k in ("steps", "cfg", "sampler_name", "scheduler", "denoise")
+                if k in inputs
+            }
+            profile_defaults: Dict[str, Any] = {}
+            try:
+                profile_defaults = self._extract_stage_sampler_params(
+                    item, context=f"ksampler_nodes[{stage_name}]"
+                )
+            except ValueError:
+                profile_defaults = {}
+            for pk, pv in profile_defaults.items():
+                if pk in inputs:
+                    effective_params[pk] = pv
+            stage_entry: Dict[str, Any] = {
                 "node_id": nid,
                 "desc": desc,
-                "current_params": {
-                    k: inputs[k]
-                    for k in ("steps", "cfg", "sampler_name", "scheduler", "denoise")
-                    if k in inputs
-                },
+                "current_params": effective_params,
             }
+            if profile_defaults:
+                stage_entry["profile_defaults"] = profile_defaults
+            summary[stage_name] = stage_entry
         return summary
 
     _DEFAULT_BASE_WIDTH = 832
@@ -3991,6 +4130,54 @@ class Tools:
             return random.randint(0, 2**32 - 1), "random"
         return parsed_valve, "valve"
 
+    def _build_effective_sampler_overrides(
+        self,
+        profile: Dict[str, Any],
+        overrides: Optional[Any],
+    ) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Merge profile ksampler_nodes defaults with runtime sampler_overrides (call overrides win)."""
+        if isinstance(overrides, str):
+            overrides = overrides.strip()
+            overrides = json.loads(overrides) if overrides else None
+
+        raw_cfg = profile.get("ksampler_nodes")
+        if not raw_cfg:
+            return overrides if isinstance(overrides, dict) and overrides else None
+        if isinstance(raw_cfg, str):
+            raw_cfg = json.loads(raw_cfg)
+
+        profile_stage_defaults: Dict[str, Dict[str, Any]] = {}
+        for stage_name, item in raw_cfg.items():
+            defaults = self._extract_stage_sampler_params(
+                item, context=f"ksampler_nodes[{stage_name}]"
+            )
+            if defaults:
+                profile_stage_defaults[stage_name] = defaults
+
+        call_stage_overrides: Dict[str, Dict[str, Any]] = {}
+        if isinstance(overrides, dict) and overrides:
+            if any(k in raw_cfg for k in overrides.keys()):
+                call_stage_overrides = {
+                    k: v for k, v in overrides.items() if isinstance(v, dict)
+                }
+            else:
+                first_stage = next(iter(raw_cfg.keys()))
+                for st in raw_cfg.keys():
+                    call_stage_overrides[st] = {
+                        k: v
+                        for k, v in overrides.items()
+                        if not (st != first_stage and k == "denoise")
+                    }
+
+        merged: Dict[str, Dict[str, Any]] = {}
+        for stage_name in raw_cfg.keys():
+            stage_merged = dict(profile_stage_defaults.get(stage_name, {}))
+            if stage_name in call_stage_overrides:
+                stage_merged.update(call_stage_overrides[stage_name])
+            if stage_merged:
+                merged[stage_name] = stage_merged
+        return merged or None
+
     def _apply_sampler_overrides(
         self,
         workflow: Dict[str, Any],
@@ -4031,30 +4218,21 @@ class Tools:
                 return [f"seed={safe_seed} (no integer seed/noise_seed inputs found)"]
             return []
 
-        if not overrides and seed is None:
-            return []
-
         if isinstance(raw_cfg, str):
             raw_cfg = json.loads(raw_cfg)
 
-        stage_overrides: Dict[str, Dict[str, Any]] = {}
-        if isinstance(overrides, dict) and overrides:
+        stage_overrides = self._build_effective_sampler_overrides(profile, overrides) or {}
+        if not stage_overrides and seed is None:
+            return []
+
+        needs_choice_lookup = any(
+            ("sampler_name" in params or "scheduler" in params)
+            for params in stage_overrides.values()
+        )
+        if needs_choice_lookup:
             valid_opts = self._get_ksampler_options()
             sampler_lookup = {s.lower(): s for s in valid_opts["samplers"]}
             scheduler_lookup = {s.lower(): s for s in valid_opts["schedulers"]}
-
-            if any(k in raw_cfg for k in overrides.keys()):
-                stage_overrides = {
-                    k: v for k, v in overrides.items() if isinstance(v, dict)
-                }
-            else:
-                first_stage = next(iter(raw_cfg.keys()))
-                for st in raw_cfg.keys():
-                    stage_overrides[st] = {
-                        k: v
-                        for k, v in overrides.items()
-                        if not (st != first_stage and k == "denoise")
-                    }
         else:
             valid_opts = {"samplers": [], "schedulers": []}
             sampler_lookup = {}
@@ -6053,6 +6231,12 @@ class Tools:
 
                 # Cache this generation snapshot for a later export_lora_recipe call.
                 primary_seed = used_seeds[0] if used_seeds else last_used_seed
+                try:
+                    effective_sampler_snapshot = self._build_effective_sampler_overrides(
+                        profile, sampler_overrides
+                    )
+                except Exception:
+                    effective_sampler_snapshot = sampler_overrides
                 self._last_generation_snapshot = {
                     "workflow_name": wf_name,
                     "prompt": final_prompt,
@@ -6060,7 +6244,7 @@ class Tools:
                     "width": safe_w,
                     "height": safe_h,
                     "seed": primary_seed,
-                    "sampler_overrides": sampler_overrides,
+                    "sampler_overrides": effective_sampler_snapshot,
                     "applied_loras": list(snapshot_loras_map.values()),
                 }
 
