@@ -198,7 +198,7 @@ services:
 
 #### 3. 按 INI 模板填空并填入 `WORKFLOW_PROFILES`
 
-> **零 JSON 格式**：`WORKFLOW_PROFILES` 仅支持两种格式：用 `=== start ===` 和 `=== end ===` 包裹的 `key = value` 工作流块（支持 `#` 整行注释，选填项留空自动忽略），或以 `{` 开头的标准 JSON。
+> **零 JSON 格式**：`WORKFLOW_PROFILES` 仅支持两种格式：用 `=== start ===` 和 `=== end ===` 包裹的 `key = value` 工作流块（支持 `#` 整行注释，选填项留空自动忽略），或以 `{` 开头的标准 JSON。若已填写 `workflow_path` 但漏填或填错节点 ID，工具会自动扫描该 API JSON 并返回可直接复制修改的 `=== start ===` / `=== end ===` 填空草稿。
 
 **模板 A：单工作流极简版（新手推荐，直接填空）**
 

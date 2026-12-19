@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.5.5
+version: 1.6.0
 license: MIT
 """
 
@@ -350,6 +350,370 @@ class Tools:
                 preview = ", ".join(f"{k}={v!r}" for k, v in matched_inputs.items())
                 found.append(f"Node #{nid} ({cls}: {preview or list(inputs.keys())})")
         return found
+
+    @staticmethod
+    def _pick_prompt_input_key(inputs: Dict[str, Any]) -> str:
+        """Pick the most likely prompt text input field from a ComfyUI node's inputs."""
+        preferred = ("text", "prompt", "text_a", "string", "text_g", "text_l", "positive", "negative")
+        for key in preferred:
+            if key in inputs and isinstance(inputs[key], str):
+                return key
+        for key, val in inputs.items():
+            if isinstance(val, str) and key not in ("lora_name", "unet_name", "ckpt_name", "vae_name", "image"):
+                return key
+        return "text"
+
+    @staticmethod
+    def _trace_upstream_text_nodes(
+        workflow: Dict[str, Any], start_ref: Any, max_depth: int = 6
+    ) -> List[Tuple[str, str, str]]:
+        """Follow ComfyUI [node_id, output_idx] links upstream to find text prompt nodes."""
+        results: List[Tuple[str, str, str]] = []
+        visited = set()
+        queue: List[Tuple[Any, int]] = [(start_ref, 0)]
+        skip_classes = {
+            "CheckpointLoaderSimple",
+            "CheckpointLoader",
+            "UNETLoader",
+            "UnetLoaderGGUF",
+            "CLIPLoader",
+            "DualCLIPLoader",
+            "TripleCLIPLoader",
+            "QuadrupleCLIPLoader",
+            "VAELoader",
+            "LoraLoader",
+            "LoraLoaderModelOnly",
+        }
+        while queue:
+            ref, depth = queue.pop(0)
+            if depth > max_depth or not (isinstance(ref, list) and len(ref) >= 1):
+                continue
+            nid = str(ref[0]).strip()
+            if not nid or nid in visited:
+                continue
+            visited.add(nid)
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            cls = str(node.get("class_type") or "").strip()
+            inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+            if cls in skip_classes:
+                continue
+            cls_low = cls.lower()
+            has_text_input = any(
+                k in inputs and isinstance(inputs[k], str)
+                for k in ("text", "prompt", "text_a", "text_b", "string", "text_g", "text_l")
+            )
+            if has_text_input or "textencode" in cls_low or "string" in cls_low:
+                key = Tools._pick_prompt_input_key(inputs)
+                if key in inputs and isinstance(inputs[key], str):
+                    results.append((nid, cls, key))
+                    continue
+            for v in inputs.values():
+                if isinstance(v, list) and len(v) == 2 and isinstance(v[0], (str, int)):
+                    queue.append((v, depth + 1))
+        return results
+
+    @staticmethod
+    def _trace_upstream_base_model(
+        workflow: Dict[str, Any], start_node_id: str, max_depth: int = 8
+    ) -> str:
+        """Trace upstream model links from a LoRA node to report its connected base weight file."""
+        visited = set()
+        queue: List[Tuple[str, int]] = [(str(start_node_id), 0)]
+        model_keys = ("unet_name", "ckpt_name", "model_name", "diffusion_model")
+        while queue:
+            nid, depth = queue.pop(0)
+            if depth > max_depth or nid in visited:
+                continue
+            visited.add(nid)
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+            if nid != str(start_node_id):
+                for mk in model_keys:
+                    val = inputs.get(mk)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+            for lk in ("model", "unet", "clip"):
+                ref = inputs.get(lk)
+                if isinstance(ref, list) and len(ref) >= 1:
+                    queue.append((str(ref[0]), depth + 1))
+        return ""
+
+    @classmethod
+    def _scan_workflow_candidates(cls, workflow: Dict[str, Any]) -> Dict[str, Any]:
+        """Scan a ComfyUI API workflow JSON and collect candidate node IDs for profile drafting."""
+        samplers: List[Dict[str, str]] = []
+        loras: List[Dict[str, str]] = []
+        latents: List[Dict[str, str]] = []
+        outputs: List[Dict[str, str]] = []
+        load_images: List[Dict[str, str]] = []
+        pos_candidates: List[Tuple[str, str, str]] = []
+        neg_candidates: List[Tuple[str, str, str]] = []
+        other_prompts: List[Tuple[str, str, str]] = []
+        model_loaders: List[Dict[str, Any]] = []
+        clip_loaders: List[Dict[str, Any]] = []
+        vae_loaders: List[Dict[str, Any]] = []
+
+        def _sort_key(nid: str) -> Tuple[int, Any]:
+            return (0, int(nid)) if str(nid).isdigit() else (1, str(nid))
+
+        for nid in sorted(workflow.keys(), key=_sort_key):
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            cls_type = str(node.get("class_type") or "").strip()
+            cls_low = cls_type.lower()
+            inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+
+            if cls_type in (
+                "KSampler",
+                "KSamplerAdvanced",
+                "SamplerCustom",
+                "SamplerCustomAdvanced",
+            ) or (
+                ("steps" in inputs and ("cfg" in inputs or "denoise" in inputs))
+                or ("noise_seed" in inputs)
+            ):
+                samplers.append({"node_id": str(nid), "class_type": cls_type})
+                if "positive" in inputs:
+                    pos_candidates.extend(cls._trace_upstream_text_nodes(workflow, inputs["positive"]))
+                if "negative" in inputs:
+                    neg_candidates.extend(cls._trace_upstream_text_nodes(workflow, inputs["negative"]))
+
+            if cls_type in ("LoraLoader", "LoraLoaderModelOnly", "Power Lora Loader (rgthree)") or (
+                "lora_name" in inputs or "lora_1" in inputs
+            ):
+                raw_lora = inputs.get("lora_name")
+                lora_folder = ""
+                if isinstance(raw_lora, str) and raw_lora.strip():
+                    norm_l = raw_lora.replace("\\", "/").strip("/")
+                    if "/" in norm_l:
+                        lora_folder = norm_l.rsplit("/", 1)[0] + "/"
+                upstream_model = cls._trace_upstream_base_model(workflow, str(nid))
+                loras.append(
+                    {
+                        "node_id": str(nid),
+                        "class_type": cls_type,
+                        "lora_folder": lora_folder,
+                        "upstream_model": upstream_model,
+                    }
+                )
+
+            if (
+                cls_type in (
+                    "EmptyLatentImage",
+                    "EmptySD3LatentImage",
+                    "FluxEmptyLatent",
+                    "EmptyFlux2LatentImage",
+                    "EmptyHunyuanLatentVideo",
+                    "EmptyMochiLatentVideo",
+                    "EmptyLTXVLatentVideo",
+                    "EmptyWanLatentVideo",
+                )
+                or ("empty" in cls_low and "latent" in cls_low)
+            ) and ("width" in inputs and "height" in inputs):
+                latents.append({"node_id": str(nid), "class_type": cls_type})
+
+            if cls_type in (
+                "SaveImage",
+                "PreviewImage",
+                "VHS_VideoCombine",
+                "SaveAnimatedWEBP",
+                "SaveAnimatedPNG",
+                "SaveImageWebsocket",
+            ):
+                outputs.append({"node_id": str(nid), "class_type": cls_type})
+
+            if cls_type in ("LoadImage", "LoadImageMask") or (
+                "loadimage" in cls_low and "image" in inputs
+            ):
+                load_images.append({"node_id": str(nid), "class_type": cls_type})
+
+            if cls_type in ("UNETLoader", "UnetLoaderGGUF", "CheckpointLoaderSimple", "CheckpointLoader", "ModelLoader"):
+                for mk in ("unet_name", "ckpt_name", "model_name", "diffusion_model"):
+                    if isinstance(inputs.get(mk), str) and inputs[mk].strip():
+                        model_loaders.append(
+                            {"node_id": str(nid), "class_type": cls_type, "key": mk, "value": inputs[mk].strip()}
+                        )
+                        break
+            if cls_type in (
+                "CLIPLoader",
+                "DualCLIPLoader",
+                "TripleCLIPLoader",
+                "QuadrupleCLIPLoader",
+                "CLIPLoaderGGUF",
+                "DualCLIPLoaderGGUF",
+            ):
+                cvals = [
+                    inputs[ck].strip()
+                    for ck in ("clip_name", "clip_name1", "clip_name2", "clip_name3", "clip_name4")
+                    if isinstance(inputs.get(ck), str) and inputs[ck].strip()
+                ]
+                if cvals:
+                    clip_loaders.append(
+                        {"node_id": str(nid), "class_type": cls_type, "values": cvals}
+                    )
+            if cls_type == "VAELoader" and isinstance(inputs.get("vae_name"), str) and inputs["vae_name"].strip():
+                vae_loaders.append(
+                    {"node_id": str(nid), "class_type": cls_type, "value": inputs["vae_name"].strip()}
+                )
+
+            if "textencode" in cls_low or "primitivestring" in cls_low or cls_type in ("StringLiteral", "CR Text"):
+                key = cls._pick_prompt_input_key(inputs)
+                if key in inputs and isinstance(inputs[key], str):
+                    other_prompts.append((str(nid), cls_type, key))
+
+        def _dedup_tuples(items: List[Tuple[str, str, str]]) -> List[Tuple[str, str, str]]:
+            seen = set()
+            out = []
+            for it in items:
+                if it[0] not in seen:
+                    seen.add(it[0])
+                    out.append(it)
+            return out
+
+        pos_dedup = _dedup_tuples(pos_candidates)
+        neg_dedup = [it for it in _dedup_tuples(neg_candidates) if it[0] not in {p[0] for p in pos_dedup}]
+        other_dedup = [
+            it
+            for it in _dedup_tuples(other_prompts)
+            if it[0] not in {p[0] for p in pos_dedup + neg_dedup}
+        ]
+        if not pos_dedup and other_dedup:
+            pos_dedup = [other_dedup[0]]
+            other_dedup = other_dedup[1:]
+
+        return {
+            "samplers": samplers,
+            "loras": loras,
+            "latents": latents,
+            "outputs": outputs,
+            "load_images": load_images,
+            "positive": pos_dedup,
+            "negative": neg_dedup,
+            "other_prompts": other_dedup,
+            "load_model": model_loaders,
+            "load_clip": clip_loaders,
+            "load_vae": vae_loaders,
+        }
+
+    @classmethod
+    def _format_workflow_profile_draft(
+        cls,
+        workflow: Dict[str, Any],
+        wf_name: str = "default",
+        wf_path_str: str = "",
+        reason: str = "",
+    ) -> str:
+        """Build a concise error message plus a copy-paste-ready === start === / === end === draft."""
+        c = cls._scan_workflow_candidates(workflow)
+        lines: List[str] = []
+        if reason:
+            lines.append(reason)
+        lines.append(
+            f"Auto-scanned workflow [{wf_name}] and prepared a draft profile you can copy into Open WebUI Tool Valves (WORKFLOW_PROFILES):"
+        )
+        lines.append("")
+        lines.append("=== start ===")
+        lines.append(f"[{wf_name}]")
+        lines.append("")
+        lines.append("desc = Workflow description")
+        lines.append("")
+        lines.append(f"workflow_path = {wf_path_str}")
+        lines.append("")
+
+        if c["positive"]:
+            p_ids = ", ".join(f"{nid}.{key}" for nid, _, key in c["positive"][:4])
+            p_note = ", ".join(f"#{nid} ({ctype}.{key})" for nid, ctype, key in c["positive"][:6])
+            lines.append(f"# Detected positive prompt candidate(s): {p_note}")
+            lines.append(f"positive_node_id_and_key = {p_ids}")
+        else:
+            lines.append("# No positive prompt node auto-detected; enter <id>.<input_key>, e.g. 6.text")
+            lines.append("positive_node_id_and_key =")
+        if c["other_prompts"]:
+            extra = ", ".join(f"#{nid} ({ctype}.{key})" for nid, ctype, key in c["other_prompts"][:6])
+            lines.append(f"# Other text node(s) found: {extra}")
+        lines.append("")
+
+        if c["negative"]:
+            n_ids = ", ".join(f"{nid}.{key}" for nid, _, key in c["negative"][:4])
+            n_note = ", ".join(f"#{nid} ({ctype}.{key})" for nid, ctype, key in c["negative"][:6])
+            lines.append(f"# Detected negative prompt candidate(s): {n_note}")
+            lines.append(f"negative_node_id_and_key = {n_ids}")
+        else:
+            lines.append("# Optional negative prompt (<id>.<input_key>); leave blank if unused")
+            lines.append("negative_node_id_and_key =")
+        lines.append("")
+
+        if c["latents"]:
+            l_note = ", ".join(f"#{x['node_id']} ({x['class_type']})" for x in c["latents"][:6])
+            lines.append(f"# Detected latent candidate(s): {l_note}")
+            lines.append(f"latent_node_id = {c['latents'][0]['node_id']}")
+        else:
+            lines.append("latent_node_id =")
+        lines.append("")
+
+        if c["outputs"]:
+            o_note = ", ".join(f"#{x['node_id']} ({x['class_type']})" for x in c["outputs"][:6])
+            lines.append(f"# Detected output candidate(s): {o_note}")
+            lines.append(f"output_node_whitelist = {c['outputs'][0]['node_id']}")
+        else:
+            lines.append("output_node_whitelist =")
+        lines.append("")
+
+        if c["samplers"]:
+            s_parts = []
+            for idx, item in enumerate(c["samplers"][:6]):
+                alias = "base" if idx == 0 else f"stage{idx + 1}"
+                s_parts.append(f"{alias}:{item['node_id']}")
+            s_note = ", ".join(f"#{x['node_id']} ({x['class_type']})" for x in c["samplers"][:6])
+            lines.append(f"# Detected sampler candidate(s): {s_note}")
+            lines.append(f"ksampler = {', '.join(s_parts)}")
+        else:
+            lines.append("ksampler = base:")
+        lines.append("")
+
+        if c["loras"]:
+            lines.append("# Replace <folder_or_base_model> with your LoRA subfolder (e.g. Flux/) or indexed base_model name.")
+            for item in c["loras"][:6]:
+                hint_bits = [item["class_type"]]
+                if item["upstream_model"]:
+                    hint_bits.append(f"upstream model: {item['upstream_model']}")
+                route_hint = item["lora_folder"] or "<folder_or_base_model>"
+                lines.append(f"# Node #{item['node_id']} ({'; '.join(hint_bits)})")
+                lines.append(f"lora = {route_hint}:{item['node_id']}")
+        else:
+            lines.append("# No LoRA loader node detected; leave blank or add <folder_or_base_model>:<node_id>")
+            lines.append("lora =")
+        lines.append("")
+
+        if c["load_images"]:
+            img_note = ", ".join(f"#{x['node_id']} ({x['class_type']})" for x in c["load_images"][:6])
+            lines.append(f"# Detected LoadImage candidate(s) (leave blank for txt2img): {img_note}")
+        lines.append("load_image_node_id =")
+        lines.append("")
+
+        lines.append("# Optional model loader overrides (uncomment only if you want to override workflow weights):")
+        if c["load_model"]:
+            for m in c["load_model"][:4]:
+                lines.append(f"# load_model = {m['node_id']}:{m['value']}")
+        else:
+            lines.append("# load_model =")
+        if c["load_clip"]:
+            for cl in c["load_clip"][:4]:
+                lines.append(f"# load_clip = {cl['node_id']}:{' | '.join(cl['values'])}")
+        else:
+            lines.append("# load_clip =")
+        if c["load_vae"]:
+            for v in c["load_vae"][:4]:
+                lines.append(f"# load_vae = {v['node_id']}:{v['value']}")
+        else:
+            lines.append("# load_vae =")
+        lines.append("=== end ===")
+        return "\n".join(lines)
 
     def _parse_model_loader_overrides(
         self, profile: Dict[str, Any], wf_name: str = ""
@@ -3283,7 +3647,12 @@ class Tools:
                     True,
                 )
             except ValueError as e:
-                return str(e)
+                return self._format_workflow_profile_draft(
+                    base_workflow,
+                    wf_name=wf_name,
+                    wf_path_str=wf_path_str,
+                    reason=str(e),
+                )
             catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
 
             # 1. Inspect existing workflow LoRA slots and apply the selected LoRAs.
@@ -3515,19 +3884,39 @@ class Tools:
                     wf_name=wf_name,
                 )
             except ValueError as e:
-                return str(e)
+                return self._format_workflow_profile_draft(
+                    base_workflow,
+                    wf_name=wf_name,
+                    wf_path_str=wf_path_str,
+                    reason=str(e),
+                )
             if not pos_targets:
-                return f"Workflow [{wf_name}] has no positive_node_id_and_key (or positive_node_id) configured."
+                return self._format_workflow_profile_draft(
+                    base_workflow,
+                    wf_name=wf_name,
+                    wf_path_str=wf_path_str,
+                    reason=f"Workflow [{wf_name}] has no positive_node_id_and_key (or positive_node_id) configured.",
+                )
 
             for pid, pos_key in pos_targets:
                 pos_node = base_workflow.get(pid)
                 if not pos_node or not isinstance(pos_node.get("inputs"), dict):
-                    return f"Positive prompt node ID {pid} is missing from workflow [{wf_name}]."
+                    return self._format_workflow_profile_draft(
+                        base_workflow,
+                        wf_name=wf_name,
+                        wf_path_str=wf_path_str,
+                        reason=f"Positive prompt node ID {pid} is missing from workflow [{wf_name}].",
+                    )
                 if pos_key not in pos_node["inputs"]:
                     avail_keys = list(pos_node["inputs"].keys())
-                    return (
-                        f"Input field '{pos_key}' is missing from node {pid} in workflow [{wf_name}]. "
-                        f"Available fields: {avail_keys}"
+                    return self._format_workflow_profile_draft(
+                        base_workflow,
+                        wf_name=wf_name,
+                        wf_path_str=wf_path_str,
+                        reason=(
+                            f"Input field '{pos_key}' is missing from node {pid} in workflow [{wf_name}]. "
+                            f"Available fields: {avail_keys}"
+                        ),
                     )
                 pos_node["inputs"][pos_key] = final_prompt
 
@@ -3545,7 +3934,12 @@ class Tools:
                     wf_name=wf_name,
                 )
             except ValueError as e:
-                return str(e)
+                return self._format_workflow_profile_draft(
+                    base_workflow,
+                    wf_name=wf_name,
+                    wf_path_str=wf_path_str,
+                    reason=str(e),
+                )
             used_negative_prompt: Optional[str] = None
             neg_ignored_notice = ""
 
@@ -3554,12 +3948,22 @@ class Tools:
                 for nid, neg_key in neg_targets:
                     neg_node = base_workflow.get(nid)
                     if not neg_node or not isinstance(neg_node.get("inputs"), dict):
-                        return f"Negative prompt node ID {nid} is missing from workflow [{wf_name}]."
+                        return self._format_workflow_profile_draft(
+                            base_workflow,
+                            wf_name=wf_name,
+                            wf_path_str=wf_path_str,
+                            reason=f"Negative prompt node ID {nid} is missing from workflow [{wf_name}].",
+                        )
                     if neg_key not in neg_node["inputs"]:
                         avail_keys = list(neg_node["inputs"].keys())
-                        return (
-                            f"Input field '{neg_key}' is missing from negative node {nid} in workflow [{wf_name}]. "
-                            f"Available fields: {avail_keys}"
+                        return self._format_workflow_profile_draft(
+                            base_workflow,
+                            wf_name=wf_name,
+                            wf_path_str=wf_path_str,
+                            reason=(
+                                f"Input field '{neg_key}' is missing from negative node {nid} in workflow [{wf_name}]. "
+                                f"Available fields: {avail_keys}"
+                            ),
                         )
                     if negative_prompt is not None:
                         neg_node["inputs"][neg_key] = negative_prompt
@@ -3633,7 +4037,12 @@ class Tools:
                         break
                     load_node = base_workflow.get(nid)
                     if not load_node or "image" not in load_node.get("inputs", {}):
-                        return f"No valid LoadImage node ID {nid} was found in workflow [{wf_name}]."
+                        return self._format_workflow_profile_draft(
+                            base_workflow,
+                            wf_name=wf_name,
+                            wf_path_str=wf_path_str,
+                            reason=f"No valid LoadImage node ID {nid} was found in workflow [{wf_name}].",
+                        )
                     fname, img_bytes = user_imgs[idx]
                     comfy_input_name = await asyncio.to_thread(
                         self._upload_image_to_comfyui, fname, img_bytes

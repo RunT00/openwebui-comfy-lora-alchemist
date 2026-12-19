@@ -198,7 +198,7 @@ Look at the `#number` badges on your ComfyUI nodes (enter only the digits as str
 
 #### 3. Fill in the INI Template in `WORKFLOW_PROFILES`
 
-> **Zero-JSON format**: `WORKFLOW_PROFILES` accepts two formats only: either our `key = value` workflow blocks wrapped between `=== start ===` and `=== end ===` (supports `#` full-line comments; blank optional fields are ignored), or standard JSON starting with `{`.
+> **Zero-JSON format**: `WORKFLOW_PROFILES` accepts two formats only: either our `key = value` workflow blocks wrapped between `=== start ===` and `=== end ===` (supports `#` full-line comments; blank optional fields are ignored), or standard JSON starting with `{`. If `workflow_path` is set but required node IDs are missing or wrong, the tool automatically scans the workflow JSON and returns a ready-to-edit `=== start ===` / `=== end ===` draft.
 
 **Template A: Minimal Single-Workflow Config (Recommended for Beginners)**
 
