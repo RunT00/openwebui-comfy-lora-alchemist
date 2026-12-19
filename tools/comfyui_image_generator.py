@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 1.5.4
+version: 1.5.5
 license: MIT
 """
 
@@ -4055,7 +4055,7 @@ class Tools:
                     else ""
                 )
                 used_prompt_text = self._format_prompt_preview(final_prompt)
-                if neg_ids:
+                if neg_targets:
                     used_neg_text = self._format_prompt_preview(
                         used_negative_prompt if used_negative_prompt is not None else ""
                     )
