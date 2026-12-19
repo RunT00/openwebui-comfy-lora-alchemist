@@ -95,6 +95,7 @@ TEXT_EN = {
     "lora_opt_wild": "Type '*' to match ALL LoRAs (only if every LoRA in LORA_DIR shares this base model)",
     "lora_opt_base_tag": " [base_model]",
     "lora_opt_folder_tag": " [folder]",
+    "lora_opt_both_tag": " [folder + base_model]",
     "lora_opt_subfolder_tag": " [subfolder]",
     "lora_opt_existing_tag": " [current in workflow]",
     "lora_opt_matched_tag": " [recommended: matches upstream]",
@@ -171,6 +172,7 @@ TEXT_ZH = {
     "lora_opt_wild": "输入 '*' 表示匹配全部 LoRA（仅当 LORA_DIR 下所有 LoRA 都是同一底模时才用）",
     "lora_opt_base_tag": " [索引底模名]",
     "lora_opt_folder_tag": " [顶层目录]",
+    "lora_opt_both_tag": " [目录 + 索引底模]",
     "lora_opt_subfolder_tag": " [二级子目录]",
     "lora_opt_existing_tag": " [当前工作流目录]",
     "lora_opt_matched_tag": " [推荐：匹配上游底模]",
@@ -736,30 +738,41 @@ def _pick_lora_routes(
 
     def _build_options() -> Tuple[List[Tuple[str, str]], bool]:
         raw_opts: List[Tuple[str, str, bool]] = []
-        seen = set()
+        seen: Dict[str, int] = {}
+        base_models_norm = {bm.strip("/").lower() for bm in base_models}
+
+        def _norm_key(k: str) -> str:
+            return str(k or "").replace("\\", "/").strip("/").lower()
+
         if item["lora_folder"]:
-            matched = True
+            nk = _norm_key(item["lora_folder"])
             raw_opts.append(
-                (item["lora_folder"], item["lora_folder"] + msg["lora_opt_existing_tag"], matched)
+                (item["lora_folder"], item["lora_folder"] + msg["lora_opt_existing_tag"], True)
             )
-            seen.add(item["lora_folder"].lower())
+            seen[nk] = len(raw_opts) - 1
         for f in top_folders:
-            if f.lower() not in seen:
+            nk = _norm_key(f)
+            if nk not in seen:
                 is_match = _upstream_matches_route(item["upstream_model"], f)
-                tag = msg["lora_opt_folder_tag"] + (msg["lora_opt_matched_tag"] if is_match else "")
+                base_tag = (
+                    msg["lora_opt_both_tag"] if nk in base_models_norm else msg["lora_opt_folder_tag"]
+                )
+                tag = base_tag + (msg["lora_opt_matched_tag"] if is_match else "")
                 raw_opts.append((f, f + tag, is_match))
-                seen.add(f.lower())
+                seen[nk] = len(raw_opts) - 1
         for bm in base_models:
-            if bm.lower() not in seen:
+            nk = _norm_key(bm)
+            if nk not in seen:
                 is_match = _upstream_matches_route(item["upstream_model"], bm)
                 tag = msg["lora_opt_base_tag"] + (msg["lora_opt_matched_tag"] if is_match else "")
                 raw_opts.append((bm, bm + tag, is_match))
-                seen.add(bm.lower())
+                seen[nk] = len(raw_opts) - 1
         if show_subs:
             for sf in sub_folders:
-                if sf.lower() not in seen:
+                nk = _norm_key(sf)
+                if nk not in seen:
                     raw_opts.append((sf, sf + msg["lora_opt_subfolder_tag"], False))
-                    seen.add(sf.lower())
+                    seen[nk] = len(raw_opts) - 1
 
         # Promote upstream-matched candidates to the top, preserving relative order.
         matched_opts = [(k, lbl) for k, lbl, m in raw_opts if m]
