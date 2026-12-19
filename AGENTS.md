@@ -5,7 +5,7 @@
 - Prevent runtime `__pycache__/` generation in local scripts/modules (`config/src/`, `lora_organizer/src/`, `model_organizer/src/`, `workflow_profile_wizard/src/`) by setting `sys.dont_write_bytecode = True` before local imports and keeping `set "PYTHONDONTWRITEBYTECODE=1"` in `.bat` launchers; prefer `python -B` when running local Python commands/tests. Do **not** mutate `sys.dont_write_bytecode` inside Open WebUI plugin files (`tools/*.py`, `functions/*.py`), because they run inside the host Open WebUI server process.
 - Do not rename workflow JSON files or modify Docker / `compose.yaml` or unrelated features unless explicitly requested.
 - Prefer `str` (default `""`) for optional blank Open WebUI Valves fields to avoid UI validation errors when cleared.
-- Update both `README.md` and `README_zh.md` for any user-facing feature or Valve change.
+- Update both `README.md` and `README_zh.md` inside the relevant subdirectory (e.g., `tools/`, `functions/`, `models/`, `prompts/`) for any plugin/preset feature or Valve change; update the root `README.md` and `README_zh.md` only when top-level features or install steps change.
 - Never commit secrets or local/private/generated files—including API keys, personal ComfyUI workflow JSONs, host-specific paths, `lora_organizer/workspace/`, `model_organizer/workspace/`, generated catalog/category JSONs (e.g., `.pairing_catalog.json`, `.model_catalog.json`, `.categories.json`), and temporary backups.
 - Keep tool and function IDs aligned across `tools/*.py`, `functions/*.py`, and model configs in `models/*.json` that reference them.
 - Keep code comments in English unless Chinese must be hardcoded (e.g., Chinese filenames, specific Chinese keys, or user-facing UI/error text).

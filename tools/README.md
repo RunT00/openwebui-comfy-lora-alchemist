@@ -12,6 +12,37 @@ This directory contains Open WebUI **Tool** plugins (`Tools` class) imported int
 | [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`1.7.1`) | Exposes `list_local_loras`, `get_lora_details`, `generate_image_with_loras`, `export_lora_recipe`, and `read_lora_recipe` for ComfyUI generation and `.recipe.json` workflows. | Requires `Pillow`, `pydantic` (Open WebUI `>= 0.4.0`). **Must configure `WORKFLOW_PROFILES`** (Valves; pre-filled with a `=== start ===` / `=== end ===` template, also supports standard JSON starting with `{`, and auto-scans API JSON to emit a draft profile when required node IDs are missing/invalid); streams live ComfyUI WebSocket progress (`total%` + active node `sampling%`, falling back to elapsed seconds when queued/loading); supports `DEFAULT_RESOLUTION` (global `WxH` or per-node `id:WxH`, aborts if no writable node matches) and mutually-exclusive `DEFAULT_MEGAPIXEL` (`1024x1024` base, skipped when `DEFAULT_RESOLUTION` is set); supports optional `load_model`, `load_clip`, and `load_vae` weight path overrides with pre-flight path diagnostics; optionally frees idle ComfyUI memory via `AUTO_FREE_MEMORY` (`POST /free`); reads `/loras/.pairing_catalog.json` (built by `lora_organizer`) when present; supports `UserValves.PREFERRED_WORKFLOW`. |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.0.0`) | Exposes `inspect_image` to review generated images for severe anatomy/prop defects and allow at most one seed-locked retry. | Requires `requests`, `Pillow`, `pydantic` (Open WebUI `>= 0.4.0`). Key Valves: `api_url`, `model_name` (required vision model ID), `api_key`, `max_image_side` (`1280`). Pairs with `comfyui_image_generator.py`. |
 
+## Valves Reference
+
+Click the **gear icon (Settings / Valves)** next to any installed tool to adjust its parameters. To get started quickly, focus only on entries marked **`⚠️ Required`** or **`🔍 Check`**. Everything else can stay at its default value.
+
+| Tool | Setting | Default | Priority | Purpose |
+| --- | --- | --- | --- | --- |
+| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | Fill-in-the-blank INI template | **⚠️ Required** | Workflow profiles in simple `key = value` INI format (or legacy JSON starting with `{`); see root README Step 4. |
+|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI URL reachable from the Open WebUI container. |
+|  | `LORA_DIR` | `/loras` | **🔍 Check** | Mounted LoRA root directory inside the container. |
+|  | `OUTPUT_DIR` | `/outputs` | **🔍 Check** | Mounted ComfyUI output directory inside the container. |
+|  | `DEFAULT_WORKFLOW` | `default` | **🔍 Check** | Default workflow key (must match a key in `WORKFLOW_PROFILES`). |
+|  | `DEFAULT_SEED` | empty | ⚪ Optional | Random when blank or negative (e.g. `-1`); fixed seed when `0` or positive. |
+|  | `DEFAULT_RESOLUTION` | empty | ⚪ Optional | Optional default resolution: `'832x1216'` (global; chat requests can still override ratio/size) or per-node fixed sizes like `'5:832x1216, 18:1024x1024'`. Skips `DEFAULT_MEGAPIXEL` when non-empty and aborts if no matching writable resolution node exists. |
+|  | `DEFAULT_MEGAPIXEL` | empty | ⚪ Optional | Optional target megapixel budget (`1024x1024` = `1.0` MP base, e.g., `'1.0'`, `'1.5'`). Automatically skipped when `DEFAULT_RESOLUTION` is set; rescales model-chosen aspect ratios to the target pixel count (aligned to 16). |
+|  | `AUTO_FREE_MEMORY` | `true` | ⚪ Optional | Automatically call ComfyUI `POST /free` after a generation batch finishes when the queue is idle (`false` keeps models warm in VRAM/RAM). |
+|  | `ENABLE_NSFW_LORAS` | `false` | **🔍 Check** | Whether to include LoRAs marked as NSFW in the index. |
+|  | `LORA_CATALOG_PATH` | empty | ⚪ Optional | Leave empty to auto-detect `/loras/.pairing_catalog.json`. |
+|  | `PUBLIC_COMFYUI_URL` | `http://127.0.0.1:8188` | ⚪ Optional | Optional browser-reachable ComfyUI URL. |
+|  | `RECIPE_EXPORT_DIR` | empty | ⚪ Optional | Optional mounted folder to also save exported `.recipe.json` files. |
+|  | `OPEN_WEBUI_UPLOADS_DIR` | `/app/backend/data/uploads` | ⚪ Optional | Open WebUI uploads fallback directory. |
+|  | `GENERATED_IMAGE_CACHE_DIR` | `/app/backend/data/cache/image/generations` | ⚪ Optional | Open WebUI image generation cache directory. |
+| **`inspect_image.py`** | `api_url` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 Check** | OpenAI-compatible vision endpoint for self-inspection. |
+|  | `model_name` | empty | **🔍 Check** | Vision model ID exposed by that endpoint. |
+|  | `api_key` | `EMPTY` | ⚪ Optional | Endpoint API key (`EMPTY` for local servers). |
+|  | `max_image_side` | `1280` | ⚪ Optional | Max pixel size of the longest side before sending to the vision model. |
+| **`clear_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI API base URL. |
+|  | `UNLOAD_MODELS` | `true` | ⚪ Optional | Unload models currently held in GPU memory. |
+|  | `FREE_MEMORY` | `true` | ⚪ Optional | Release cached GPU memory and memory fragments. |
+
+Individual users can also set `UserValves.PREFERRED_WORKFLOW` in `comfyui_image_generator.py` User Settings.
+
 ## Usage Tips
 
 - Import in Open WebUI via **Workspace → Tools → `+` (Create Tool)**, paste the full file, save, and click the **gear icon (Settings / Valves)** to configure parameters.

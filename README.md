@@ -108,65 +108,14 @@ Building an index lets the LLM browse clean summaries, trigger words, and recomm
 
 ### Step 3: Import Plugins & Presets into Open WebUI
 
-If you are unsure about any parameter, check the [Plugin Settings Reference](#plugin-settings-reference).
+Open WebUI **0.14.0 or later** is recommended. Import in the order below; open each folder's README for the full file list, versions, and Valves settings reference:
 
-Open WebUI **0.14.0 or later** is recommended. Import the files in this order:
-
-| File to Import | Where to Go in Open WebUI | Notes |
+| Directory | Where to Go in Open WebUI | Details & Valves Reference |
 | --- | --- | --- |
-| **`tools/comfyui_image_generator.py`** | **Workspace → Tools → `+` (Create Tool)** | Paste the full file, save, then click the **gear icon (Settings / Valves)** to configure `WORKFLOW_PROFILES` (Step 4). |
-| **`tools/inspect_image.py`** | **Workspace → Tools → `+` (Create Tool)** | Paste, save, and set your vision-capable endpoint in Settings (`http://.../v1/chat/completions`). |
-| **`tools/clear_comfyui_memory.py`** | **Workspace → Tools → `+` (Create Tool)** | Optional: lets the model free ComfyUI VRAM on demand. |
-| **`functions/context_compression_filter.py`** | **Admin Panel → Functions → `+` (Create Function)** | Save, **toggle the switch ON**, and verify `SUMMARY_API_URL` in Settings (`http://.../v1/chat/completions`). It detects the context window and triggers compression at a configurable percentage. |
-| **`functions/auto_clean_comfyui_memory.py`** | **Admin Panel → Functions → `+` (Create Function)** | Optional: frees ComfyUI VRAM every N turns. |
-| **`models/comfyui_image_assistant.json`** | **Workspace → Models → Import Models** | After importing, open the model editor, pick your local **Base Model** from the dropdown, verify the checked tools/functions, and save. (Chinese UI version: `models/comfyui_image_assistant_zh.json`.) |
-| **`prompts/handoff_prompt.json`** | **Workspace → Prompts → Import Prompts** | Adds the `/handoff` slash command to summarize session state for a fresh chat. (Chinese version: `prompts/handoff_prompt_zh.json`.) |
-
-#### Plugin Settings Reference
-
-Click the **gear icon (Settings / Valves)** next to any installed tool or function to adjust its parameters. To get started quickly, focus only on entries marked **`⚠️ Required`** or **`🔍 Check`**. Everything else can stay at its default value.
-
-| Plugin | Setting | Default | Priority | Purpose |
-| --- | --- | --- | --- | --- |
-| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | Fill-in-the-blank INI template | **⚠️ Required** | Workflow profiles in simple `key = value` INI format (or legacy JSON starting with `{`); see Step 4 below. |
-|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI URL reachable from the Open WebUI container. |
-|  | `LORA_DIR` | `/loras` | **🔍 Check** | Mounted LoRA root directory inside the container. |
-|  | `OUTPUT_DIR` | `/outputs` | **🔍 Check** | Mounted ComfyUI output directory inside the container. |
-|  | `DEFAULT_WORKFLOW` | `default` | **🔍 Check** | Default workflow key (must match a key in `WORKFLOW_PROFILES`). |
-|  | `DEFAULT_RESOLUTION` | empty | ⚪ Optional | Optional default resolution: `'832x1216'` (global; chat requests can still override ratio/size) or per-node fixed sizes like `'5:832x1216, 18:1024x1024'`. Skips `DEFAULT_MEGAPIXEL` when non-empty and aborts if no matching writable resolution node exists. |
-|  | `DEFAULT_MEGAPIXEL` | empty | ⚪ Optional | Optional target megapixel budget (`1024x1024` = `1.0` MP base, e.g., `'1.0'`, `'1.5'`). Automatically skipped when `DEFAULT_RESOLUTION` is set; rescales model-chosen aspect ratios to the target pixel count (aligned to 16). |
-|  | `AUTO_FREE_MEMORY` | `true` | ⚪ Optional | Automatically call ComfyUI `POST /free` after a generation batch finishes when the queue is idle (`false` keeps models warm in VRAM/RAM). |
-|  | `ENABLE_NSFW_LORAS` | `false` | **🔍 Check** | Whether to include LoRAs marked as NSFW in the index. |
-|  | `LORA_CATALOG_PATH` | empty | ⚪ Optional | Leave empty to auto-detect `/loras/.pairing_catalog.json`. |
-|  | `PUBLIC_COMFYUI_URL` | `http://127.0.0.1:8188` | ⚪ Optional | Optional browser-reachable ComfyUI URL. |
-|  | `RECIPE_EXPORT_DIR` | empty | ⚪ Optional | Optional mounted folder to also save exported `.recipe.json` files. |
-|  | `OPEN_WEBUI_UPLOADS_DIR` | `/app/backend/data/uploads` | ⚪ Optional | Open WebUI uploads fallback directory. |
-|  | `GENERATED_IMAGE_CACHE_DIR` | `/app/backend/data/cache/image/generations` | ⚪ Optional | Open WebUI image generation cache directory. |
-| **`inspect_image.py`** | `api_url` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 Check** | OpenAI-compatible vision endpoint for self-inspection. |
-|  | `model_name` | empty | **🔍 Check** | Vision model ID exposed by that endpoint. |
-|  | `api_key` | `EMPTY` | ⚪ Optional | Endpoint API key (`EMPTY` for local servers). |
-|  | `max_image_side` | `1280` | ⚪ Optional | Max pixel size of the longest side before sending to the vision model. |
-| **`context_compression_filter.py`** | `priority` | `0` | ⚪ Optional | Filter execution order; lower values run first. |
-|  | `ENABLE_TOOL_PRUNING` | `true` | ⚪ Optional | Fold verbose older tool results. |
-|  | `KEEP_RECENT_TOOL_TURNS` | `3` | ⚪ Optional | Keep this many recent user turns of tool results intact. |
-|  | `ENABLE_AUTO_SUMMARY` | `true` | ⚪ Optional | Summarize history when the estimated context reaches the configured ratio. |
-|  | `TRIGGER_RATIO` | `0.75` | ⚪ Optional | Start compression at 75% of the detected context window. |
-|  | `TARGET_RATIO` | `0.45` | ⚪ Optional | Aim to retain no more than 45% after compression, subject to the recent-turn minimum. |
-|  | `CONTEXT_WINDOW_OVERRIDE` | `0` | ⚪ Optional | Enter your model's context limit in tokens if auto-detection is unavailable; `0` enables auto-detection. |
-|  | `FALLBACK_CONTEXT_WINDOW` | `65536` | ⚪ Optional | Context-window size used when detection fails. |
-|  | `KEEP_RECENT_TURNS` | `4` | ⚪ Optional | Number of recent turns kept after summarization. |
-|  | `SUMMARY_API_URL` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 Check** | OpenAI-compatible endpoint used to summarize older chat turns. |
-|  | `SUMMARY_MODEL_NAME` | empty | ⚪ Optional | Summary model ID (empty reuses the active chat model). |
-|  | `SUMMARY_API_KEY` | empty | ⚪ Optional | Optional endpoint API key. |
-|  | `SUMMARY_MAX_TOKENS` | `1500` | ⚪ Optional | Maximum summary response length. |
-|  | `DEBUG_LOG` | `false` | ⚪ Optional | Log token estimates and summary checkpoints. |
-| **`auto_clean_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI API base URL. |
-|  | `CLEAN_EVERY_N_TURNS` | `10` | ⚪ Optional | Completed turns between automatic VRAM cleanup requests (`0` disables). |
-| **`clear_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI API base URL. |
-|  | `UNLOAD_MODELS` | `true` | ⚪ Optional | Unload models currently held in GPU memory. |
-|  | `FREE_MEMORY` | `true` | ⚪ Optional | Release cached GPU memory and memory fragments. |
-
-The filter checks `num_ctx` in the active request and model settings. If your OpenAI-compatible chat endpoint does not expose `num_ctx`, enter your model's context limit in `CONTEXT_WINDOW_OVERRIDE`; the fallback is used when auto-detection is unavailable and no override is set. (If needed, individual users can also set `PREFERRED_WORKFLOW` in `comfyui_image_generator.py` User Settings.)
+| **`tools/`** | **Workspace → Tools → `+` (Create Tool)** | Paste each tool file, save, then click the **gear icon (Settings / Valves)** — see [`tools/README.md`](tools/README.md). |
+| **`functions/`** | **Admin Panel → Functions → `+` (Create Function)** | Save, **toggle the switch ON**, and verify Valves — see [`functions/README.md`](functions/README.md). |
+| **`models/`** | **Workspace → Models → Import Models** | After importing, pick your local **Base Model**, verify checked tools/functions, and save — see [`models/README.md`](models/README.md). |
+| **`prompts/`** | **Workspace → Prompts → Import Prompts** | Adds slash-command presets such as `/handoff` — see [`prompts/README.md`](prompts/README.md). |
 
 ---
 

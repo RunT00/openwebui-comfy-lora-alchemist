@@ -108,65 +108,14 @@ services:
 
 ### 第三步：将插件与预设导入 Open WebUI
 
-如果有不确定的参数，请查阅[插件参数设置速查表](#插件参数设置速查表)。
+推荐 Open WebUI **0.14.0 及以上版本**，按下列目录顺序导入；各目录下的完整文件清单、版本号与 Valves 参数速查表请点对应 README 查看：
 
-推荐 Open WebUI **0.14.0 及以上版本**，按顺序导入以下文件：
-
-| 要导入的文件 | 在 Open WebUI 里的操作路径 | 说明 |
+| 目录 | 在 Open WebUI 里的操作路径 | 清单与参数速查 |
 | --- | --- | --- |
-| **`tools/comfyui_image_generator.py`** | **工作空间 → 工具 → `+`（新建工具）** | 粘贴全部代码保存，然后点击右侧 **齿轮图标（设置 / Valves）** 配置工作流（见第四步）。 |
-| **`tools/inspect_image.py`** | **工作空间 → 工具 → `+`（新建工具）** | 粘贴代码保存，在设置中填入支持看图的视觉模型接口（`http://.../v1/chat/completions`）。 |
-| **`tools/clear_comfyui_memory.py`** | **工作空间 → 工具 → `+`（新建工具）** | 可选：供对话中手动释放 ComfyUI 显存。 |
-| **`functions/context_compression_filter.py`** | **管理员面板 → 函数 → `+`（新建函数）** | 保存后记得**打开右侧启用开关**，并在设置中检查总结接口地址（`http://.../v1/chat/completions`）。过滤器会自动探测上下文窗口，并按可配置的百分比阈值触发压缩。 |
-| **`functions/auto_clean_comfyui_memory.py`** | **管理员面板 → 函数 → `+`（新建函数）** | 可选：每隔 N 轮对话自动通知 ComfyUI 清理显存。 |
-| **`models/comfyui_image_assistant_zh.json`** | **工作空间 → 模型 → 导入模型** | 导入后点开编辑页，在**基础模型**下拉框选中你本地的模型，核对已勾选的工具和函数后保存。（英文界面版：`models/comfyui_image_assistant.json`。） |
-| **`prompts/handoff_prompt_zh.json`** | **工作空间 → 提示词 → 导入提示词** | 导入后在聊天框输入 `/handoff` 即可一键生成“生图状态交接单”。（英文版：`prompts/handoff_prompt.json`。） |
-
-#### 插件参数设置速查表
-
-点击已安装工具或函数右侧的 **齿轮图标（设置 / Valves）** 即可修改参数。上手时只需关注标有 **`⚠️ 必改`** 和 **`🔍 建议核对`** 的项目，其余保持默认即可。
-
-| 所属插件 | 参数名 | 默认值 | 配置建议 | 作用说明 |
-| --- | --- | --- | --- | --- |
-| **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | INI 填空模板 | **⚠️ 必改** | 工作流配置（默认极简 `key = value` INI 模板，也兼容 `{` 开头的旧版 JSON；按下方第四步填写）。 |
-|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | Open WebUI 访问 ComfyUI 的地址。 |
-|  | `LORA_DIR` | `/loras` | **🔍 建议核对** | 容器内挂载的 LoRA 根目录路径。 |
-|  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | 容器内挂载的 ComfyUI 输出目录路径。 |
-|  | `DEFAULT_WORKFLOW` | `default` | **🔍 建议核对** | 默认使用的工作流名称（须与 `WORKFLOW_PROFILES` 里的键一致）。 |
-|  | `DEFAULT_RESOLUTION` | 空 | ⚪ 保持默认 | 可选默认分辨率：填写 `'832x1216'`（全局生效；对话中明确要求改比例/尺寸时允许模型临时覆盖），或按节点固定宽高 `'5:832x1216, 18:1024x1024'`。非空时跳过 `DEFAULT_MEGAPIXEL`；未找到可写分辨率节点时直接中止并报错。 |
-|  | `DEFAULT_MEGAPIXEL` | 空 | ⚪ 保持默认 | 可选目标百万像素（按 `1024x1024` = `1.0` MP 计算，如 `'1.0'`、`'1.5'`）。当 `DEFAULT_RESOLUTION` 非空时自动跳过；留空分辨率时由模型自由选择画面比例并自动按 16 倍数等比缩放到目标像素量。 |
-|  | `AUTO_FREE_MEMORY` | `true` | ⚪ 保持默认 | 生图批次完成且队列空闲时，自动调用 ComfyUI `POST /free` 卸载模型并释放显存/内存（设为 `false` 可保留热模型缓存）。 |
-|  | `ENABLE_NSFW_LORAS` | `false` | **🔍 建议核对** | 是否允许检索索引中标记为 NSFW 的 LoRA。 |
-|  | `LORA_CATALOG_PATH` | 空 | ⚪ 保持默认 | 留空会自动读取 `/loras/.pairing_catalog.json`。 |
-|  | `PUBLIC_COMFYUI_URL` | `http://127.0.0.1:8188` | ⚪ 保持默认 | 浏览器直接访问 ComfyUI 的备用地址。 |
-|  | `RECIPE_EXPORT_DIR` | 空 | ⚪ 保持默认 | 可选：同步保存导出配方的本地目录。 |
-|  | `OPEN_WEBUI_UPLOADS_DIR` | `/app/backend/data/uploads` | ⚪ 保持默认 | 容器内 Open WebUI 上传文件缓存目录。 |
-|  | `GENERATED_IMAGE_CACHE_DIR` | `/app/backend/data/cache/image/generations` | ⚪ 保持默认 | 容器内 Open WebUI 生成图片缓存目录。 |
-| **`inspect_image.py`** | `api_url` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 建议核对** | 支持看图（Vision）的 OpenAI 兼容接口地址。 |
-|  | `model_name` | 空 | **🔍 建议核对** | 视觉模型的名称 ID（必填，否则无法自检图片）。 |
-|  | `api_key` | `EMPTY` | ⚪ 保持默认 | 接口密钥（本地模型留 `EMPTY` 即可）。 |
-|  | `max_image_side` | `1280` | ⚪ 保持默认 | 送检图片的最大边长缩放限制（像素）。 |
-| **`context_compression_filter.py`** | `priority` | `0` | ⚪ 保持默认 | 过滤器执行顺序，数值越小越先执行。 |
-|  | `ENABLE_TOOL_PRUNING` | `true` | ⚪ 保持默认 | 折叠较早的冗长工具结果。 |
-|  | `KEEP_RECENT_TOOL_TURNS` | `3` | ⚪ 保持默认 | 完整保留最近多少轮用户消息对应的工具结果。 |
-|  | `ENABLE_AUTO_SUMMARY` | `true` | ⚪ 保持默认 | Token 估算达到上下文窗口比例阈值时总结更早的轮次。 |
-|  | `TRIGGER_RATIO` | `0.75` | ⚪ 保持默认 | 达到探测到的上下文窗口的 75% 时开始压缩。 |
-|  | `TARGET_RATIO` | `0.45` | ⚪ 保持默认 | 压缩后目标为不超过上下文窗口的 45%；最近轮次保留数仍会限制可压缩范围。 |
-|  | `CONTEXT_WINDOW_OVERRIDE` | `0` | ⚪ 保持默认 | 自动探测不可用时，填写模型上下文上限 Token 数；`0` 表示自动探测。 |
-|  | `FALLBACK_CONTEXT_WINDOW` | `65536` | ⚪ 保持默认 | 无法探测上下文窗口时使用的上限。 |
-|  | `KEEP_RECENT_TURNS` | `4` | ⚪ 保持默认 | 摘要后保留的最近轮数。 |
-|  | `SUMMARY_API_URL` | `http://host.docker.internal:11434/v1/chat/completions` | **🔍 建议核对** | 用于总结历史对话的 OpenAI 兼容接口地址。 |
-|  | `SUMMARY_MODEL_NAME` | 空 | ⚪ 保持默认 | 总结模型 ID（留空则复用当前对话模型）。 |
-|  | `SUMMARY_API_KEY` | 空 | ⚪ 保持默认 | 可选接口密钥。 |
-|  | `SUMMARY_MAX_TOKENS` | `1500` | ⚪ 保持默认 | 单次摘要响应的最大长度。 |
-|  | `DEBUG_LOG` | `false` | ⚪ 保持默认 | 在日志中记录 Token 估算和摘要断点。 |
-| **`auto_clean_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | ComfyUI 服务地址。 |
-|  | `CLEAN_EVERY_N_TURNS` | `10` | ⚪ 保持默认 | 每完成 N 轮对话自动请求 ComfyUI 释放显存（`0` 为关闭）。 |
-| **`clear_comfyui_memory.py`** | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | ComfyUI 服务地址。 |
-|  | `UNLOAD_MODELS` | `true` | ⚪ 保持默认 | 清理时是否卸载显存中当前加载的模型。 |
-|  | `FREE_MEMORY` | `true` | ⚪ 保持默认 | 清理时是否释放缓存显存与显存碎片。 |
-
-过滤器会依次检查当前请求和模型设置中的 `num_ctx`。如果 OpenAI 兼容聊天接口没有提供 `num_ctx`，请在 `CONTEXT_WINDOW_OVERRIDE` 中填写模型自己的上下文上限；未设置覆盖值且自动探测失败时才会使用回退值。（如需按用户指定默认工作流，也可在 `comfyui_image_generator.py` 的用户设置中填写 `PREFERRED_WORKFLOW`。）
+| **`tools/`** | **工作空间 → 工具 → `+`（新建工具）** | 粘贴代码保存后点击 **齿轮图标（设置 / Valves）**——详见 [`tools/README_zh.md`](tools/README_zh.md)。 |
+| **`functions/`** | **管理员面板 → 函数 → `+`（新建函数）** | 保存后记得**打开右侧启用开关**并核对 Valves——详见 [`functions/README_zh.md`](functions/README_zh.md)。 |
+| **`models/`** | **工作空间 → 模型 → 导入模型** | 导入后选中本地**基础模型**、核对工具与函数后保存——详见 [`models/README_zh.md`](models/README_zh.md)。 |
+| **`prompts/`** | **工作空间 → 提示词 → 导入提示词** | 添加 `/handoff_zh` 等斜杠指令预设——详见 [`prompts/README_zh.md`](prompts/README_zh.md)。 |
 
 ---
 
