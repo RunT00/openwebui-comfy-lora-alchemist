@@ -64,7 +64,7 @@ TEXT_EN = {
         "  This is the path seen by Open WebUI (NOT your local Windows path).\n"
         "  - Docker default mount: /workflows/<filename.json> (or /workflows/<subfolder>/<filename.json>).\n"
         "  - Host (non-Docker) Open WebUI: enter the full path readable by Open WebUI.\n"
-        "  - Press Enter to accept the default below, or type 'b' to go back."
+        "  - If the workflow is already inside /workflows, just press Enter; type 'b' to go back."
     ),
     "ask_lora_dir": "Local ComfyUI models/loras folder (optional; Enter to skip, or drag folder): ",
     "ask_lora_dir_default": "Local ComfyUI models/loras folder (Enter to keep [{default}], or drag folder): ",
@@ -80,7 +80,7 @@ TEXT_EN = {
     "hdr_load_image": "\n--- Reference LoadImage Node (optional; blank for txt2img) ---",
     "hdr_loaders": "\n--- Optional Model Weight Overrides (usually leave off) ---",
     "hint_loaders": (
-        "  - N (default): Use whatever model / CLIP / VAE is already saved in your workflow JSON (lines stay commented out with '#').\n"
+        "  - N (default): Use whatever model / CLIP / VAE is already saved in your workflow JSON (remove the '#' comment on those lines later if you want to swap models).\n"
         "  - y: Write active load_model / load_clip / load_vae lines so Open WebUI overrides those weights from Valves."
     ),
     "none_detected": "  (None auto-detected)",
@@ -105,7 +105,7 @@ TEXT_EN = {
     "lora_cur_dir": "    Current folder: {path}",
     "lora_hint_enter_sub": "  [s <num>] Open next level for a folder marked [+]",
     "lora_hint_go_up": "  [u] Go up one folder level",
-    "ask_lora_choice": "  Enter number(s) (comma-separated), 's <num>' open subfolder, 'u' up, manual prefix, '*' all, or 0 skip [{default}]: ",
+    "ask_lora_choice": "  Enter number(s) (comma-separated), 's <num>' open subfolder, 'u' up, manual prefix (e.g. Flux/), '*' all, or 0 skip [{default}]: ",
     "err_lora_no_sub": "  [Info] Item #{num} ({key}) has no subfolders to open.",
     "err_lora_need_sub_num": "  [Info] Specify which folder to open, e.g. 's 1'.",
     "err_lora_at_root": "  [Info] Already at the root LoRA folder.",
@@ -148,7 +148,7 @@ TEXT_ZH = {
         "  注意：这里填的是 Open WebUI 进程/容器内看到的路径，不是你的 Windows 本机路径。\n"
         "  - Docker 默认挂载（/workflows）：格式为 /workflows/文件名.json（子目录则写 /workflows/子目录/文件名.json）。\n"
         "  - 非 Docker 本机部署：填写 Open WebUI 实际能读取到的完整路径。\n"
-        "  - 如果工作流已放在 /workflows 根目录，直接回车即可；输入 'b' 可回退。"
+        "  - 如果工作流已放在 /workflows 内，直接回车即可；输入 'b' 可回退。"
     ),
     "ask_lora_dir": "请输入本地 ComfyUI models/loras 文件夹路径（选填，直接回车跳过）: ",
     "ask_lora_dir_default": "请输入本地 ComfyUI models/loras 文件夹路径（回车保留 [{default}]，或拖入新目录）: ",
@@ -164,7 +164,7 @@ TEXT_ZH = {
     "hdr_load_image": "\n--- 参考图 LoadImage 节点（文生图留空） ---",
     "hdr_loaders": "\n--- 可选模型权重路径覆盖（一般选 N 即可）---",
     "hint_loaders": (
-        "  - 选 N（默认）：直接沿用你 ComfyUI 工作流 JSON 里已经选好的底模 / CLIP / VAE（配置行保持 '#' 注释）。\n"
+        "  - 选 N（默认）：直接沿用你 ComfyUI 工作流 JSON 里已经选好的底模 / CLIP / VAE（如果以后想换底模就删掉配置行里的 '#' 注释）。\n"
         "  - 选 y：启用 load_model / load_clip / load_vae 覆盖项，以后每次生图都会强行用 Open WebUI 配置里的路径替换工作流模型。"
     ),
     "none_detected": "  （未自动检测到候选节点）",
@@ -189,7 +189,7 @@ TEXT_ZH = {
     "lora_cur_dir": "    当前目录: {path}",
     "lora_hint_enter_sub": "  [s 编号] 仅展开该目录的下一层（如 s 1，限带 [含子目录] 的项）",
     "lora_hint_go_up": "  [u] 返回上一层目录",
-    "ask_lora_choice": "  输入编号（逗号分隔多选）、's 编号' 进下一层、'u' 回上一层、手填前缀、'*' 全部，或 0 跳过 [{default}]: ",
+    "ask_lora_choice": "  输入编号（逗号分隔多选）、's 编号' 进下一层、'u' 回上一层、手填前缀（如 Flux/）、'*' 全部，或 0 跳过 [{default}]: ",
     "err_lora_no_sub": "  [提示] 编号 #{num}（{key}）下没有更深一层子目录。",
     "err_lora_need_sub_num": "  [提示] 请指定要展开的目录编号，例如 's 1'。",
     "err_lora_at_root": "  [提示] 已经在 LoRA 根目录，无法再往上返回。",
