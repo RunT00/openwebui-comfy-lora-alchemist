@@ -173,6 +173,33 @@ def sanitize_profile_name(name: str) -> str:
     return cleaned or "default"
 
 
+def infer_container_workflow_path(wf_path: Path) -> str:
+    """
+    Infer the Open WebUI container `workflow_path` (prefixed with '/workflows/')
+    from a local workflow JSON path.
+    - Prefer paths under ComfyUI's `.../user/<profile>/workflows/...` (preserving subfolders).
+    - Otherwise check for a parent `.../workflows/...` folder.
+    - Fall back to `/workflows/<filename>`.
+    """
+    try:
+        parts = wf_path.resolve().parts
+    except Exception:
+        parts = wf_path.parts
+    if len(parts) >= 2:
+        dir_parts_lower = [p.lower() for p in parts[:-1]]
+        # 1. Match last `user/<profile>/workflows` (standard ComfyUI user workflows layout).
+        for idx in range(len(dir_parts_lower) - 1, 1, -1):
+            if dir_parts_lower[idx] == "workflows" and dir_parts_lower[idx - 2] == "user":
+                rel_posix = "/".join(parts[idx + 1 :])
+                return f"/workflows/{rel_posix}"
+        # 2. Match last `workflows` parent directory.
+        for idx in range(len(dir_parts_lower) - 1, -1, -1):
+            if dir_parts_lower[idx] == "workflows":
+                rel_posix = "/".join(parts[idx + 1 :])
+                return f"/workflows/{rel_posix}"
+    return f"/workflows/{wf_path.name}"
+
+
 def is_api_workflow(data: Any) -> bool:
     if not isinstance(data, dict) or not data:
         return False
@@ -837,7 +864,9 @@ def run_interactive(lang: str = "en") -> int:
                 elif step == "container_path":
                     assert wf_path is not None
                     print(msg["hint_container_path"])
-                    default_container = state.get("container_path", f"/workflows/{wf_path.name}")
+                    default_container = state.get(
+                        "container_path", infer_container_workflow_path(wf_path)
+                    )
                     raw = strip_wrapping_quotes(
                         _ask(msg["ask_container_path"].format(default=default_container))
                     )
