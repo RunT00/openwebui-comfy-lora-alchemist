@@ -1,0 +1,785 @@
+#!/usr/bin/env python3
+"""
+Interactive ComfyUI API Workflow -> WORKFLOW_PROFILES Wizard.
+Stdlib-only helper that scans an exported ComfyUI API workflow JSON, traces
+upstream prompt and base-model links, optionally scans a local LoRA directory
+(and .pairing_catalog.json), and writes a ready-to-paste
+'=== start ===' / '=== end ===' block for Open WebUI Tool Valves.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+SKIP_DIR_NAMES = {".git", "__pycache__", "workspace", "node_modules"}
+
+SKIP_PROMPT_TRACE_CLASSES = {
+    "CheckpointLoaderSimple",
+    "CheckpointLoader",
+    "UNETLoader",
+    "UnetLoaderGGUF",
+    "CLIPLoader",
+    "DualCLIPLoader",
+    "TripleCLIPLoader",
+    "QuadrupleCLIPLoader",
+    "VAELoader",
+    "LoraLoader",
+    "LoraLoaderModelOnly",
+}
+
+TEXT_EN = {
+    "banner": "ComfyUI WORKFLOW_PROFILES Wizard (Zero-JSON Block Generator)",
+    "ask_wf_json": "Paste or drag your ComfyUI API workflow JSON path: ",
+    "err_file_missing": "[Error] File not found: {path}",
+    "err_bad_json": "[Error] Failed to parse JSON: {err}",
+    "err_not_api": (
+        "[Error] This looks like a UI/canvas workflow JSON (contains 'nodes'/'links'), "
+        "NOT an API-format workflow.\n"
+        "In ComfyUI, turn on Dev Mode and use 'Export (API)' (right-click canvas -> Export (API))."
+    ),
+    "err_empty_wf": "[Error] Workflow JSON does not contain any valid ComfyUI API nodes.",
+    "ask_profile_name": "Profile name [{default}]: ",
+    "ask_desc": "Short description [{default}]: ",
+    "default_desc": "Default text-to-image workflow",
+    "ask_container_path": "Container workflow_path inside Open WebUI [{default}]: ",
+    "ask_lora_dir": "Local ComfyUI models/loras folder (optional; Enter to skip, or drag folder): ",
+    "warn_lora_dir_missing": "[Warning] LoRA folder not found, skipping directory scan: {path}",
+    "info_lora_scan": "Found {folders} subfolder(s) and {bases} indexed base_model name(s).",
+    "hdr_pos": "\n--- Positive Prompt Node(s) ---",
+    "hdr_neg": "\n--- Negative Prompt Node(s) (optional) ---",
+    "hdr_latent": "\n--- Empty Latent Node (optional) ---",
+    "hdr_output": "\n--- Output Image Node(s) ---",
+    "hdr_sampler": "\n--- KSampler Node(s) ---",
+    "hdr_lora": "\n--- LoRA Loader Node(s) ---",
+    "hdr_load_image": "\n--- Reference LoadImage Node (optional; blank for txt2img) ---",
+    "hdr_loaders": "\n--- Optional Model Loader Overrides ---",
+    "none_detected": "  (None auto-detected)",
+    "pick_multi_hint": "Enter number(s) separated by commas, '0' for none, or manual '<id>.<key>' [{default}]: ",
+    "pick_single_hint": "Enter number, '0' for none, or manual node ID [{default}]: ",
+    "pick_stage_alias": "  Stage alias for KSampler #{nid} ({cls}) [{default}]: ",
+    "pick_stage_desc": "  Optional description for #{nid} (Enter to skip): ",
+    "lora_node_info": "\n  LoRA Node #{nid} ({cls})",
+    "lora_upstream": "    Upstream base model: {model}",
+    "lora_existing": "    Existing lora_name folder: {folder}",
+    "lora_opt_skip": "Skip this LoRA node",
+    "lora_opt_wild": "* (ALL LoRAs — only if every LoRA in LORA_DIR shares this base model!)",
+    "lora_opt_base_tag": " [base_model]",
+    "lora_opt_folder_tag": " [folder]",
+    "lora_opt_existing_tag": " [current in workflow]",
+    "ask_lora_choice": "  Choose number, or type a folder prefix (e.g. Flux/) / base_model name [{default}]: ",
+    "ask_lora_desc": "  Optional LoRA node description (Enter to skip): ",
+    "ask_include_loaders": "Uncomment detected load_model / load_clip / load_vae overrides? [y/N]: ",
+    "done_hdr": "\n================ Generated Profile Block ================",
+    "done_ftr": "=========================================================",
+    "saved_to": "Saved to: {path}",
+    "copied_ok": "Copied to clipboard! Paste it directly into Open WebUI -> Tools -> comfyui_image_generator -> Valves -> WORKFLOW_PROFILES.",
+    "ask_copy": "Copy this block to clipboard? [Y/n]: ",
+    "copy_skipped": "Clipboard copy skipped or unavailable on this system.",
+    "ask_another": "\nGenerate another workflow profile? [y/N]: ",
+}
+
+TEXT_ZH = {
+    "banner": "ComfyUI WORKFLOW_PROFILES 可视化向导（零 JSON 填空块生成器）",
+    "ask_wf_json": "请拖入或粘贴 ComfyUI 导出的 API 格式工作流 .json 路径: ",
+    "err_file_missing": "[错误] 找不到文件: {path}",
+    "err_bad_json": "[错误] JSON 解析失败: {err}",
+    "err_not_api": (
+        "[错误] 这看起来是普通画布工作流 JSON（包含 'nodes'/'links'），不是 API 格式！\n"
+        "请在 ComfyUI 设置中开启 Dev Mode，然后在画布右键选择 'Export (API)' 重新导出。"
+    ),
+    "err_empty_wf": "[错误] 该 JSON 中未检测到有效的 ComfyUI API 节点。",
+    "ask_profile_name": "请输入配置档名称 [{default}]: ",
+    "ask_desc": "请输入简短描述 [{default}]: ",
+    "default_desc": "默认文生图工作流",
+    "ask_container_path": "请输入 Open WebUI 容器内的 workflow_path [{default}]: ",
+    "ask_lora_dir": "请输入本地 ComfyUI models/loras 文件夹路径（选填，直接回车跳过）: ",
+    "warn_lora_dir_missing": "[提示] 找不到该 LoRA 文件夹，已跳过目录扫描: {path}",
+    "info_lora_scan": "已扫描到 {folders} 个子文件夹，{bases} 个索引 base_model 名称。",
+    "hdr_pos": "\n--- 正向提示词节点 ---",
+    "hdr_neg": "\n--- 负面提示词节点（选填） ---",
+    "hdr_latent": "\n--- 空白潜空间 Latent 节点（选填） ---",
+    "hdr_output": "\n--- 输出图像节点 ---",
+    "hdr_sampler": "\n--- 采样器 KSampler 节点 ---",
+    "hdr_lora": "\n--- LoRA 加载节点（防选错底模关键步骤） ---",
+    "hdr_load_image": "\n--- 参考图 LoadImage 节点（文生图留空） ---",
+    "hdr_loaders": "\n--- 可选模型权重路径覆盖 ---",
+    "none_detected": "  （未自动检测到候选节点）",
+    "pick_multi_hint": "输入编号（逗号分隔）、0 表示不选，或直接填 '<id>.<key>' [{default}]: ",
+    "pick_single_hint": "输入编号、0 表示不选，或直接填节点 ID [{default}]: ",
+    "pick_stage_alias": "  采样器 #{nid} ({cls}) 的阶段外号 [{default}]: ",
+    "pick_stage_desc": "  #{nid} 的可选说明（直接回车跳过）: ",
+    "lora_node_info": "\n  LoRA 节点 #{nid} ({cls})",
+    "lora_upstream": "    上游连接的底模文件: {model}",
+    "lora_existing": "    工作流里当前 LoRA 所在子目录: {folder}",
+    "lora_opt_skip": "跳过此 LoRA 节点",
+    "lora_opt_wild": "* （全部 LoRA —— 仅当 LORA_DIR 下所有 LoRA 都属于同一底模时才选！）",
+    "lora_opt_base_tag": " [索引底模名]",
+    "lora_opt_folder_tag": " [本地文件夹]",
+    "lora_opt_existing_tag": " [当前工作流目录]",
+    "ask_lora_choice": "  输入编号，或手填文件夹前缀（如 Flux/）/ 底模名 [{default}]: ",
+    "ask_lora_desc": "  可选节点说明（直接回车跳过）: ",
+    "ask_include_loaders": "是否取消注释自动检测到的 load_model / load_clip / load_vae 覆盖项？[y/N]: ",
+    "done_hdr": "\n================ 已生成配置块 ================",
+    "done_ftr": "==============================================",
+    "saved_to": "已保存到: {path}",
+    "copied_ok": "已复制到剪贴板！请直接粘贴进 Open WebUI -> 工具 -> comfyui_image_generator -> 设置 -> WORKFLOW_PROFILES。",
+    "ask_copy": "是否复制到剪贴板？[Y/n]: ",
+    "copy_skipped": "已跳过复制（或当前环境不支持剪贴板）。",
+    "ask_another": "\n是否继续生成另一个工作流配置？[y/N]: ",
+}
+
+
+def strip_wrapping_quotes(val: str) -> str:
+    text = str(val or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+        return text[1:-1].strip()
+    return text
+
+
+def sanitize_profile_name(name: str) -> str:
+    cleaned = re.sub(r"[\[\]{}:\"',]+", "_", name.strip()).strip()
+    return cleaned or "default"
+
+
+def is_api_workflow(data: Any) -> bool:
+    if not isinstance(data, dict) or not data:
+        return False
+    if isinstance(data.get("nodes"), list) and isinstance(data.get("links"), list):
+        return False
+    valid_nodes = sum(
+        1
+        for v in data.values()
+        if isinstance(v, dict) and isinstance(v.get("class_type"), str) and isinstance(v.get("inputs"), dict)
+    )
+    return valid_nodes > 0
+
+
+def _pick_prompt_input_key(inputs: Dict[str, Any]) -> str:
+    for key in ("text", "prompt", "text_a", "string", "text_g", "text_l", "positive", "negative"):
+        if key in inputs and isinstance(inputs[key], str):
+            return key
+    for key, val in inputs.items():
+        if isinstance(val, str) and key not in ("lora_name", "unet_name", "ckpt_name", "vae_name", "image"):
+            return key
+    return "text"
+
+
+def _trace_upstream_text_nodes(
+    workflow: Dict[str, Any], start_ref: Any, max_depth: int = 6
+) -> List[Tuple[str, str, str]]:
+    results: List[Tuple[str, str, str]] = []
+    visited = set()
+    queue: List[Tuple[Any, int]] = [(start_ref, 0)]
+    while queue:
+        ref, depth = queue.pop(0)
+        if depth > max_depth or not (isinstance(ref, list) and len(ref) >= 1):
+            continue
+        nid = str(ref[0]).strip()
+        if not nid or nid in visited:
+            continue
+        visited.add(nid)
+        node = workflow.get(nid)
+        if not isinstance(node, dict):
+            continue
+        cls = str(node.get("class_type") or "").strip()
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        if cls in SKIP_PROMPT_TRACE_CLASSES:
+            continue
+        cls_low = cls.lower()
+        has_text = any(
+            k in inputs and isinstance(inputs[k], str)
+            for k in ("text", "prompt", "text_a", "text_b", "string", "text_g", "text_l")
+        )
+        if has_text or "textencode" in cls_low or "string" in cls_low:
+            key = _pick_prompt_input_key(inputs)
+            if key in inputs and isinstance(inputs[key], str):
+                results.append((nid, cls, key))
+                continue
+        for v in inputs.values():
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], (str, int)):
+                queue.append((v, depth + 1))
+    return results
+
+
+def _trace_upstream_base_model(
+    workflow: Dict[str, Any], start_node_id: str, max_depth: int = 8
+) -> str:
+    visited = set()
+    queue: List[Tuple[str, int]] = [(str(start_node_id), 0)]
+    model_keys = ("unet_name", "ckpt_name", "model_name", "diffusion_model")
+    while queue:
+        nid, depth = queue.pop(0)
+        if depth > max_depth or nid in visited:
+            continue
+        visited.add(nid)
+        node = workflow.get(nid)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        if nid != str(start_node_id):
+            for mk in model_keys:
+                val = inputs.get(mk)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        for lk in ("model", "unet", "clip"):
+            ref = inputs.get(lk)
+            if isinstance(ref, list) and len(ref) >= 1:
+                queue.append((str(ref[0]), depth + 1))
+    return ""
+
+
+def scan_workflow(workflow: Dict[str, Any]) -> Dict[str, Any]:
+    samplers: List[Dict[str, str]] = []
+    loras: List[Dict[str, str]] = []
+    latents: List[Dict[str, str]] = []
+    outputs: List[Dict[str, str]] = []
+    load_images: List[Dict[str, str]] = []
+    pos_candidates: List[Tuple[str, str, str]] = []
+    neg_candidates: List[Tuple[str, str, str]] = []
+    other_prompts: List[Tuple[str, str, str]] = []
+    model_loaders: List[Dict[str, Any]] = []
+    clip_loaders: List[Dict[str, Any]] = []
+    vae_loaders: List[Dict[str, Any]] = []
+
+    def _sort_key(nid: str) -> Tuple[int, Any]:
+        return (0, int(nid)) if str(nid).isdigit() else (1, str(nid))
+
+    for nid in sorted(workflow.keys(), key=_sort_key):
+        node = workflow.get(nid)
+        if not isinstance(node, dict):
+            continue
+        cls_type = str(node.get("class_type") or "").strip()
+        cls_low = cls_type.lower()
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+
+        if cls_type in ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced") or (
+            ("steps" in inputs and ("cfg" in inputs or "denoise" in inputs)) or ("noise_seed" in inputs)
+        ):
+            samplers.append({"node_id": str(nid), "class_type": cls_type})
+            if "positive" in inputs:
+                pos_candidates.extend(_trace_upstream_text_nodes(workflow, inputs["positive"]))
+            if "negative" in inputs:
+                neg_candidates.extend(_trace_upstream_text_nodes(workflow, inputs["negative"]))
+
+        if cls_type in ("LoraLoader", "LoraLoaderModelOnly", "Power Lora Loader (rgthree)") or (
+            "lora_name" in inputs or "lora_1" in inputs
+        ):
+            raw_lora = inputs.get("lora_name")
+            lora_folder = ""
+            if isinstance(raw_lora, str) and raw_lora.strip():
+                norm_l = raw_lora.replace("\\", "/").strip("/")
+                if "/" in norm_l:
+                    lora_folder = norm_l.rsplit("/", 1)[0] + "/"
+            loras.append(
+                {
+                    "node_id": str(nid),
+                    "class_type": cls_type,
+                    "lora_folder": lora_folder,
+                    "upstream_model": _trace_upstream_base_model(workflow, str(nid)),
+                }
+            )
+
+        if (
+            cls_type in (
+                "EmptyLatentImage",
+                "EmptySD3LatentImage",
+                "FluxEmptyLatent",
+                "EmptyFlux2LatentImage",
+                "EmptyHunyuanLatentVideo",
+                "EmptyMochiLatentVideo",
+                "EmptyLTXVLatentVideo",
+                "EmptyWanLatentVideo",
+            )
+            or ("empty" in cls_low and "latent" in cls_low)
+        ) and ("width" in inputs and "height" in inputs):
+            latents.append({"node_id": str(nid), "class_type": cls_type})
+
+        if cls_type in (
+            "SaveImage",
+            "PreviewImage",
+            "VHS_VideoCombine",
+            "SaveAnimatedWEBP",
+            "SaveAnimatedPNG",
+            "SaveImageWebsocket",
+        ):
+            outputs.append({"node_id": str(nid), "class_type": cls_type})
+
+        if cls_type in ("LoadImage", "LoadImageMask") or ("loadimage" in cls_low and "image" in inputs):
+            load_images.append({"node_id": str(nid), "class_type": cls_type})
+
+        if cls_type in ("UNETLoader", "UnetLoaderGGUF", "CheckpointLoaderSimple", "CheckpointLoader", "ModelLoader"):
+            for mk in ("unet_name", "ckpt_name", "model_name", "diffusion_model"):
+                if isinstance(inputs.get(mk), str) and inputs[mk].strip():
+                    model_loaders.append(
+                        {"node_id": str(nid), "class_type": cls_type, "value": inputs[mk].strip()}
+                    )
+                    break
+
+        if cls_type in (
+            "CLIPLoader",
+            "DualCLIPLoader",
+            "TripleCLIPLoader",
+            "QuadrupleCLIPLoader",
+            "CLIPLoaderGGUF",
+            "DualCLIPLoaderGGUF",
+        ):
+            cvals = [
+                inputs[ck].strip()
+                for ck in ("clip_name", "clip_name1", "clip_name2", "clip_name3", "clip_name4")
+                if isinstance(inputs.get(ck), str) and inputs[ck].strip()
+            ]
+            if cvals:
+                clip_loaders.append({"node_id": str(nid), "class_type": cls_type, "values": cvals})
+
+        if cls_type == "VAELoader" and isinstance(inputs.get("vae_name"), str) and inputs["vae_name"].strip():
+            vae_loaders.append({"node_id": str(nid), "class_type": cls_type, "value": inputs["vae_name"].strip()})
+
+        if "textencode" in cls_low or "primitivestring" in cls_low or cls_type in ("StringLiteral", "CR Text"):
+            key = _pick_prompt_input_key(inputs)
+            if key in inputs and isinstance(inputs[key], str):
+                other_prompts.append((str(nid), cls_type, key))
+
+    def _dedup(items: List[Tuple[str, str, str]]) -> List[Tuple[str, str, str]]:
+        seen = set()
+        out = []
+        for it in items:
+            if it[0] not in seen:
+                seen.add(it[0])
+                out.append(it)
+        return out
+
+    pos_dedup = _dedup(pos_candidates)
+    neg_dedup = [it for it in _dedup(neg_candidates) if it[0] not in {p[0] for p in pos_dedup}]
+    other_dedup = [it for it in _dedup(other_prompts) if it[0] not in {p[0] for p in pos_dedup + neg_dedup}]
+    if not pos_dedup and other_dedup:
+        pos_dedup = [other_dedup[0]]
+        other_dedup = other_dedup[1:]
+
+    return {
+        "samplers": samplers,
+        "loras": loras,
+        "latents": latents,
+        "outputs": outputs,
+        "load_images": load_images,
+        "positive": pos_dedup,
+        "negative": neg_dedup,
+        "other_prompts": other_dedup,
+        "load_model": model_loaders,
+        "load_clip": clip_loaders,
+        "load_vae": vae_loaders,
+    }
+
+
+def scan_lora_directory(lora_dir: Path, max_depth: int = 2) -> Tuple[List[str], List[str]]:
+    """Return (relative_subfolders_with_slash, indexed_base_model_names)."""
+    folders: List[str] = []
+    base_models = set()
+
+    if not lora_dir.is_dir():
+        return ([], [])
+
+    for root, dirs, _files in os.walk(lora_dir):
+        rel = Path(root).relative_to(lora_dir)
+        depth = len(rel.parts)
+        dirs[:] = sorted(
+            d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIR_NAMES
+        )
+        if depth >= 1:
+            folders.append(rel.as_posix().rstrip("/") + "/")
+        if depth >= max_depth:
+            dirs[:] = []
+
+    for cat_name in (".pairing_catalog.json", "pairing_catalog.json"):
+        cat_path = lora_dir / cat_name
+        if cat_path.is_file():
+            try:
+                data = json.loads(cat_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    for entry in data.values():
+                        if not isinstance(entry, dict):
+                            continue
+                        bm = str(entry.get("base_model") or "").strip()
+                        if bm and bm.lower() != "unknown":
+                            base_models.add(bm)
+            except Exception:
+                pass
+            break
+
+    return (sorted(set(folders), key=str.lower), sorted(base_models, key=str.lower))
+
+
+def build_profile_block(
+    profile_name: str,
+    desc: str,
+    workflow_path: str,
+    positive_entries: List[str],
+    negative_entries: List[str],
+    latent_id: str,
+    output_ids: List[str],
+    sampler_entries: List[Tuple[str, str, str]],
+    lora_entries: List[Tuple[str, str, str]],
+    load_image_ids: List[str],
+    load_model: List[Dict[str, Any]],
+    load_clip: List[Dict[str, Any]],
+    load_vae: List[Dict[str, Any]],
+    include_loaders: bool = False,
+) -> str:
+    """Render a clean === start === / === end === profile block."""
+    lines: List[str] = [
+        "=== start ===",
+        f"[{profile_name}]",
+        "",
+        f"desc = {desc}",
+        "",
+        f"workflow_path = {workflow_path}",
+        "",
+        f"positive_node_id_and_key = {', '.join(positive_entries)}",
+        "",
+        f"negative_node_id_and_key = {', '.join(negative_entries)}",
+        "",
+        f"latent_node_id = {latent_id}",
+        "",
+        f"output_node_whitelist = {', '.join(output_ids)}",
+        "",
+    ]
+
+    if sampler_entries:
+        for alias, nid, sdesc in sampler_entries:
+            suffix = f" | {sdesc}" if sdesc else ""
+            lines.append(f"ksampler = {alias}:{nid}{suffix}")
+    else:
+        lines.append("ksampler =")
+    lines.append("")
+
+    if lora_entries:
+        for route_key, nid, ldesc in lora_entries:
+            suffix = f" | {ldesc}" if ldesc else ""
+            lines.append(f"lora = {route_key}:{nid}{suffix}")
+    else:
+        lines.append("lora =")
+    lines.append("")
+
+    lines.append(f"load_image_node_id = {', '.join(load_image_ids)}")
+    lines.append("")
+
+    prefix = "" if include_loaders else "# "
+    if load_model:
+        for m in load_model:
+            lines.append(f"{prefix}load_model = {m['node_id']}:{m['value']}")
+    else:
+        lines.append("# load_model =")
+    if load_clip:
+        for cl in load_clip:
+            lines.append(f"{prefix}load_clip = {cl['node_id']}:{' | '.join(cl['values'])}")
+    else:
+        lines.append("# load_clip =")
+    if load_vae:
+        for v in load_vae:
+            lines.append(f"{prefix}load_vae = {v['node_id']}:{v['value']}")
+    else:
+        lines.append("# load_vae =")
+
+    lines.append("=== end ===")
+    return "\n".join(lines)
+
+
+def _copy_to_clipboard(text: str) -> bool:
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["clip"], input=text.encode("utf-16le"), check=True)
+            return True
+        except Exception:
+            return False
+    for cmd in (["pbcopy"], ["xclip", "-selection", "clipboard"]):
+        try:
+            subprocess.run(cmd, input=text.encode("utf-8"), check=True)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def _prompt_multi_choice(
+    prompt_candidates: List[Tuple[str, str, str]],
+    msg: Dict[str, str],
+    default_indices: List[int],
+) -> List[str]:
+    if not prompt_candidates:
+        print(msg["none_detected"])
+        raw = input(msg["pick_multi_hint"].format(default="0")).strip()
+        if not raw or raw == "0":
+            return []
+        return [x.strip() for x in raw.split(",") if x.strip()]
+
+    for idx, (nid, cls, key) in enumerate(prompt_candidates, start=1):
+        print(f"  [{idx}] #{nid} ({cls}.{key})")
+    default_str = ",".join(str(i) for i in default_indices) if default_indices else "0"
+    raw = input(msg["pick_multi_hint"].format(default=default_str)).strip()
+    if not raw:
+        chosen = default_indices
+        return [f"{prompt_candidates[i - 1][0]}.{prompt_candidates[i - 1][2]}" for i in chosen]
+    if raw == "0":
+        return []
+    out: List[str] = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if tok.isdigit() and 1 <= int(tok) <= len(prompt_candidates):
+            nid, _, key = prompt_candidates[int(tok) - 1]
+            out.append(f"{nid}.{key}")
+        else:
+            out.append(tok)
+    return out
+
+
+def _prompt_node_choice(
+    items: List[Dict[str, str]],
+    msg: Dict[str, str],
+    multi: bool = False,
+    default_first: bool = True,
+) -> List[str]:
+    if not items:
+        print(msg["none_detected"])
+        hint_key = "pick_multi_hint" if multi else "pick_single_hint"
+        raw = input(msg[hint_key].format(default="0")).strip()
+        if not raw or raw == "0":
+            return []
+        return [x.strip() for x in raw.split(",") if x.strip()] if multi else [raw]
+
+    for idx, it in enumerate(items, start=1):
+        print(f"  [{idx}] #{it['node_id']} ({it['class_type']})")
+    default_str = "1" if default_first else "0"
+    hint_key = "pick_multi_hint" if multi else "pick_single_hint"
+    raw = input(msg[hint_key].format(default=default_str)).strip()
+    if not raw:
+        return [items[0]["node_id"]] if default_first else []
+    if raw == "0":
+        return []
+    if multi:
+        out = []
+        for tok in raw.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if tok.isdigit() and 1 <= int(tok) <= len(items):
+                out.append(items[int(tok) - 1]["node_id"])
+            else:
+                out.append(tok)
+        return out
+    if raw.isdigit() and 1 <= int(raw) <= len(items):
+        return [items[int(raw) - 1]["node_id"]]
+    return [raw]
+
+
+def _pick_lora_route(
+    item: Dict[str, str],
+    folders: List[str],
+    base_models: List[str],
+    msg: Dict[str, str],
+) -> Optional[Tuple[str, str, str]]:
+    print(msg["lora_node_info"].format(nid=item["node_id"], cls=item["class_type"]))
+    if item["upstream_model"]:
+        print(msg["lora_upstream"].format(model=item["upstream_model"]))
+    if item["lora_folder"]:
+        print(msg["lora_existing"].format(folder=item["lora_folder"]))
+
+    options: List[Tuple[str, str]] = []
+    seen = set()
+    if item["lora_folder"]:
+        options.append((item["lora_folder"], item["lora_folder"] + msg["lora_opt_existing_tag"]))
+        seen.add(item["lora_folder"].lower())
+    for f in folders:
+        if f.lower() not in seen:
+            options.append((f, f + msg["lora_opt_folder_tag"]))
+            seen.add(f.lower())
+    for bm in base_models:
+        if bm.lower() not in seen:
+            options.append((bm, bm + msg["lora_opt_base_tag"]))
+            seen.add(bm.lower())
+
+    print(f"  [0] {msg['lora_opt_skip']}")
+    for idx, (_val, label) in enumerate(options, start=1):
+        print(f"  [{idx}] {label}")
+    wild_idx = len(options) + 1
+    print(f"  [{wild_idx}] {msg['lora_opt_wild']}")
+
+    default_choice = "1" if item["lora_folder"] else "0"
+    raw = input(msg["ask_lora_choice"].format(default=default_choice)).strip()
+    if not raw:
+        raw = default_choice
+    if raw == "0":
+        return None
+    if raw.isdigit():
+        num = int(raw)
+        if 1 <= num <= len(options):
+            route_key = options[num - 1][0]
+        elif num == wild_idx:
+            route_key = "*"
+        else:
+            route_key = raw
+    else:
+        route_key = strip_wrapping_quotes(raw)
+
+    ldesc = input(msg["ask_lora_desc"]).strip()
+    return (route_key, item["node_id"], ldesc)
+
+
+def run_interactive(lang: str = "en") -> int:
+    msg = TEXT_ZH if lang == "zh" else TEXT_EN
+    workspace_dir = Path(__file__).resolve().parent.parent / "workspace"
+    workspace_dir.mkdir(parents=True, exist_ok=True)
+
+    print("=" * 60)
+    print(f"  {msg['banner']}")
+    print("=" * 60)
+    print()
+
+    lora_dir_raw = strip_wrapping_quotes(input(msg["ask_lora_dir"]))
+    folders: List[str] = []
+    base_models: List[str] = []
+    if lora_dir_raw:
+        ldir = Path(lora_dir_raw)
+        if ldir.is_dir():
+            folders, base_models = scan_lora_directory(ldir)
+            print(msg["info_lora_scan"].format(folders=len(folders), bases=len(base_models)))
+        else:
+            print(msg["warn_lora_dir_missing"].format(path=ldir))
+
+    while True:
+        print()
+        wf_raw = strip_wrapping_quotes(input(msg["ask_wf_json"]))
+        if not wf_raw:
+            continue
+        wf_path = Path(wf_raw)
+        if not wf_path.is_file():
+            print(msg["err_file_missing"].format(path=wf_path))
+            continue
+        try:
+            wf_data = json.loads(wf_path.read_text(encoding="utf-8"))
+        except Exception as e:
+            print(msg["err_bad_json"].format(err=e))
+            continue
+
+        if isinstance(wf_data, dict) and isinstance(wf_data.get("nodes"), list) and isinstance(wf_data.get("links"), list):
+            print(msg["err_not_api"])
+            continue
+        if not is_api_workflow(wf_data):
+            print(msg["err_empty_wf"])
+            continue
+
+        c = scan_workflow(wf_data)
+
+        prof_name_raw = input(msg["ask_profile_name"].format(default="default")).strip()
+        prof_name = sanitize_profile_name(prof_name_raw or "default")
+        desc = input(msg["ask_desc"].format(default=msg["default_desc"])).strip() or msg["default_desc"]
+        default_container = f"/workflows/{wf_path.name}"
+        container_path = strip_wrapping_quotes(
+            input(msg["ask_container_path"].format(default=default_container))
+        ) or default_container
+
+        print(msg["hdr_pos"])
+        all_prompts = c["positive"] + c["negative"] + c["other_prompts"]
+        pos_defaults = [1] if c["positive"] else []
+        pos_entries = _prompt_multi_choice(all_prompts, msg, pos_defaults)
+
+        print(msg["hdr_neg"])
+        neg_pool = c["negative"] + c["other_prompts"] + c["positive"]
+        neg_defaults = [1] if c["negative"] else []
+        neg_entries = _prompt_multi_choice(neg_pool, msg, neg_defaults)
+
+        print(msg["hdr_latent"])
+        lat_pick = _prompt_node_choice(c["latents"], msg, multi=False, default_first=bool(c["latents"]))
+        latent_id = lat_pick[0] if lat_pick else ""
+
+        print(msg["hdr_output"])
+        output_ids = _prompt_node_choice(c["outputs"], msg, multi=True, default_first=bool(c["outputs"]))
+
+        print(msg["hdr_sampler"])
+        sampler_entries: List[Tuple[str, str, str]] = []
+        if c["samplers"]:
+            for idx, sm in enumerate(c["samplers"]):
+                default_alias = "base" if idx == 0 else f"stage{idx + 1}"
+                alias = input(msg["pick_stage_alias"].format(nid=sm["node_id"], cls=sm["class_type"], default=default_alias)).strip() or default_alias
+                sdesc = input(msg["pick_stage_desc"].format(nid=sm["node_id"])).strip()
+                sampler_entries.append((alias, sm["node_id"], sdesc))
+        else:
+            print(msg["none_detected"])
+
+        print(msg["hdr_lora"])
+        lora_entries: List[Tuple[str, str, str]] = []
+        if c["loras"]:
+            for item in c["loras"]:
+                picked = _pick_lora_route(item, folders, base_models, msg)
+                if picked:
+                    lora_entries.append(picked)
+        else:
+            print(msg["none_detected"])
+
+        print(msg["hdr_load_image"])
+        load_image_ids = _prompt_node_choice(c["load_images"], msg, multi=True, default_first=False)
+
+        include_loaders = False
+        if c["load_model"] or c["load_clip"] or c["load_vae"]:
+            print(msg["hdr_loaders"])
+            ans = input(msg["ask_include_loaders"]).strip().lower()
+            include_loaders = ans in ("y", "yes")
+
+        block = build_profile_block(
+            profile_name=prof_name,
+            desc=desc,
+            workflow_path=container_path,
+            positive_entries=pos_entries,
+            negative_entries=neg_entries,
+            latent_id=latent_id,
+            output_ids=output_ids,
+            sampler_entries=sampler_entries,
+            lora_entries=lora_entries,
+            load_image_ids=load_image_ids,
+            load_model=c["load_model"],
+            load_clip=c["load_clip"],
+            load_vae=c["load_vae"],
+            include_loaders=include_loaders,
+        )
+
+        print(msg["done_hdr"])
+        print(block)
+        print(msg["done_ftr"])
+
+        out_file = workspace_dir / f"{prof_name}.profile.txt"
+        out_file.write_text(block + "\n", encoding="utf-8")
+        print(msg["saved_to"].format(path=out_file))
+
+        copy_ans = input(msg["ask_copy"]).strip().lower()
+        if copy_ans in ("", "y", "yes"):
+            if _copy_to_clipboard(block):
+                print(msg["copied_ok"])
+            else:
+                print(msg["copy_skipped"])
+
+        again = input(msg["ask_another"]).strip().lower()
+        if again not in ("y", "yes"):
+            break
+
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Interactive ComfyUI WORKFLOW_PROFILES wizard")
+    parser.add_argument("--lang", choices=("en", "zh"), default="en", help="UI language")
+    args = parser.parse_args()
+    try:
+        return run_interactive(lang=args.lang)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

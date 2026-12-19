@@ -167,7 +167,9 @@ The filter checks `num_ctx` in the active request and model settings. If your Op
 
 ### Step 4: Configure `WORKFLOW_PROFILES` (Must-do)
 
-> **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` JSON for you.
+> **Prefer AI Auto-Setup?** If you don't want to map node IDs manually, pass your API-format workflow `.json` (exported from [step 1 below](#1-show-node-ids-on-canvas--export-api-format-workflow)) along with **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** to any AI coding assistant (Codex, Claude Code, Cursor, etc.) and ask it to generate your `WORKFLOW_PROFILES` config for you.
+>
+> **Prefer a Local Double-Click Wizard?** Run [`workflow_profile_wizard/workflow_profile_wizard_en.bat`](workflow_profile_wizard/workflow_profile_wizard_en.bat) (Chinese: [`workflow_profile_wizard_zh.bat`](workflow_profile_wizard/workflow_profile_wizard_zh.bat)), drag in your API workflow `.json` (and optionally your `models/loras` folder), pick candidates from numbered menus (showing each LoRA node's upstream base model), and paste the generated `=== start ===` / `=== end ===` block straight into Valves.
 
 When you first import `comfyui_image_generator.py`, `WORKFLOW_PROFILES` in its Settings comes pre-filled with a **blank INI template** (no JSON braces or quotes needed). **Fill in at least `workflow_path` and `positive_node_id_and_key` before generating images.** Legacy JSON format starting with `{` is also still fully supported.
 

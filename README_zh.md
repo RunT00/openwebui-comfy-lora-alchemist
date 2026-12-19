@@ -167,7 +167,9 @@ services:
 
 ### 第四步：填写 `WORKFLOW_PROFILES`（必须做）
 
-> **AI 自动生成配置**：如果你不想自己找节点、改 JSON，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
+> **AI 自动生成配置**：如果你不想自己找节点、改配置，只需把[下面第 1 步](#1-开启节点-id-显示并导出-api-格式工作流)导出的 API 格式工作流 `.json` 文件和本仓库的 **[`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md)** 一起丢给任意 AI 编程助手（如 Codex、Claude Code、Cursor），让它直接帮你生成 `WORKFLOW_PROFILES` 配置即可。
+>
+> **本地双击向导（推荐新手）**：也可以直接双击 [`workflow_profile_wizard/workflow_profile_wizard_zh.bat`](workflow_profile_wizard/workflow_profile_wizard_zh.bat)（英文版：[`workflow_profile_wizard_en.bat`](workflow_profile_wizard/workflow_profile_wizard_en.bat)），拖入导出的 API 工作流 `.json`（可选再拖入 `models/loras` 目录），向导会自动反推每个 LoRA 节点上游连接的底模并列出编号菜单供你点选，生成后一键复制到剪贴板粘贴进 Valves 即可。
 
 刚导入 `comfyui_image_generator.py` 时，设置里的 `WORKFLOW_PROFILES` 默认自带一份**挖空 INI 模板**（不需要写 JSON 引号或花括号），**至少填好 `workflow_path` 和 `positive_node_id_and_key` 才能生图**。同时 100% 向后兼容以 `{` 开头的旧版 JSON 格式。
 

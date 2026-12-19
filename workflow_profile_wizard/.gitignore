@@ -1,0 +1,11 @@
+# Local wizard outputs and temporary state
+workspace/
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+
+# Python bytecode and caches
+__pycache__/
+*.pyc
+*.py[cod]
