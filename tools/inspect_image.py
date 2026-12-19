@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Review generated images for anatomy, cross-limb grafting, disconnected hands, POV contradictions, melting, and prop defects using original-resolution topology tracing.
 required_open_webui_version: 0.4.0
 requirements: requests,Pillow,pydantic
-version: 1.2.0
+version: 1.3.0
 license: MIT
 """
 
@@ -161,9 +161,9 @@ class Tools:
 
     def _build_prompts(self, criteria: str, strictness: str) -> Tuple[str, str]:
         topology_rules = (
-            "Topology & POV checks (CRITICAL across all modes — never assume continuity):\n"
-            "- Cross-limb grafting / limb-type swap: a thigh or knee transitioning continuously into a wrist, forearm, or hand; a hand growing from a leg; a foot attached to an arm; or a lower leg/shin ending as a hand.\n"
-            "- Disconnected / phantom off-frame hands: a hand entering directly from a frame edge with no visible, anatomically plausible path back to the subject's own visible shoulder/upper arm (especially when it reads like a second person's hand or conflicts with single-person criteria).\n"
+            "Topology & POV checks (CRITICAL across all modes — never assume continuity, and never stop at the first defect):\n"
+            "- Cross-limb grafting / limb-type swap `(c)`: a thigh or knee transitioning continuously into a wrist, forearm, or hand without a clear background gap, clothing edge, or shadow boundary; a hand growing from a leg; a foot attached to an arm; or a lower leg/shin ending as a hand. ALWAYS check for `(c)` against adjacent legs/knees BEFORE concluding a wrist merely exits the frame `(b)`.\n"
+            "- Disconnected / phantom off-frame hands `(b)`: a hand entering directly from a frame edge when the subject's own shoulders are visible inside the frame yet unconnected, OR entering from an implausible side/height contradicting the subject's pose. (Exception: in a true downward self-POV where shoulders are naturally behind the camera/out of frame, forearms entering cleanly from the bottom or lower-side edges with clear separation from the legs are NOT disconnected defects.)\n"
             "- Lower-limb direction / attachment mismatch: a visible foot or toes that do not align with the direction of the shin entering from above, an ambiguous/swapped foot, or extra overlapping toe-like stubs fused near a foot or hand boundary.\n"
             "- POV / camera-orientation contradiction: when `criteria` requests a first-person self-POV (looking down at one's own body), a front-facing third-person chest/neck/shoulders view combined with foreground hands entering from the bottom or side edges as if belonging to the viewer is a critical failure.\n"
         )
@@ -213,26 +213,27 @@ class Tools:
             )
 
         system_prompt = (
-            "You are a skeptical AI art quality inspector. NEVER assume anatomical continuity from human priors — verify every limb connection strictly from visible pixels.\n"
+            "You are a skeptical, exhaustive AI art quality inspector. NEVER assume anatomical continuity from human priors — verify every limb connection strictly from visible pixels.\n"
             "Do NOT rationalize away wrong limb attachment, off-frame hands, or wrong camera POV just because skin texture, lighting, or finger counts look convincing.\n"
+            "Exhaustive scan rule: NEVER stop inspecting after finding the first defect. Complete EVERY check in `region_checks` thoroughly and report ALL distinct issues you notice — including multiple co-occurring defects on the same limb (e.g., BOTH `(b)` and `(c)`). Put any borderline, low-confidence, or questionable anomaly you notice into `suspected_issues` instead of silently dropping it.\n"
             "Distinguish intentional photographic shallow depth-of-field (bokeh) on the background from abnormal generative blur, smearing, or melting on the main subject's limbs, joints, hands, or face.\n"
             "Normal muscle shadows, natural joint creases, and clothing seams are not defects.\n\n"
             f"{topology_rules}\n"
             f"{policy_block}"
-            "3. Consistency rule: If `camera_pov_check` reports a POV mismatch against `criteria`, OR `limb_origin_trace` classifies ANY hand as `(b)` (disconnected off-frame/phantom hand) or `(c)` (cross-limb grafting such as leg→hand), OR `lower_limb_check` finds a shin-to-foot mismatch / extra toe stub / leg→hand transition, OR ANY other `region_checks` entry notes a defect meeting the `critical_defects` criteria above, you MUST list that specific defect in `critical_defects`. Never describe a grafted, disconnected, twisted, fused, melted, or abnormally blurred limb in `region_checks` and leave `critical_defects` empty or downgrade it to `minor_flaws`.\n"
-            "4. For `prompt_suggestion`, give a minimal English edit to only the camera/POV, pose, limb, or prop phrase that likely caused the critical defect. Do not add generic filler such as `clear anatomy`, `natural limbs`, `anatomically correct`, `detailed hands`, or `slim`."
+            "3. Consistency rule: If `camera_pov_check` reports a POV mismatch against `criteria`, OR `limb_origin_trace` classifies ANY hand with `(c)` (cross-limb grafting such as leg→hand) or invalid `(b)` (disconnected off-frame/phantom hand per the rule above), OR `lower_limb_check` finds a shin-to-foot mismatch / extra toe stub / leg→hand transition, OR ANY other `region_checks` entry notes a defect meeting the `critical_defects` criteria above, you MUST list EVERY such defect separately in `critical_defects`. Never collapse multiple defects into one or stop early, and never downgrade a clearly grafted, disconnected, twisted, fused, melted, or abnormally blurred limb into `minor_flaws`.\n"
+            "4. For `prompt_suggestion`, give a minimal English edit addressing the critical defects (camera/POV, pose, limb, or prop phrase only). Do not add generic filler such as `clear anatomy`, `natural limbs`, `anatomically correct`, `detailed hands`, or `slim`."
         )
 
         user_prompt = (
             f"Inspect the image against these criteria: {criteria}\n\n"
-            "Follow these steps strictly in order (pixel evidence first, verdict last — do NOT guess hidden connections):\n"
+            "Follow these steps strictly in order (pixel evidence first, exhaustive list of ALL defects and doubts before finishing — do NOT stop at the first problem found):\n"
             "1. Summarize subject match, framing, lighting, and overall proportions in `overall_check`.\n"
-            "2. Fill `region_checks` using concrete pixel observations:\n"
+            "2. Fill ALL fields in `region_checks` using concrete pixel observations:\n"
             "   - `camera_pov_check`: Is the torso/neck/shoulders seen looking DOWN from the subject's own eye level (self-POV), or facing straight toward a third-person camera? Compare explicitly against `criteria`.\n"
-            "   - `limb_origin_trace`: For EACH visible hand separately, trace backward from hand -> wrist -> forearm and classify its visible origin as `(a)` continuously connected to a visible shoulder/upper arm, `(b)` entering straight from a frame edge with no visible connection to the subject's shoulders, or `(c)` attached to / emerging continuously from a leg, knee, or torso (cross-limb grafting). Do NOT write generic 'smooth' or 'ok' without stating `(a)`, `(b)`, or `(c)` and the exact side/edge.\n"
-            "   - `lower_limb_check`: Trace EACH thigh -> knee -> shin -> ankle -> foot path explicitly. Note if a thigh/knee flows into a forearm/hand instead of a shin/foot, if a visible foot/toes point differently from the shin entering above, or if extra overlapping toe-like stubs appear.\n"
+            "   - `limb_origin_trace`: For EACH visible hand separately, trace backward from hand -> wrist -> forearm. FIRST check whether the wrist/forearm shares continuous skin or silhouette with an adjacent thigh/knee without a clear gap/shadow seam (`(c)` cross-limb grafting). THEN check whether it connects to a visible shoulder (`(a)`) or exits a frame edge without a valid visible shoulder path (`(b)`). Combined labels such as `(b)+(c)` are explicitly allowed and encouraged when both apply — do NOT stop at `(b)` before ruling out `(c)`!\n"
+            "   - `lower_limb_check`: Trace EACH thigh -> knee -> shin -> ankle -> foot path explicitly. Check whether a thigh/knee folds back into a forearm/hand near any frame edge instead of continuing as a shin/foot, whether a visible foot/toes align with the shin entering above, and whether any extra overlapping toe-like stubs appear.\n"
             "   - Check the remaining fields (`head_and_face`, `hands_and_fingers`, `torso_and_hips`, `props_reflections_and_fusion`), explicitly noting twisting, fusion, smearing, or abnormal blur.\n"
-            "3. Map every defect found in `region_checks` into `critical_defects` or `minor_flaws` following the active strictness mode and consistency rule. Use `[]` only when no defects exist.\n"
+            "3. List EVERY confirmed defect separately in `critical_defects` or `minor_flaws` following the active strictness mode and consistency rule. Put ALL uncertain/borderline doubts or extra suspicions (anything that feels 'off' even if you are not 100% certain) in `suspected_issues` so nothing is left unsaid. Use `[]` only when a list is truly empty.\n"
             "4. Provide a minimal English edit in `prompt_suggestion` only when `critical_defects` is non-empty.\n\n"
             "Return valid JSON only, with no Markdown fences or extra text outside the JSON object:\n"
             "{\n"
@@ -240,8 +241,8 @@ class Tools:
             '  "overall_check": "Brief assessment of subject match, framing, lighting, and overall proportions",\n'
             '  "region_checks": {\n'
             '    "camera_pov_check": "Objective description of torso/neck/shoulder camera angle (downward self-POV vs front-facing third-person) and whether it matches criteria",\n'
-            '    "limb_origin_trace": "Per-hand backward trace (hand -> wrist -> forearm -> origin classified as (a) visible shoulder, (b) disconnected frame edge, or (c) leg/knee/torso graft)",\n'
-            '    "lower_limb_check": "Per-leg path (thigh -> knee -> shin -> ankle -> foot), shin-to-foot alignment, extra/overlapping toes, and any leg-to-hand transition",\n'
+            '    "limb_origin_trace": "Per-hand backward trace: FIRST check (c) shared-skin/contour leg/knee/torso graft, THEN (a) visible shoulder or (b) disconnected frame edge; allow combined tags like (b)+(c)",\n'
+            '    "lower_limb_check": "Per-leg path (thigh -> knee -> shin -> ankle -> foot), edge fold-back/leg-to-hand check, shin-to-foot alignment, and extra/overlapping toes",\n'
             '    "head_and_face": "Eyes, pupils, mouth, symmetry, facial blur or distortion",\n'
             '    "hands_and_fingers": "Left and right hand visibility, finger count, handedness/thumb side, merging, blur, wrist joints",\n'
             '    "torso_and_hips": "Waist/hip/ribcage proportions, spine twist, body-clothing boundaries",\n'
@@ -249,6 +250,7 @@ class Tools:
             "  },\n"
             '  "critical_defects": [],\n'
             '  "minor_flaws": [],\n'
+            '  "suspected_issues": [],\n'
             '  "prompt_suggestion": ""\n'
             "}"
         )
@@ -407,6 +409,7 @@ class Tools:
 
         critical = self._clean_list(parsed.get("critical_defects"))
         minor = self._clean_list(parsed.get("minor_flaws"))
+        suspected = self._clean_list(parsed.get("suspected_issues"))
         suggestion = str(parsed.get("prompt_suggestion", "")).strip()
         region_checks = parsed.get("region_checks")
         if not isinstance(region_checks, dict):
@@ -434,12 +437,12 @@ class Tools:
         elif retry_limit_reached and len(critical) > 0:
             action_msg = (
                 "The inspection limit for this turn has been reached (at most one regeneration). Do not call any more image generation or inspection tools. "
-                "Stop tool calls and briefly tell the user that the current image is ready; the original and retry are available in the interface for comparison."
+                "Stop tool calls and briefly tell the user that the current image is ready; summarize the reported critical defects and any `suspected_issues` briefly."
             )
         else:
             action_msg = (
                 "Inspection passed: no critical anatomy, distortion, melting, or prop defects were found under the active strictness mode. Do not regenerate. "
-                "Stop tool calls and briefly confirm completion to the user; mention any minor flaws in passing."
+                "Stop tool calls and briefly confirm completion to the user; mention any `minor_flaws` or `suspected_issues` in passing."
             )
 
         result = {
@@ -452,6 +455,7 @@ class Tools:
             "region_checks": region_checks,
             "critical_defects": critical,
             "minor_flaws": minor,
+            "suspected_issues": suspected,
             "prompt_suggestion": suggestion if should_regen else "",
             "action_instruction": action_msg,
         }
