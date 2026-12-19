@@ -78,7 +78,11 @@ TEXT_EN = {
     "hdr_sampler": "\n--- KSampler Node(s) ---",
     "hdr_lora": "\n--- LoRA Loader Node(s) ---",
     "hdr_load_image": "\n--- Reference LoadImage Node (optional; blank for txt2img) ---",
-    "hdr_loaders": "\n--- Optional Model Loader Overrides ---",
+    "hdr_loaders": "\n--- Optional Model Weight Overrides (usually leave off) ---",
+    "hint_loaders": (
+        "  - N (default): Use whatever model / CLIP / VAE is already saved in your workflow JSON (lines stay commented out with '#').\n"
+        "  - y: Write active load_model / load_clip / load_vae lines so Open WebUI overrides those weights from Valves."
+    ),
     "none_detected": "  (None auto-detected)",
     "pick_multi_hint": "Enter number(s) separated by commas, '0' for none, or manual '<id>.<key>' [{default}]: ",
     "pick_single_hint": "Enter number, '0' for none, or manual node ID [{default}]: ",
@@ -101,7 +105,7 @@ TEXT_EN = {
     "confirm_lora_wild": "  [Confirm] '*' routes ALL LoRAs to node #{nid}, even wrong base models. Are you sure? [y/N]: ",
     "confirm_lora_unknown": "  [Confirm] '{key}' was not found in scanned folders/base_models. Keep it anyway? [y/N]: ",
     "ask_lora_desc": "  Optional label/note for this node shown as '| note' in config (e.g. high-noise) [{default}] (Enter to skip/keep, 'b' back): ",
-    "ask_include_loaders": "Uncomment detected load_model / load_clip / load_vae overrides? [{default}] (y/N, 'b' to go back): ",
+    "ask_include_loaders": "Enable model weight overrides in Valves? [{default}] ('b' to go back): ",
     "done_hdr": "\n================ Generated Profile Block ================",
     "done_ftr": "=========================================================",
     "ask_save_confirm": "Save this block to file? [Y/n] ('b' to go back and edit): ",
@@ -149,7 +153,11 @@ TEXT_ZH = {
     "hdr_sampler": "\n--- 采样器 KSampler 节点 ---",
     "hdr_lora": "\n--- LoRA 加载节点（防选错底模关键步骤） ---",
     "hdr_load_image": "\n--- 参考图 LoadImage 节点（文生图留空） ---",
-    "hdr_loaders": "\n--- 可选模型权重路径覆盖 ---",
+    "hdr_loaders": "\n--- 可选模型权重路径覆盖（一般选 N 即可）---",
+    "hint_loaders": (
+        "  - 选 N（默认）：直接沿用你 ComfyUI 工作流 JSON 里已经选好的底模 / CLIP / VAE（配置行保持 '#' 注释）。\n"
+        "  - 选 y：启用 load_model / load_clip / load_vae 覆盖项，以后每次生图都会强行用 Open WebUI 配置里的路径替换工作流模型。"
+    ),
     "none_detected": "  （未自动检测到候选节点）",
     "pick_multi_hint": "输入编号（逗号分隔）、0 表示不选，或直接填 '<id>.<key>' [{default}]: ",
     "pick_single_hint": "输入编号、0 表示不选，或直接填节点 ID [{default}]: ",
@@ -172,7 +180,7 @@ TEXT_ZH = {
     "confirm_lora_wild": "  [二次确认] '*' 会把所有底模的 LoRA 都路由到节点 #{nid}，确定继续？[y/N]: ",
     "confirm_lora_unknown": "  [二次确认] 未在扫描结果中找到 '{key}'（可能是拼写错误），确定使用？[y/N]: ",
     "ask_lora_desc": "  可选节点备注（写在配置 '| 备注' 后，供人与模型区分多节点，如 高噪/低噪）[{default}]（回车跳过/保留，'b' 回退）: ",
-    "ask_include_loaders": "是否取消注释自动检测到的 load_model / load_clip / load_vae 覆盖项？[{default}]（y/N，输入 'b' 回退）: ",
+    "ask_include_loaders": "是否启用模型权重路径覆盖？[{default}]（输入 'b' 回退）: ",
     "done_hdr": "\n================ 已生成配置块 ================",
     "done_ftr": "==============================================",
     "ask_save_confirm": "是否确认保存此配置块？[Y/n]（输入 'b' 可回退修改）: ",
@@ -1172,6 +1180,7 @@ def run_interactive(lang: str = "en") -> int:
                         step_idx += 1
                         continue
                     print(msg["hdr_loaders"])
+                    print(msg["hint_loaders"])
                     default_yn = "Y/n" if state.get("include_loaders") else "y/N"
                     ans = _ask(msg["ask_include_loaders"].format(default=default_yn)).strip().lower()
                     if not ans:
