@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.4.0
+version: 2.4.1
 license: MIT
 """
 
@@ -3894,7 +3894,7 @@ class Tools:
         if has_llm_size and arg_w is not None and arg_h is not None:
             if not has_global_res and mp_valve is not None:
                 dyn_w, dyn_h = self._rescale_to_megapixel(arg_w, arg_h, mp_valve)
-                dyn_source = f"megapixel:{mp_valve}MP"
+                dyn_source = f"megapixel:{mp_valve}MP(llm)"
             else:
                 dyn_w = self._align_dim_16(arg_w, 64)
                 dyn_h = self._align_dim_16(arg_h, 64)
@@ -3919,7 +3919,9 @@ class Tools:
             dyn_w, dyn_h = self._rescale_to_megapixel(
                 self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT, mp_valve
             )
-            dyn_source = f"megapixel:{mp_valve}MP"
+            dyn_source = (
+                f"megapixel:{mp_valve}MP(fallback:{self._DEFAULT_BASE_WIDTH}x{self._DEFAULT_BASE_HEIGHT})"
+            )
         else:
             keep_workflow_default = True
             dyn_w, dyn_h = self._DEFAULT_BASE_WIDTH, self._DEFAULT_BASE_HEIGHT
@@ -4493,9 +4495,23 @@ class Tools:
                 )
 
             sorted_categories = dict(sorted(available_categories.items()))
+            res_policy = self._build_resolution_policy_info()
+            next_step_text = (
+                "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary`. "
+                "2) You may optionally call `get_lora_details(lora_names=[...])` to inspect exact trigger words, or pass `selected_loras` directly to `generate_image_with_loras` "
+                "(missing trigger words and recommended weights from the index are injected automatically)."
+            )
+            if res_policy.get("mode") == "megapixel":
+                mp_hint = res_policy.get("megapixel")
+                next_step_text += (
+                    f" 3) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height` "
+                    "matching the scene's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
+                    "the tool rescales them to the target MP automatically."
+                )
             payload: Dict[str, Any] = {
                 "mode": "indexed_catalog",
                 "active_workflow": wf_name,
+                "resolution_policy": res_policy,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
                 "nsfw_enabled": bool(self.valves.ENABLE_NSFW_LORAS),
@@ -4503,11 +4519,7 @@ class Tools:
                 "priority_workflow_loras": priority_list,
                 "other_available_count": other_count,
                 "other_available_loras": grouped_catalog,
-                "next_step": (
-                    "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary`. "
-                    "2) You may optionally call `get_lora_details(lora_names=[...])` to inspect exact trigger words, or pass `selected_loras` directly to `generate_image_with_loras` "
-                    "(missing trigger words and recommended weights from the index are injected automatically)."
-                ),
+                "next_step": next_step_text,
             }
             if categories_meta:
                 bare_cats = {
@@ -4579,20 +4591,30 @@ class Tools:
                     }
                 )
 
+            res_policy = self._build_resolution_policy_info()
+            next_step_text = (
+                "1) If using only priority_workflow_loras, whose trigger words are included, call generate_image_with_loras directly. "
+                "2) Before using additional LoRAs from other_available_directory_tree, call get_lora_details(lora_names=[...]) to retrieve their trigger words and recommended strengths. "
+                "3) Pass the same workflow_name to generate_image_with_loras."
+            )
+            if res_policy.get("mode") == "megapixel":
+                mp_hint = res_policy.get("megapixel")
+                next_step_text += (
+                    f" 4) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height` "
+                    "matching the scene's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
+                    "the tool rescales them to the target MP automatically."
+                )
             payload = {
                 "mode": "fallback_raw_list",
                 "note": "pairing_catalog.json was not found; showing raw ComfyUI directory entries. Run lora_organizer to unlock distilled summaries, NSFW filtering, and automatic trigger word injection.",
                 "active_workflow": wf_name,
+                "resolution_policy": res_policy,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
                 "priority_workflow_loras": priority_list,
                 "other_available_count": other_count,
                 "other_available_directory_tree": grouped_tree,
-                "next_step": (
-                    "1) If using only priority_workflow_loras, whose trigger words are included, call generate_image_with_loras directly. "
-                    "2) Before using additional LoRAs from other_available_directory_tree, call get_lora_details(lora_names=[...]) to retrieve their trigger words and recommended strengths. "
-                    "3) Pass the same workflow_name to generate_image_with_loras."
-                ),
+                "next_step": next_step_text,
             }
 
         sampler_info = {}
@@ -4609,7 +4631,6 @@ class Tools:
             except Exception:
                 pass
         payload["sampler_tuning_info"] = sampler_info
-        payload["resolution_policy"] = self._build_resolution_policy_info()
         if configured_loaders:
             payload["configured_model_loaders"] = configured_loaders
         if configured_switches_cfg:
@@ -5117,12 +5138,24 @@ class Tools:
             except Exception:
                 pass
 
+        res_policy = self._build_resolution_policy_info()
+        recipe_next_step = (
+            "Call `generate_image_with_loras` and pass `selected_loras_for_generate_image` unchanged as `selected_loras` "
+            "(preserve each exact strength unless the user asks to change it). Include `all_trigger_words` in the English prompt."
+        )
+        if res_policy.get("mode") == "megapixel":
+            mp_hint = res_policy.get("megapixel")
+            recipe_next_step += (
+                f" REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height` "
+                "matching the scene's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
+                "the tool rescales them to the target MP automatically."
+            )
         result_payload: Dict[str, Any] = {
             "source_file": source_filename,
             "recipe_title": recipe_data.get("title", source_filename),
             "base_model": recipe_data.get("base_model", ""),
             "active_workflow": wf_name,
-            "resolution_policy": self._build_resolution_policy_info(),
+            "resolution_policy": res_policy,
             "selected_loras_for_generate_image": selected_loras_for_gen,
             "detailed_loras": detailed_items,
             "all_trigger_words": list(dict.fromkeys(all_triggers)),
@@ -5137,10 +5170,7 @@ class Tools:
                 "cfg_scale": gen_params.get("cfg_scale"),
                 "seed": gen_params.get("seed"),
             },
-            "next_step": (
-                "Call `generate_image_with_loras` and pass `selected_loras_for_generate_image` unchanged as `selected_loras` "
-                "(preserve each exact strength unless the user asks to change it). Include `all_trigger_words` in the English prompt."
-            ),
+            "next_step": recipe_next_step,
         }
         if unmatched_items:
             result_payload["warning_unmatched_loras"] = unmatched_items
@@ -5181,8 +5211,8 @@ class Tools:
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
         Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
         :param prompt: Positive image prompt, including trigger words for all active LoRAs. When the user supplies a finished prompt or asks to use their prompt directly without rewriting, set verbatim=True and copy the positive prompt word-for-word (preserving exact English casing, punctuation, newlines, and weight syntax like (xxx:1.2) or [a:b:0.5]). When the user's input contains labeled positive/negative sections (e.g. Positive:/Negative:, 正向：/负向：, Prompt:/Neg:, Negative prompt:, or clearly separated prompt blocks), strip only the section labels and pass positive and negative parts separately into prompt and negative_prompt without mixing them.
-        :param width: Optional base image width in pixels (aligned to multiples of 16). Always pass BOTH width and height together or omit both. Leave omitted (None) by default so Valves.RESOLUTION, Valves.MEGAPIXEL / Valves.ASPECT_RATIO, or workflow defaults apply. Pass both when the user explicitly requests a resolution/aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
-        :param height: Optional base image height in pixels (aligned to multiples of 16). Always pass BOTH width and height together or omit both. Leave omitted (None) by default so Valves.RESOLUTION, Valves.MEGAPIXEL / Valves.ASPECT_RATIO, or workflow defaults apply. Pass both when the user explicitly requests a resolution/aspect ratio, OR when resolution_policy.mode is 'megapixel' to pick the best aspect ratio (the tool rescales to target MP automatically).
+        :param width: Optional aspect-ratio reference width in pixels (aligned to multiples of 16). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the scene's natural framing (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square)—the tool rescales them to the target MP automatically. In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
+        :param height: Optional aspect-ratio reference height in pixels (aligned to multiples of 16). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the scene's natural framing (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square)—the tool rescales them to the target MP automatically. In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
