@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Review generated images for anatomy, cross-limb grafting, disconnected hands, POV contradictions, melting, and prop defects using original-resolution topology tracing.
 required_open_webui_version: 0.4.0
 requirements: requests,Pillow,pydantic
-version: 1.3.0
+version: 1.4.0
 license: MIT
 """
 
@@ -45,6 +45,11 @@ class Tools:
             default="balanced",
             description="Inspection strictness: 'lenient' (legacy preserve-image mode), 'balanced' (default; catches visible limb distortion, melting, and blurred fusion), or 'strict' (high sensitivity to hand/limb defects and local blur).",
         )
+        max_retries: int = Field(
+            default=1,
+            ge=0,
+            description="Maximum number of automatic regeneration retries allowed per user turn when inspection fails (0 = inspect only without regenerating; 1 = default).",
+        )
 
     def __init__(self):
         self.valves = self.Valves()
@@ -57,6 +62,15 @@ class Tools:
         if raw in ("lenient", "balanced", "strict"):
             return raw
         return "balanced"
+
+    def _normalize_max_retries(self) -> int:
+        raw = getattr(self.valves, "max_retries", 1)
+        if raw is None or isinstance(raw, bool):
+            return 1
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            return 1
 
     def _encode_image_for_vlm(self, image_path: str) -> str:
         max_side = int(getattr(self.valves, "max_image_side", 0) or 0)
@@ -266,12 +280,13 @@ class Tools:
     ) -> str:
         """
         Inspect a generated image with backward limb-origin tracing and POV verification for anatomy distortion, cross-limb grafting, disconnected off-frame hands, limb/hand fusion or melting, abnormal blur, and prop/reflection defects.
-        Triggers at most one seed-locked regeneration when critical defects are found under the configured strictness Valve.
+        Triggers up to `Valves.max_retries` seed-locked regenerations per turn when critical defects are found under the configured strictness Valve.
         :param image_path: Path to the image available to the Open WebUI process.
         :param criteria: Description of the inspection criteria.
-        :param is_retry: Set to True for an image from the single allowed retry to prevent another regeneration loop.
+        :param is_retry: Optional hint indicating this image came from a retry attempt. The actual retry cap is enforced by `Valves.max_retries`.
         """
         strictness = self._normalize_strictness()
+        max_retries = self._normalize_max_retries()
 
         if not os.path.exists(image_path):
             return json.dumps(
@@ -320,7 +335,9 @@ class Tools:
 
         self._turn_inspect_count += 1
         self._last_inspect_ts = time.time()
-        retry_limit_reached = bool(is_retry) or (self._turn_inspect_count >= 2)
+        retries_used = max(0, self._turn_inspect_count - 1)
+        retry_limit_reached = self._turn_inspect_count > max_retries
+        retries_remaining = 0 if retry_limit_reached else max(0, max_retries - retries_used)
 
         if __event_emitter__:
             await __event_emitter__(
@@ -429,14 +446,18 @@ class Tools:
             should_regen = False
 
         if should_regen:
+            next_retry_num = retries_used + 1
             action_msg = (
-                "A critical anatomy, cross-limb grafting, disconnected hand, POV contradiction, limb/hand fusion, melting, abnormal blur, or essential prop defect was found. Allow one minimal regeneration only: "
+                f"A critical anatomy, cross-limb grafting, disconnected hand, POV contradiction, limb/hand fusion, melting, abnormal blur, or essential prop defect was found. "
+                f"Allow retry {next_retry_num} of {max_retries} (minimal edit only): "
                 "call `generate_image_with_loras` with `allow_regenerate=True`, "
-                "keep the original `seed` and LoRA strengths exactly, and edit only the conflicting phrase per `prompt_suggestion`. Do not add generic filler such as anatomically correct, clear anatomy, or slim."
+                "keep the original `seed` and LoRA strengths exactly, and edit only the conflicting phrase per `prompt_suggestion`. "
+                "Do not add generic filler such as anatomically correct, clear anatomy, or slim. "
+                "After the retry completes, call `inspect_image(..., is_retry=True)` so the tool can enforce `Valves.max_retries`."
             )
         elif retry_limit_reached and len(critical) > 0:
             action_msg = (
-                "The inspection limit for this turn has been reached (at most one regeneration). Do not call any more image generation or inspection tools. "
+                f"The retry limit for this turn has been reached (max_retries={max_retries}, retries_used={retries_used}). Do not call any more image generation or inspection tools. "
                 "Stop tool calls and briefly tell the user that the current image is ready; summarize the reported critical defects and any `suspected_issues` briefly."
             )
         else:
@@ -450,6 +471,9 @@ class Tools:
             "strictness": strictness,
             "pass": is_pass,
             "should_regenerate": should_regen,
+            "retry_count": retries_used,
+            "max_retries": max_retries,
+            "retries_remaining": retries_remaining,
             "person_count": parsed.get("person_count", 1),
             "overall_check": parsed.get("overall_check", ""),
             "region_checks": region_checks,
