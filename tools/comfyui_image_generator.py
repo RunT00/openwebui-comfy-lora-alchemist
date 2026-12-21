@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.4.2
+version: 2.4.3
 license: MIT
 """
 
@@ -3742,6 +3742,14 @@ class Tools:
                 _add(item, None)
         return items
 
+    _MEGAPIXEL_RATIO_HINT = (
+        "choose the aspect ratio that best fits the composition instead of defaulting to one fixed size "
+        "(e.g., 21:9 ultrawide/cinematic, 16:9 wide/landscape, 3:2 or 4:3 classic horizontal, "
+        "1:1 centered/square, 3:4 or 2:3 portrait, 9:16 tall/full-body vertical). "
+        "Pass any integers >=64 matching that ratio (e.g., ratio x100 such as 1600x900 or 900x1600); "
+        "the tool rescales them to the target MP automatically."
+    )
+
     def _build_resolution_policy_info(self) -> Dict[str, Any]:
         """Describe active RESOLUTION / MEGAPIXEL / ASPECT_RATIO settings for list_local_loras and read_lora_recipe."""
         raw_res = getattr(self.valves, "RESOLUTION", "")
@@ -3798,8 +3806,8 @@ class Tools:
                 "megapixel": mp_val,
                 "base_pixels_per_mp": "1024x1024",
                 "note": (
-                    f"Pass BOTH width and height to pick the best aspect ratio for the subject/scene; "
-                    f"the tool automatically rescales them to ~{mp_val} MP (1024x1024 base, aligned to 16)."
+                    f"Pass BOTH width and height to choose the best aspect ratio for the subject/scene (~{mp_val} MP, 1024x1024 base, aligned to 16); "
+                    f"{self._MEGAPIXEL_RATIO_HINT}"
                 ),
             }
         elif ar_val is not None:
@@ -4575,9 +4583,8 @@ class Tools:
             if res_policy.get("mode") == "megapixel":
                 mp_hint = res_policy.get("megapixel")
                 next_step_text += (
-                    f" 3) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height` "
-                    "matching the scene's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
-                    "the tool rescales them to the target MP automatically."
+                    f" 3) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height`; "
+                    f"{self._MEGAPIXEL_RATIO_HINT}"
                 )
             payload: Dict[str, Any] = {
                 "mode": "indexed_catalog",
@@ -4671,9 +4678,8 @@ class Tools:
             if res_policy.get("mode") == "megapixel":
                 mp_hint = res_policy.get("megapixel")
                 next_step_text += (
-                    f" 4) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height` "
-                    "matching the scene's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
-                    "the tool rescales them to the target MP automatically."
+                    f" 4) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height`; "
+                    f"{self._MEGAPIXEL_RATIO_HINT}"
                 )
             payload = {
                 "mode": "fallback_raw_list",
@@ -5217,9 +5223,8 @@ class Tools:
         if res_policy.get("mode") == "megapixel":
             mp_hint = res_policy.get("megapixel")
             recipe_next_step += (
-                f" REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height` "
-                "matching the scene's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
-                "the tool rescales them to the target MP automatically."
+                f" REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height`; "
+                f"{self._MEGAPIXEL_RATIO_HINT}"
             )
         result_payload: Dict[str, Any] = {
             "source_file": source_filename,
@@ -5282,8 +5287,8 @@ class Tools:
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
         Automatically injects missing trigger words and recommended weights from pairing_catalog.json when available.
         :param prompt: Positive image prompt, including trigger words for all active LoRAs. When the user supplies a finished prompt or asks to use their prompt directly without rewriting, set verbatim=True and copy the positive prompt word-for-word (preserving exact English casing, punctuation, newlines, and weight syntax like (xxx:1.2) or [a:b:0.5]). When the user's input contains labeled positive/negative sections (e.g. Positive:/Negative:, 正向：/负向：, Prompt:/Neg:, Negative prompt:, or clearly separated prompt blocks), strip only the section labels and pass positive and negative parts separately into prompt and negative_prompt without mixing them.
-        :param width: Optional aspect-ratio reference width in pixels (aligned to multiples of 16). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the scene's natural framing (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square)—the tool rescales them to the target MP automatically. In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
-        :param height: Optional aspect-ratio reference height in pixels (aligned to multiples of 16). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the scene's natural framing (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square)—the tool rescales them to the target MP automatically. In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
+        :param width: Optional aspect-ratio reference width (integer >= 64). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the composition's best aspect ratio (e.g., 21:9 ultrawide/cinematic, 16:9 wide, 3:2 or 4:3 classic horizontal, 1:1 square, 3:4 or 2:3 portrait, 9:16 tall vertical; any integers >=64 work such as ratio x100)—the tool rescales them to the target MP automatically (aligned to 16). In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
+        :param height: Optional aspect-ratio reference height (integer >= 64). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the composition's best aspect ratio (e.g., 21:9 ultrawide/cinematic, 16:9 wide, 3:2 or 4:3 classic horizontal, 1:1 square, 3:4 or 2:3 portrait, 9:16 tall vertical; any integers >=64 work such as ratio x100)—the tool rescales them to the target MP automatically (aligned to 16). In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
         :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
@@ -5369,9 +5374,8 @@ class Tools:
                 return (
                     f"ACTION_REQUIRED: The active resolution_policy is now mode='megapixel' (~{mp_val} MP, 1024x1024 base). "
                     "No image was queued yet because both width and height were omitted. "
-                    "Re-call generate_image_with_loras right now with the same arguments plus BOTH `width` and `height` "
-                    "matching the prompt's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
-                    f"the tool will automatically rescale them to ~{mp_val} MP (aligned to 16)."
+                    "Re-call generate_image_with_loras right now with the same arguments plus BOTH `width` and `height`; "
+                    f"{self._MEGAPIXEL_RATIO_HINT}"
                 )
 
         self._consecutive_blocks = 0
