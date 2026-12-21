@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.6.0
+version: 2.6.1
 license: MIT
 """
 
@@ -528,10 +528,10 @@ desc = Default text-to-image workflow
 # Relative paths resolve under WORKFLOW_DIR (default: /workflows); absolute paths also work.
 workflow_path =
 
-# Format: <id>.<input_key> (comma-separated for multiple nodes), e.g. '6.text' or '6.text, 7.prompt'.
+# Format: <id>:<input_key> (comma-separated for multiple nodes), e.g. '6:text' or '6:text, 7:prompt'. Legacy '<id>.<input_key>' also works.
 positive_node_id_and_key =
 
-# Optional; same format: <id>.<input_key>, e.g. '7.text' or '7.text, 8.prompt'.
+# Optional; same format: <id>:<input_key>, e.g. '7:text' or '7:text, 8:prompt'. Legacy '<id>.<input_key>' also works.
 negative_node_id_and_key =
 
 # Optional resolution node ID(s). Use '5' or '5, 18' to follow Valve/LLM/megapixel;
@@ -1124,12 +1124,12 @@ class Tools:
         lines.append("")
 
         if c["positive"]:
-            p_ids = ", ".join(f"{nid}.{key}" for nid, _, key in c["positive"][:4])
+            p_ids = ", ".join(f"{nid}:{key}" for nid, _, key in c["positive"][:4])
             p_note = ", ".join(f"#{nid} ({ctype}.{key})" for nid, ctype, key in c["positive"][:6])
             lines.append(f"# Detected positive prompt candidate(s): {p_note}")
             lines.append(f"positive_node_id_and_key = {p_ids}")
         else:
-            lines.append("# No positive prompt node auto-detected; enter <id>.<input_key>, e.g. 6.text")
+            lines.append("# No positive prompt node auto-detected; enter <id>:<input_key>, e.g. 6:text (legacy 6.text also works)")
             lines.append("positive_node_id_and_key =")
         if c["other_prompts"]:
             extra = ", ".join(f"#{nid} ({ctype}.{key})" for nid, ctype, key in c["other_prompts"][:6])
@@ -1137,12 +1137,12 @@ class Tools:
         lines.append("")
 
         if c["negative"]:
-            n_ids = ", ".join(f"{nid}.{key}" for nid, _, key in c["negative"][:4])
+            n_ids = ", ".join(f"{nid}:{key}" for nid, _, key in c["negative"][:4])
             n_note = ", ".join(f"#{nid} ({ctype}.{key})" for nid, ctype, key in c["negative"][:6])
             lines.append(f"# Detected negative prompt candidate(s): {n_note}")
             lines.append(f"negative_node_id_and_key = {n_ids}")
         else:
-            lines.append("# Optional negative prompt (<id>.<input_key>); leave blank if unused")
+            lines.append("# Optional negative prompt (<id>:<input_key>, legacy <id>.<input_key> also works); leave blank if unused")
             lines.append("negative_node_id_and_key =")
         lines.append("")
 
@@ -2238,13 +2238,16 @@ class Tools:
         default_key: str = "text",
         label: str = "positive",
         wf_name: str = "",
+        workflow: Optional[Dict[str, Any]] = None,
     ) -> List[Tuple[str, str]]:
         """
         Parse positive/negative node IDs and input key(s) into (node_id, input_key) pairs.
         Supports:
           - Single shared key: nodes='6, 7', keys='text' -> [('6','text'), ('7','text')]
           - Positional 1-to-1 keys: nodes='6, 7', keys='text, prompt' -> [('6','text'), ('7','prompt')]
-          - Inline per-node keys: nodes='6.text, 7.prompt' -> [('6','text'), ('7','prompt')]
+          - Inline per-node keys: '6:text, 7:prompt' (recommended) or legacy '6.text, 7.prompt'
+          - Node IDs (e.g. ComfyUI subgraph IDs like '28:15') and input keys containing ':'
+            (resolved unambiguously against `workflow` keys when provided, otherwise via rightmost ':').
         """
         raw_nodes = [x.strip() for x in str(node_cfg or "").split(",") if x.strip()]
         if not raw_nodes:
@@ -2258,29 +2261,88 @@ class Tools:
             raise ValueError(
                 f"Workflow [{wf_name}] {label}_input_key has {len(keys)} entries ({keys}), "
                 f"which does not match the {len(raw_nodes)} {label}_node_id entries ({raw_nodes}). "
-                f"Provide one shared key, matching comma-separated keys, or inline '<node_id>.<input_key>'."
+                f"Provide one shared key, matching comma-separated keys, or inline '<node_id>:<input_key>'."
             )
 
+        def _fallback_key(idx: int) -> str:
+            if len(keys) == len(raw_nodes) and keys:
+                return keys[idx]
+            if len(keys) == 1:
+                return keys[0]
+            return default_key
+
         targets: List[Tuple[str, str]] = []
+        wf_dict = workflow if isinstance(workflow, dict) else None
         for idx, raw_node in enumerate(raw_nodes):
-            if "." in raw_node:
-                nid_part, key_part = raw_node.split(".", 1)
-                nid = cls._strip_wrapping_quotes(nid_part)
-                ikey = cls._strip_wrapping_quotes(key_part)
+            clean_full = cls._strip_wrapping_quotes(raw_node)
+
+            # 1) If the entire token is a literal node ID in the workflow (e.g. subgraph '28:15'), keep it intact.
+            if wf_dict is not None and clean_full in wf_dict:
+                targets.append((clean_full, _fallback_key(idx)))
+                continue
+
+            # 2) When workflow is available, try exact (node_id, input_key) matches across all ':' then '.' splits
+            #    from right to left so colons inside node IDs (e.g. '28:15:text') or keys (e.g. '28:15:a:b') work cleanly.
+            matched_pair: Optional[Tuple[str, str]] = None
+            if wf_dict is not None:
+                for sep in (":", "."):
+                    pos = raw_node.rfind(sep)
+                    while pos != -1:
+                        nid_cand = cls._strip_wrapping_quotes(raw_node[:pos])
+                        ikey_cand = cls._strip_wrapping_quotes(raw_node[pos + 1 :])
+                        if nid_cand in wf_dict:
+                            node_inputs = (
+                                wf_dict[nid_cand].get("inputs")
+                                if isinstance(wf_dict[nid_cand], dict)
+                                else None
+                            )
+                            if isinstance(node_inputs, dict) and ikey_cand in node_inputs:
+                                matched_pair = (nid_cand, ikey_cand)
+                                break
+                        pos = raw_node.rfind(sep, 0, pos)
+                    if matched_pair is not None:
+                        break
+                if matched_pair is None:
+                    # Second pass: match a known node ID even if input_key is missing (for accurate missing-field error).
+                    for sep in (":", "."):
+                        pos = raw_node.rfind(sep)
+                        while pos != -1:
+                            nid_cand = cls._strip_wrapping_quotes(raw_node[:pos])
+                            ikey_cand = cls._strip_wrapping_quotes(raw_node[pos + 1 :])
+                            if nid_cand in wf_dict and ikey_cand:
+                                matched_pair = (nid_cand, ikey_cand)
+                                break
+                            pos = raw_node.rfind(sep, 0, pos)
+                        if matched_pair is not None:
+                            break
+            if matched_pair is not None:
+                targets.append(matched_pair)
+                continue
+
+            # 3) Fallback parsing without a matching workflow node:
+            #    Prefer '.' when it appears after the last ':' (so legacy '28:15.text' splits cleanly as ('28:15','text')).
+            last_colon = raw_node.rfind(":")
+            last_dot = raw_node.rfind(".")
+            if last_colon != -1 and (last_dot == -1 or last_colon > last_dot):
+                nid = cls._strip_wrapping_quotes(raw_node[:last_colon])
+                ikey = cls._strip_wrapping_quotes(raw_node[last_colon + 1 :])
                 if not nid or not ikey:
                     raise ValueError(
                         f"Invalid {label}_node_id entry {raw_node!r} in workflow [{wf_name}]: "
-                        "expected '<node_id>' or '<node_id>.<input_key>'."
+                        "expected '<node_id>' or '<node_id>:<input_key>' (legacy '<node_id>.<input_key>' also works)."
                     )
+                targets.append((nid, ikey))
+            elif last_dot != -1:
+                nid = cls._strip_wrapping_quotes(raw_node[:last_dot])
+                ikey = cls._strip_wrapping_quotes(raw_node[last_dot + 1 :])
+                if not nid or not ikey:
+                    raise ValueError(
+                        f"Invalid {label}_node_id entry {raw_node!r} in workflow [{wf_name}]: "
+                        "expected '<node_id>' or '<node_id>:<input_key>' (legacy '<node_id>.<input_key>' also works)."
+                    )
+                targets.append((nid, ikey))
             else:
-                nid = cls._strip_wrapping_quotes(raw_node)
-                if len(keys) == len(raw_nodes) and keys:
-                    ikey = keys[idx]
-                elif len(keys) == 1:
-                    ikey = keys[0]
-                else:
-                    ikey = default_key
-            targets.append((nid, ikey))
+                targets.append((clean_full, _fallback_key(idx)))
         return targets
 
     @classmethod
@@ -2922,7 +2984,7 @@ class Tools:
             raise ValueError(
                 f"Workflow profile [{chosen_key}] is missing 'workflow_path'. "
                 "Open Tool Settings (Valves) -> WORKFLOW_PROFILES and fill in 'workflow_path' "
-                "(e.g. OpenWebUI/txt2img_api.json or /workflows/txt2img_api.json) and 'positive_node_id_and_key' (e.g. 6.text)."
+                "(e.g. OpenWebUI/txt2img_api.json or /workflows/txt2img_api.json) and 'positive_node_id_and_key' (e.g. 6:text)."
             )
         return chosen_key, chosen_profile, available_summary
 
@@ -6212,6 +6274,7 @@ class Tools:
                     default_key="text",
                     label="positive",
                     wf_name=wf_name,
+                    workflow=base_workflow,
                 )
             except ValueError as e:
                 return self._format_workflow_profile_draft(
@@ -6262,6 +6325,7 @@ class Tools:
                     default_key="text",
                     label="negative",
                     wf_name=wf_name,
+                    workflow=base_workflow,
                 )
             except ValueError as e:
                 return self._format_workflow_profile_draft(
