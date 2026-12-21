@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.5.1
+version: 2.6.0
 license: MIT
 """
 
@@ -525,6 +525,7 @@ _DEFAULT_WORKFLOW_PROFILES_TEMPLATE = """# Fill in one workflow block per ComfyU
 
 desc = Default text-to-image workflow
 
+# Relative paths resolve under WORKFLOW_DIR (default: /workflows); absolute paths also work.
 workflow_path =
 
 # Format: <id>.<input_key> (comma-separated for multiple nodes), e.g. '6.text' or '6.text, 7.prompt'.
@@ -590,6 +591,10 @@ class Tools:
         OUTPUT_DIR: str = Field(
             default="/outputs",
             description="ComfyUI output path mounted inside the Open WebUI process environment.",
+        )
+        WORKFLOW_DIR: str = Field(
+            default="/workflows",
+            description="Workflow root path mounted inside the Open WebUI process environment. Relative workflow_path values resolve under this directory.",
         )
         OPEN_WEBUI_UPLOADS_DIR: str = Field(
             default="/app/backend/data/uploads",
@@ -1114,6 +1119,7 @@ class Tools:
         lines.append("")
         lines.append("desc = Workflow description")
         lines.append("")
+        lines.append("# Relative paths resolve under WORKFLOW_DIR (default: /workflows); absolute paths also work.")
         lines.append(f"workflow_path = {wf_path_str}")
         lines.append("")
 
@@ -2832,6 +2838,35 @@ class Tools:
             return profiles
         return self._parse_ini_workflow_profiles(raw_str)
 
+    def _resolve_workflow_path(self, raw_path: str) -> Optional[Path]:
+        """Resolve a workflow_path value, treating relative paths as relative to Valves.WORKFLOW_DIR."""
+        text = self._strip_wrapping_quotes(raw_path)
+        if not text:
+            return None
+        if (
+            text.startswith("/")
+            or Path(text).is_absolute()
+            or re.match(r"^[A-Za-z]:[\\/]", text)
+        ):
+            return Path(text)
+        norm_rel = text.replace("\\", "/")
+        while norm_rel.startswith("./"):
+            norm_rel = norm_rel[2:]
+        base_str = (
+            str(getattr(self.valves, "WORKFLOW_DIR", "") or "/workflows").strip()
+            or "/workflows"
+        )
+        base = Path(base_str)
+        candidate = base / norm_rel
+        # If the user included a leading 'workflows/' prefix under WORKFLOW_DIR=/workflows, fall back cleanly.
+        if not candidate.exists() and norm_rel.lower().startswith("workflows/"):
+            stripped_rel = norm_rel.split("/", 1)[1].lstrip("/")
+            if stripped_rel:
+                alt = base / stripped_rel
+                if alt.exists():
+                    return alt
+        return candidate
+
     def _resolve_workflow_profile(
         self,
         requested_name: str = "",
@@ -2887,7 +2922,7 @@ class Tools:
             raise ValueError(
                 f"Workflow profile [{chosen_key}] is missing 'workflow_path'. "
                 "Open Tool Settings (Valves) -> WORKFLOW_PROFILES and fill in 'workflow_path' "
-                "(e.g. /workflows/txt2img_api.json) and 'positive_node_id_and_key' (e.g. 6.text)."
+                "(e.g. OpenWebUI/txt2img_api.json or /workflows/txt2img_api.json) and 'positive_node_id_and_key' (e.g. 6.text)."
             )
         return chosen_key, chosen_profile, available_summary
 
@@ -4624,7 +4659,7 @@ class Tools:
             if configured_switches_cfg:
                 wf_json_tmp: Optional[Dict[str, Any]] = None
                 wf_path_str_tmp = str(profile.get("workflow_path") or "").strip()
-                wf_path_tmp = Path(wf_path_str_tmp) if wf_path_str_tmp else None
+                wf_path_tmp = self._resolve_workflow_path(wf_path_str_tmp)
                 if wf_path_tmp is not None and wf_path_tmp.is_file():
                     try:
                         wf_json_tmp = json.loads(wf_path_tmp.read_text(encoding="utf-8"))
@@ -4654,7 +4689,7 @@ class Tools:
 
         wf_loras: Dict[str, Dict[str, Any]] = {}
         wf_path_str = str(profile.get("workflow_path") or "").strip()
-        wf_path = Path(wf_path_str) if wf_path_str else None
+        wf_path = self._resolve_workflow_path(wf_path_str)
         if wf_path is not None and wf_path.is_file():
             try:
                 wf_json = json.loads(wf_path.read_text(encoding="utf-8"))
@@ -5650,9 +5685,9 @@ class Tools:
 
         try:
             wf_path_str = str(profile.get("workflow_path") or "").strip()
-            if not wf_path_str:
+            wf_path = self._resolve_workflow_path(wf_path_str)
+            if wf_path is None:
                 return f"Workflow [{wf_name}] has no workflow_path configured."
-            wf_path = Path(wf_path_str)
             if not wf_path.exists():
                 return f"The JSON file for workflow [{wf_name}] does not exist: {wf_path}"
 
