@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Prune old tool output and summarize earlier turns, automatically detecting the chat context window and triggering compression at a configurable percentage.
 required_open_webui_version: 0.4.0
 requirements: pydantic
-version: 1.0.1
+version: 1.1.0
 license: MIT
 """
 
@@ -83,10 +83,20 @@ class Filter:
             default=1500,
             description="Maximum number of tokens allowed in a single summary response.",
         )
+        SUMMARY_MAX_CHARS: int = Field(
+            default=20000,
+            ge=2000,
+            le=200000,
+            description="Maximum transcript characters sent to the summary endpoint per pass. Lower values reduce prefill memory spikes on local servers.",
+        )
         DEBUG_LOG: bool = Field(
             default=False,
             description="Log token estimates and summary checkpoint details to the Open WebUI server log.",
         )
+
+    _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+    _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL)
+    _MAX_CACHE_ENTRIES = 100
 
     def __init__(self):
         self.valves = self.Valves()
@@ -150,16 +160,20 @@ class Filter:
         except Exception:
             return {}
 
+    def _prune_cache(self, cache_data: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """Keep only the most recently updated checkpoint entries."""
+        if len(cache_data) <= self._MAX_CACHE_ENTRIES:
+            return cache_data
+        sorted_items = sorted(
+            cache_data.items(),
+            key=lambda item: item[1].get("updated_at", 0),
+            reverse=True,
+        )[: self._MAX_CACHE_ENTRIES]
+        return dict(sorted_items)
+
     def _save_disk_cache(self, cache_data: Dict[str, Dict[str, Any]]) -> None:
         try:
-            # Keep only the 100 most recently updated checkpoints.
-            if len(cache_data) > 100:
-                sorted_items = sorted(
-                    cache_data.items(),
-                    key=lambda item: item[1].get("updated_at", 0),
-                    reverse=True,
-                )[:100]
-                cache_data = dict(sorted_items)
+            cache_data = self._prune_cache(cache_data)
 
             tmp_path = f"{self._cache_file}.tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
@@ -197,6 +211,7 @@ class Filter:
         disk_cache = self._load_disk_cache()
         if chat_key in disk_cache:
             self._memory_cache[chat_key] = disk_cache[chat_key]
+            self._memory_cache = self._prune_cache(self._memory_cache)
             return disk_cache[chat_key]
         return None
 
@@ -209,45 +224,48 @@ class Filter:
             "updated_at": time.time(),
         }
         self._memory_cache[chat_key] = entry
+        self._memory_cache = self._prune_cache(self._memory_cache)
         disk_cache = self._load_disk_cache()
         disk_cache[chat_key] = entry
         self._save_disk_cache(disk_cache)
 
     def _estimate_text_tokens(self, text: str) -> int:
-        """Estimate token count conservatively for mixed CJK and other text."""
+        """Estimate token count conservatively for mixed CJK and other text without list allocations."""
         if not text:
             return 0
-        cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", text))
+        cjk_chars = sum(1 for _ in self._CJK_RE.finditer(text))
         other_chars = len(text) - cjk_chars
         return int(cjk_chars * 1.8 + other_chars * 0.35)
 
+    def _estimate_single_message_tokens(self, msg: Dict[str, Any]) -> int:
+        """Estimate the token count for a single message."""
+        total = 8  # Per-message role and template overhead.
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += self._estimate_text_tokens(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict):
+                    if part.get("type") == "text":
+                        total += self._estimate_text_tokens(
+                            str(part.get("text", ""))
+                        )
+                    elif part.get("type") == "image_url":
+                        total += 1024  # Estimated token cost for one image.
+
+        tool_calls = msg.get("tool_calls")
+        if tool_calls:
+            try:
+                total += self._estimate_text_tokens(
+                    json.dumps(tool_calls, ensure_ascii=False)
+                )
+            except Exception:
+                total += 200
+        return total
+
     def _estimate_messages_tokens(self, messages: List[Dict[str, Any]]) -> int:
         """Estimate the token count for a list of messages."""
-        total = 0
-        for msg in messages:
-            total += 8  # Per-message role and template overhead.
-            content = msg.get("content")
-            if isinstance(content, str):
-                total += self._estimate_text_tokens(content)
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict):
-                        if part.get("type") == "text":
-                            total += self._estimate_text_tokens(
-                                str(part.get("text", ""))
-                            )
-                        elif part.get("type") == "image_url":
-                            total += 1024  # Estimated token cost for one image.
-
-            tool_calls = msg.get("tool_calls")
-            if tool_calls:
-                try:
-                    total += self._estimate_text_tokens(
-                        json.dumps(tool_calls, ensure_ascii=False)
-                    )
-                except Exception:
-                    total += 200
-        return total
+        return sum(self._estimate_single_message_tokens(msg) for msg in messages)
 
     def _extract_plain_text(self, content: Any) -> str:
         """Extract message text while excluding base64 image data."""
@@ -324,19 +342,31 @@ class Filter:
         if max_covered_turns <= previous_covered_turns:
             return previous_covered_turns
 
+        # Precompute suffix token counts once (O(N)) to avoid repeated list copies and JSON dumps.
+        sys_tokens = self._estimate_messages_tokens(system_msgs)
+        n_msgs = len(raw_non_system)
+        suffix_tokens = [0] * (n_msgs + 1)
+        for idx in range(n_msgs - 1, -1, -1):
+            suffix_tokens[idx] = suffix_tokens[idx + 1] + self._estimate_single_message_tokens(
+                raw_non_system[idx]
+            )
+
         for covered_turns in range(previous_covered_turns + 1, max_covered_turns + 1):
             suffix_start = (
                 raw_user_indices[covered_turns]
                 if covered_turns < len(raw_user_indices)
-                else len(raw_non_system)
+                else n_msgs
             )
-            suffix = raw_non_system[suffix_start:]
-            summary_template = self._build_summary_block("", covered_turns)
-            estimated_tokens = self._estimate_messages_tokens(
-                system_msgs + summary_template + suffix
+            summary_template_tokens = self._estimate_messages_tokens(
+                self._build_summary_block("", covered_turns)
             )
             # Reserve the configured maximum summary length when aiming for the target.
-            estimated_tokens += self.valves.SUMMARY_MAX_TOKENS
+            estimated_tokens = (
+                sys_tokens
+                + summary_template_tokens
+                + suffix_tokens[suffix_start]
+                + self.valves.SUMMARY_MAX_TOKENS
+            )
             if estimated_tokens <= target_tokens:
                 return covered_turns
 
@@ -344,9 +374,11 @@ class Filter:
         return max_covered_turns
 
     def _format_transcript_for_summary(
-        self, messages: List[Dict[str, Any]], max_chars: int = 55000
+        self, messages: List[Dict[str, Any]], max_chars: Optional[int] = None
     ) -> str:
         """Format older messages as a concise transcript for summarization."""
+        if max_chars is None:
+            max_chars = max(2000, int(self.valves.SUMMARY_MAX_CHARS))
         lines: List[str] = []
         for msg in messages:
             role = msg.get("role", "unknown")
@@ -356,9 +388,7 @@ class Filter:
                 if text:
                     lines.append(f"User: {text}")
             elif role == "assistant":
-                clean_text = re.sub(
-                    r"<think>.*?</think>", "", text, flags=re.DOTALL
-                ).strip()
+                clean_text = self._THINK_RE.sub("", text).strip()
                 if clean_text:
                     lines.append(f"Assistant: {clean_text}")
                 elif msg.get("tool_calls"):
@@ -481,9 +511,7 @@ class Filter:
         with urllib.request.urlopen(req, timeout=60) as resp:
             res = json.loads(resp.read().decode("utf-8"))
             raw_reply = res["choices"][0]["message"]["content"].strip()
-            clean_reply = re.sub(
-                r"<think>.*?</think>", "", raw_reply, flags=re.DOTALL
-            ).strip()
+            clean_reply = self._THINK_RE.sub("", raw_reply).strip()
             # Remove an unclosed reasoning tag if the response was cut off.
             if "<think>" in clean_reply:
                 clean_reply = clean_reply.split("<think>")[0].strip()
@@ -609,12 +637,14 @@ class Filter:
 
                     try:
                         transcript = self._format_transcript_for_summary(to_summarize)
+                        del to_summarize
                         summary_text = await asyncio.to_thread(
                             self._call_summary_llm,
                             target_model,
                             transcript,
                             prev_summary,
                         )
+                        del transcript
 
                         if summary_text:
                             self._set_cached_checkpoint(
