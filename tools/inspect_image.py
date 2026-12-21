@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Review generated images for anatomy, cross-limb grafting, disconnected hands, POV contradictions, melting, and prop defects using original-resolution topology tracing.
 required_open_webui_version: 0.4.0
 requirements: requests,Pillow,pydantic
-version: 1.4.0
+version: 1.5.0
 license: MIT
 """
 
@@ -235,7 +235,8 @@ class Tools:
             f"{topology_rules}\n"
             f"{policy_block}"
             "3. Consistency rule: If `camera_pov_check` reports a POV mismatch against `criteria`, OR `limb_origin_trace` classifies ANY hand with `(c)` (cross-limb grafting such as leg→hand) or invalid `(b)` (disconnected off-frame/phantom hand per the rule above), OR `lower_limb_check` finds a shin-to-foot mismatch / extra toe stub / leg→hand transition, OR ANY other `region_checks` entry notes a defect meeting the `critical_defects` criteria above, you MUST list EVERY such defect separately in `critical_defects`. Never collapse multiple defects into one or stop early, and never downgrade a clearly grafted, disconnected, twisted, fused, melted, or abnormally blurred limb into `minor_flaws`.\n"
-            "4. For `prompt_suggestion`, give a minimal English edit addressing the critical defects (camera/POV, pose, limb, or prop phrase only). Do not add generic filler such as `clear anatomy`, `natural limbs`, `anatomically correct`, `detailed hands`, or `slim`."
+            "4. For `prompt_suggestion`, give a minimal English edit addressing the critical defects (camera/POV, pose, limb, or prop phrase only). Do not add generic filler such as `clear anatomy`, `natural limbs`, `anatomically correct`, `detailed hands`, or `slim`.\n"
+            "5. For `aspect_ratio_suggestion`, ONLY when a critical defect is specifically caused by tight framing, clipping, or required limbs/body parts being cut off at the frame edge against `criteria` (e.g., a vertical full-body pose cropped in a wide frame or outstretched arms clipped in a narrow portrait frame), provide a brief recommended aspect-ratio adjustment (e.g., `Switch to a taller ratio such as 2:3 or 9:16 so the full body fits.`). Otherwise leave `aspect_ratio_suggestion` empty (`\"\"`)."
         )
 
         user_prompt = (
@@ -248,7 +249,7 @@ class Tools:
             "   - `lower_limb_check`: Trace EACH thigh -> knee -> shin -> ankle -> foot path explicitly. Check whether a thigh/knee folds back into a forearm/hand near any frame edge instead of continuing as a shin/foot, whether a visible foot/toes align with the shin entering above, and whether any extra overlapping toe-like stubs appear.\n"
             "   - Check the remaining fields (`head_and_face`, `hands_and_fingers`, `torso_and_hips`, `props_reflections_and_fusion`), explicitly noting twisting, fusion, smearing, or abnormal blur.\n"
             "3. List EVERY confirmed defect separately in `critical_defects` or `minor_flaws` following the active strictness mode and consistency rule. Put ALL uncertain/borderline doubts or extra suspicions (anything that feels 'off' even if you are not 100% certain) in `suspected_issues` so nothing is left unsaid. Use `[]` only when a list is truly empty.\n"
-            "4. Provide a minimal English edit in `prompt_suggestion` only when `critical_defects` is non-empty.\n\n"
+            "4. Provide a minimal English edit in `prompt_suggestion` only when `critical_defects` is non-empty, and fill `aspect_ratio_suggestion` only when tight framing/cropping cuts off required limbs or body parts against `criteria`.\n\n"
             "Return valid JSON only, with no Markdown fences or extra text outside the JSON object:\n"
             "{\n"
             '  "person_count": 1,\n'
@@ -265,7 +266,8 @@ class Tools:
             '  "critical_defects": [],\n'
             '  "minor_flaws": [],\n'
             '  "suspected_issues": [],\n'
-            '  "prompt_suggestion": ""\n'
+            '  "prompt_suggestion": "",\n'
+            '  "aspect_ratio_suggestion": ""\n'
             "}"
         )
         return system_prompt, user_prompt
@@ -428,6 +430,7 @@ class Tools:
         minor = self._clean_list(parsed.get("minor_flaws"))
         suspected = self._clean_list(parsed.get("suspected_issues"))
         suggestion = str(parsed.get("prompt_suggestion", "")).strip()
+        aspect_suggestion = str(parsed.get("aspect_ratio_suggestion", "")).strip()
         region_checks = parsed.get("region_checks")
         if not isinstance(region_checks, dict):
             region_checks = {}
@@ -447,11 +450,22 @@ class Tools:
 
         if should_regen:
             next_retry_num = retries_used + 1
+            if aspect_suggestion:
+                framing_clause = (
+                    f" Because framing/cropping may be involved (`aspect_ratio_suggestion`: {aspect_suggestion}), "
+                    "judge whether changing BOTH `width` and `height` would help fit the cut-off limbs/body—if the active `resolution_policy` allows dynamic sizing (e.g., `megapixel` or `default`) and the user did not lock a specific ratio, pass updated `width`/`height` on this retry."
+                )
+            else:
+                framing_clause = (
+                    " If a critical defect is specifically caused by tight framing cutting off required limbs/body parts, "
+                    "you may also adjust BOTH `width` and `height` when the active `resolution_policy` allows dynamic sizing (e.g., `megapixel` or `default`)."
+                )
             action_msg = (
                 f"A critical anatomy, cross-limb grafting, disconnected hand, POV contradiction, limb/hand fusion, melting, abnormal blur, or essential prop defect was found. "
                 f"Allow retry {next_retry_num} of {max_retries} (minimal edit only): "
                 "call `generate_image_with_loras` with `allow_regenerate=True`, "
-                "keep the original `seed` and LoRA strengths exactly, and edit only the conflicting phrase per `prompt_suggestion`. "
+                "keep the original `seed` and LoRA strengths exactly, and edit only the conflicting phrase per `prompt_suggestion`."
+                f"{framing_clause} "
                 "Do not add generic filler such as anatomically correct, clear anatomy, or slim. "
                 "After the retry completes, call `inspect_image(..., is_retry=True)` so the tool can enforce `Valves.max_retries`."
             )
@@ -481,6 +495,7 @@ class Tools:
             "minor_flaws": minor,
             "suspected_issues": suspected,
             "prompt_suggestion": suggestion if should_regen else "",
+            "aspect_ratio_suggestion": aspect_suggestion if should_regen else "",
             "action_instruction": action_msg,
         }
 
