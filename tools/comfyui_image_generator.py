@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.4.3
+version: 2.5.0
 license: MIT
 """
 
@@ -546,6 +546,11 @@ ksampler = base:
 # Repeat the 'lora =' line for multiple loaders (use '*:<node_id>' only if all LoRAs share one base model).
 lora =
 
+# Optional always-loaded LoRAs (repeat the line for multiple fixed LoRAs):
+# Format: <node_id>:<relative_path>[:<strength>] | optional description
+# e.g. 'fixed_lora = 10:Flux/style.safetensors:0.8 | House style'
+fixed_lora =
+
 load_image_node_id =
 
 # Optional model loader overrides (no quotes needed; format: <node_id>:<relative_path>, or '|' for DualCLIPLoader):
@@ -624,7 +629,7 @@ class Tools:
         )
         WORKFLOW_PROFILES: str = Field(
             default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
-            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*'). Supports optional ksampler parameter defaults like 'ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | desc', load_model/load_clip/load_vae overrides (<node_id>:<relative_path>), and boolean switch entries (<name>:<node_id>.<input_key>[=<true|false>] | optional desc).",
+            description="Workflow profiles in simple key=value INI format (recommended; wrap each workflow block in '=== start ===' / '=== end ===' with '#' comments) or legacy JSON object format starting with '{'. Route LoRAs via 'lora = <folder_or_base_model>:<node_id> | optional desc' (longest folder prefix first, then indexed base_model, then '*') and optionally pin always-loaded LoRAs via repeatable 'fixed_lora = <node_id>:<relative_path>[:<strength>] | optional desc'. Supports optional ksampler parameter defaults like 'ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | desc', load_model/load_clip/load_vae overrides (<node_id>:<relative_path>), and boolean switch entries (<name>:<node_id>.<input_key>[=<true|false>] | optional desc).",
         )
 
     class UserValves(BaseModel):
@@ -1199,6 +1204,8 @@ class Tools:
                 lines.append(f"# load_vae = {v['node_id']}:{v['value']}")
         else:
             lines.append("# load_vae =")
+        lines.append("# Optional always-loaded LoRAs (repeat one line per fixed LoRA):")
+        lines.append("# fixed_lora = 10:folder/style.safetensors:0.8 | Optional description")
         lines.append("# Optional boolean switch nodes (one 'switch =' line per switch):")
         lines.append("# switch = sd_upscale:999.boolean=true | Optional description")
         lines.append("=== end ===")
@@ -1862,6 +1869,7 @@ class Tools:
     }
     _INI_KSAMPLER_KEYS = {"ksampler_nodes", "ksampler", "ksamplers", "sampler", "samplers"}
     _INI_LORA_KEYS = {"lora_node_map", "lora", "loras", "lora_map"}
+    _INI_FIXED_LORA_KEYS = {"fixed_lora", "fixed_loras", "pinned_lora", "pinned_loras"}
     _INI_LOADER_KEY_ALIASES = {
         "load_model": "load_model",
         "model_loader": "load_model",
@@ -2061,6 +2069,151 @@ class Tools:
                 node_cfg["desc"] = desc
             entries[route_key] = node_cfg
         return entries
+
+    @classmethod
+    def _parse_ini_fixed_lora_entries(
+        cls, raw_val: str, section_name: str, raw_key: str
+    ) -> Dict[str, Any]:
+        """Parse one INI 'fixed_lora = <node_id>:<relative_path>[:<strength>] | optional desc' line."""
+        main_part, _, desc = raw_val.partition("|")
+        main_part = main_part.strip()
+        desc = desc.strip()
+        if not main_part:
+            return {}
+        if ":" not in main_part:
+            raise ValueError(
+                f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "expected '<node_id>:<relative_path>[:<strength>] | optional desc'."
+            )
+        node_id, _, rest = main_part.partition(":")
+        node_id = cls._strip_wrapping_quotes(node_id)
+        rest = rest.strip()
+        if not node_id:
+            raise ValueError(
+                f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "missing node ID before ':'."
+            )
+        if not rest:
+            raise ValueError(
+                f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "missing LoRA relative path after ':'."
+            )
+        strength: Optional[float] = None
+        if ":" in rest:
+            path_part, _, raw_strength = rest.rpartition(":")
+            path_part = cls._strip_wrapping_quotes(path_part)
+            raw_strength = cls._strip_wrapping_quotes(raw_strength)
+            if not path_part:
+                raise ValueError(
+                    f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                    "missing LoRA relative path."
+                )
+            try:
+                parsed_str = float(raw_strength)
+            except (TypeError, ValueError) as e:
+                raise ValueError(
+                    f"Invalid strength {raw_strength!r} in '{raw_key}' for WORKFLOW_PROFILES[{section_name}]: "
+                    "expected a finite number (e.g. '0.8')."
+                ) from e
+            if not math.isfinite(parsed_str):
+                raise ValueError(
+                    f"Invalid strength {raw_strength!r} in '{raw_key}' for WORKFLOW_PROFILES[{section_name}]: "
+                    "value must be finite."
+                )
+            strength = parsed_str
+        else:
+            path_part = cls._strip_wrapping_quotes(rest)
+        if not path_part:
+            raise ValueError(
+                f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
+                "missing LoRA relative path."
+            )
+        entry: Dict[str, Any] = {
+            "node_id": node_id,
+            "lora_name": path_part,
+        }
+        if strength is not None:
+            entry["strength"] = strength
+        if desc:
+            entry["desc"] = desc
+        return entry
+
+    @classmethod
+    def _parse_fixed_loras(
+        cls, raw_fixed: Any, wf_name: str = ""
+    ) -> List[Dict[str, Any]]:
+        """Normalize optional fixed_loras entries from either INI or legacy JSON profile schema."""
+        if not raw_fixed:
+            return []
+        if isinstance(raw_fixed, str):
+            text = raw_fixed.strip()
+            if not text:
+                return []
+            try:
+                raw_fixed = json.loads(text)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"Invalid fixed_loras configuration in workflow [{wf_name}]: {e}"
+                )
+        items: List[Any]
+        if isinstance(raw_fixed, dict):
+            items = [raw_fixed]
+        elif isinstance(raw_fixed, list):
+            items = raw_fixed
+        else:
+            raise ValueError(
+                f"Invalid fixed_loras configuration in workflow [{wf_name}]: expected a list or object."
+            )
+        ctx_prefix = f"workflow [{wf_name}]" if wf_name else "workflow profile"
+        normalized: List[Dict[str, Any]] = []
+        seen_keys = set()
+        for idx, raw_item in enumerate(items, start=1):
+            if not isinstance(raw_item, dict):
+                raise ValueError(
+                    f"fixed_loras entry #{idx} in {ctx_prefix} must be a mapping with 'node_id' and 'lora_name'."
+                )
+            node_id = str(raw_item.get("node_id") or "").strip()
+            lora_name = str(
+                raw_item.get("lora_name")
+                or raw_item.get("lora")
+                or raw_item.get("path")
+                or raw_item.get("model_path")
+                or ""
+            ).strip()
+            if not node_id or not lora_name:
+                raise ValueError(
+                    f"fixed_loras entry #{idx} in {ctx_prefix} requires both 'node_id' and 'lora_name'."
+                )
+            strength: Optional[float] = None
+            raw_strength = raw_item.get("strength")
+            if raw_strength is not None and str(raw_strength).strip() != "":
+                try:
+                    parsed_str = float(raw_strength)
+                except (TypeError, ValueError) as e:
+                    raise ValueError(
+                        f"Invalid strength {raw_strength!r} in {ctx_prefix} fixed_loras entry '{lora_name}'."
+                    ) from e
+                if not math.isfinite(parsed_str):
+                    raise ValueError(
+                        f"Invalid strength {raw_strength!r} in {ctx_prefix} fixed_loras entry '{lora_name}': must be finite."
+                    )
+                strength = parsed_str
+            norm_key = lora_name.replace("\\", "/").lower()
+            dedup_key = (node_id, norm_key)
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            desc = str(raw_item.get("desc") or raw_item.get("description") or "").strip()
+            normalized.append(
+                {
+                    "node_id": node_id,
+                    "lora_name": lora_name,
+                    "norm_key": norm_key,
+                    "strength": strength,
+                    "desc": desc,
+                }
+            )
+        return normalized
 
     @staticmethod
     def _strip_wrapping_quotes(value: str) -> str:
@@ -2502,7 +2655,7 @@ class Tools:
         valid_keys_hint = ", ".join(
             sorted(
                 set(cls._INI_SIMPLE_KEY_ALIASES.keys())
-                | {"ksampler", "lora", "load_model", "load_clip", "load_vae", "switch"}
+                | {"ksampler", "lora", "fixed_lora", "load_model", "load_clip", "load_vae", "switch"}
             )
         )
 
@@ -2606,6 +2759,13 @@ class Tools:
                     parsed = cls._parse_ini_lora_entries(val, current_section, raw_key.strip())
                     if parsed:
                         profile.setdefault("lora_node_map", {}).update(parsed)
+            elif norm_key in cls._INI_FIXED_LORA_KEYS:
+                if val:
+                    parsed_fixed = cls._parse_ini_fixed_lora_entries(
+                        val, current_section, raw_key.strip()
+                    )
+                    if parsed_fixed:
+                        profile.setdefault("fixed_loras", []).append(parsed_fixed)
             elif norm_key in cls._INI_LOADER_KEY_ALIASES:
                 canon_role = cls._INI_LOADER_KEY_ALIASES[norm_key]
                 if val:
@@ -4404,6 +4564,9 @@ class Tools:
                 workflow_name, __user__
             )
             route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+            configured_fixed_loras = self._parse_fixed_loras(
+                profile.get("fixed_loras"), wf_name=wf_name
+            )
             configured_loaders = self._parse_model_loader_overrides(profile, wf_name=wf_name)
             configured_switches_cfg = self._parse_workflow_switches(
                 profile.get("switches"), wf_name=wf_name
@@ -4415,8 +4578,39 @@ class Tools:
             no_lora_payload: Dict[str, Any] = {
                 "active_workflow": wf_name,
                 "available_workflows": available_workflows,
-                "message": "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only.",
+                "message": (
+                    "No dynamic LoRA loader routes are configured in this workflow; "
+                    "configured fixed_lora entries will still load automatically. Omit them from selected_loras."
+                    if configured_fixed_loras
+                    else "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only."
+                ),
             }
+            if configured_fixed_loras:
+                catalog_tmp = await asyncio.to_thread(self._load_pairing_catalog)
+                fixed_summary = []
+                for fx in configured_fixed_loras:
+                    fx_meta = await asyncio.to_thread(
+                        self._extract_lora_info, fx["lora_name"], catalog_tmp
+                    )
+                    fx_eff_str = (
+                        fx["strength"]
+                        if fx["strength"] is not None
+                        else self._parse_recommended_weight(
+                            fx_meta.get("recommended_strength"), default=0.75
+                        )
+                    )
+                    fx_entry: Dict[str, Any] = {
+                        "node_id": fx["node_id"],
+                        "lora_name": fx["lora_name"],
+                        "strength": fx_eff_str,
+                        "workflow_status": "FIXED_IN_PROFILE",
+                        "trigger_words": fx_meta.get("trigger_words") or [],
+                        "usage_instruction": "Always loaded by WORKFLOW_PROFILES (fixed_lora). Do NOT pass in selected_loras; include its trigger_words in the prompt.",
+                    }
+                    if fx["desc"]:
+                        fx_entry["desc"] = fx["desc"]
+                    fixed_summary.append(fx_entry)
+                no_lora_payload["configured_fixed_loras"] = fixed_summary
             if configured_loaders:
                 no_lora_payload["configured_model_loaders"] = configured_loaders
             if configured_switches_cfg:
@@ -4493,6 +4687,59 @@ class Tools:
                     "Priority candidate in this workflow (currently disabled). If relevant, add it to selected_loras; the tool will enable it and preserve its configured strength."
                 )
             priority_list.append(meta)
+
+        fixed_payload_entries: List[Dict[str, Any]] = []
+        if configured_fixed_loras:
+            priority_by_nk: Dict[str, Dict[str, Any]] = {
+                str(item.get("lora_name", "")).replace("\\", "/").lower(): item
+                for item in priority_list
+            }
+            for fx in configured_fixed_loras:
+                resolved_exact = self._resolve_exact_lora(fx["lora_name"], lora_map)
+                canonical_name = resolved_exact or lora_map.get(fx["norm_key"], fx["lora_name"])
+                fx_meta = await asyncio.to_thread(
+                    self._extract_lora_info, canonical_name, catalog_map
+                )
+                fx_eff_str = (
+                    fx["strength"]
+                    if fx["strength"] is not None
+                    else self._parse_recommended_weight(
+                        fx_meta.get("recommended_strength"), default=0.75
+                    )
+                )
+                fx_meta["workflow_status"] = "FIXED_IN_PROFILE"
+                fx_meta["workflow_strength"] = fx_eff_str
+                fx_meta["fixed_node_id"] = fx["node_id"]
+                if fx["desc"]:
+                    fx_meta["desc"] = fx["desc"]
+                if resolved_exact is None:
+                    fx_meta["missing_in_comfyui"] = True
+                    fx_meta["usage_instruction"] = (
+                        "Configured as fixed_lora in WORKFLOW_PROFILES, but NOT found in ComfyUI's live LoraLoader list. "
+                        "Generation will abort until the path is fixed or ComfyUI refreshes."
+                    )
+                else:
+                    fx_meta["usage_instruction"] = (
+                        "Always loaded by WORKFLOW_PROFILES (fixed_lora). Do NOT add it again to selected_loras; "
+                        "include its trigger_words in the prompt."
+                    )
+                canon_nk = canonical_name.replace("\\", "/").lower()
+                if canon_nk in priority_by_nk:
+                    priority_by_nk[canon_nk].clear()
+                    priority_by_nk[canon_nk].update(fx_meta)
+                else:
+                    priority_list.append(fx_meta)
+                    priority_by_nk[canon_nk] = fx_meta
+                fx_summary: Dict[str, Any] = {
+                    "node_id": fx["node_id"],
+                    "lora_name": canonical_name,
+                    "strength": fx_eff_str,
+                }
+                if fx["desc"]:
+                    fx_summary["desc"] = fx["desc"]
+                if resolved_exact is None:
+                    fx_summary["missing_in_comfyui"] = True
+                fixed_payload_entries.append(fx_summary)
 
         kw = keyword.strip().lower()
         stage_kw = stage.strip().lower()
@@ -4708,6 +4955,8 @@ class Tools:
             except Exception:
                 pass
         payload["sampler_tuning_info"] = sampler_info
+        if fixed_payload_entries:
+            payload["configured_fixed_loras"] = fixed_payload_entries
         if configured_loaders:
             payload["configured_model_loaders"] = configured_loaders
         if configured_switches_cfg:
@@ -5310,6 +5559,9 @@ class Tools:
                 workflow_name, __user__
             )
             route_map = self._parse_lora_node_map(profile.get("lora_node_map"))
+            configured_fixed_loras = self._parse_fixed_loras(
+                profile.get("fixed_loras"), wf_name=wf_name
+            )
             normalized_switches = self._normalize_switch_overrides(switches, wf_name=wf_name)
         except ValueError as e:
             return str(e)
@@ -5466,6 +5718,144 @@ class Tools:
                     }
                 )
 
+            lora_map: Dict[str, str] = {}
+            fixed_lora_keys = set()
+            if configured_fixed_loras or (requested_lora_entries and route_map):
+                try:
+                    lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
+                except Exception as e:
+                    return f"Could not connect to ComfyUI to validate the LoRA list: {e}"
+
+            # 1.1 Apply fixed_lora entries from WORKFLOW_PROFILES (always enabled, pinned strength).
+            if configured_fixed_loras:
+                missing_fixed_loras: List[Dict[str, Any]] = []
+                resolved_fixed: List[Dict[str, Any]] = []
+                for fx in configured_fixed_loras:
+                    exact = self._resolve_exact_lora(fx["lora_name"], lora_map)
+                    if not exact:
+                        miss_item: Dict[str, Any] = {
+                            "node_id": fx["node_id"],
+                            "requested": fx["lora_name"],
+                        }
+                        suggestions = self._suggest_similar_loras(fx["lora_name"], lora_map, limit=3)
+                        if suggestions:
+                            miss_item["did_you_mean"] = suggestions
+                        folder_loras, folder_total = self._list_same_folder_loras(
+                            fx["lora_name"], lora_map, limit=20
+                        )
+                        if folder_loras:
+                            miss_item["same_folder_loras"] = folder_loras
+                            if folder_total > len(folder_loras):
+                                miss_item["same_folder_total"] = folder_total
+                        missing_fixed_loras.append(miss_item)
+                        continue
+                    nk = exact.replace("\\", "/").lower()
+                    card_entry = catalog_map.get(nk, {}).get("card") or {}
+                    final_str = (
+                        fx["strength"]
+                        if fx["strength"] is not None
+                        else self._parse_recommended_weight(
+                            card_entry.get("recommended_weight"), default=0.75
+                        )
+                    )
+                    resolved_fixed.append(
+                        {
+                            "node_id": fx["node_id"],
+                            "exact_name": exact,
+                            "norm_key": nk,
+                            "strength": final_str,
+                        }
+                    )
+
+                if missing_fixed_loras:
+                    if __event_emitter__:
+                        await __event_emitter__(
+                            {
+                                "type": "status",
+                                "data": {
+                                    "description": f"Generation aborted: {len(missing_fixed_loras)} fixed_lora entry/entries not found in ComfyUI.",
+                                    "done": True,
+                                },
+                            }
+                        )
+                    return json.dumps(
+                        {
+                            "error": (
+                                f"Generation aborted before queuing ComfyUI because one or more fixed_lora entries "
+                                f"in WORKFLOW_PROFILES[{wf_name}] do not exist in ComfyUI's live /object_info/LoraLoader list."
+                            ),
+                            "missing_fixed_loras": missing_fixed_loras,
+                            "next_step": (
+                                "Update the fixed_lora path in Tool Settings (Valves) -> WORKFLOW_PROFILES to match a real "
+                                "ComfyUI LoRA path (or refresh ComfyUI), then retry."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+
+                for fx_item in resolved_fixed:
+                    target_node_id = fx_item["node_id"]
+                    exact_name = fx_item["exact_name"]
+                    nk = fx_item["norm_key"]
+                    final_str = fx_item["strength"]
+                    target_node = base_workflow.get(target_node_id)
+                    if not isinstance(target_node, dict):
+                        return f"fixed_lora node ID {target_node_id} is missing from workflow [{wf_name}]."
+                    inputs = target_node.setdefault("inputs", {})
+                    if not isinstance(inputs, dict):
+                        return f"fixed_lora node ID {target_node_id} in workflow [{wf_name}] has no editable inputs mapping."
+                    class_type = target_node.get("class_type", "")
+
+                    if class_type in ("LoraLoader", "LoraLoaderModelOnly"):
+                        inputs["lora_name"] = exact_name
+                        if "strength_model" in inputs:
+                            inputs["strength_model"] = final_str
+                        if "strength_clip" in inputs:
+                            inputs["strength_clip"] = final_str
+                    else:
+                        existing_slot = None
+                        for sk, sv in inputs.items():
+                            if isinstance(sv, dict) and "lora" in sv:
+                                existing_raw = str(sv.get("lora") or "").strip()
+                                if existing_raw and existing_raw.replace("\\", "/").lower() == nk:
+                                    existing_slot = sv
+                                    break
+                        if existing_slot is not None:
+                            existing_slot["on"] = True
+                            existing_slot["lora"] = exact_name
+                            existing_slot["strength"] = final_str
+                        else:
+                            cnt = 1
+                            while f"lora_{cnt}" in inputs:
+                                cnt += 1
+                            inputs[f"lora_{cnt}"] = {
+                                "on": True,
+                                "lora": exact_name,
+                                "strength": final_str,
+                            }
+
+                    active_wf_notes[nk] = f"[fixed] {exact_name} ({final_str})"
+                    snapshot_loras_map[nk] = {
+                        "lora_name": exact_name,
+                        "strength": final_str,
+                    }
+                    if exact_name not in active_lora_keys_for_triggers:
+                        active_lora_keys_for_triggers.append(exact_name)
+                    handled_wf_keys.add(nk)
+                    fixed_lora_keys.add(nk)
+
+            if fixed_lora_keys and requested_lora_entries:
+                requested_lora_entries = [
+                    e
+                    for e in requested_lora_entries
+                    if (
+                        (self._resolve_exact_lora(e["raw_req"], lora_map) or e["raw_req"])
+                        .replace("\\", "/")
+                        .lower()
+                        not in fixed_lora_keys
+                    )
+                ]
+
             if requested_lora_entries and not route_map:
                 if __event_emitter__:
                     await __event_emitter__(
@@ -5493,11 +5883,6 @@ class Tools:
                 )
 
             if requested_lora_entries and route_map:
-                try:
-                    lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
-                except Exception as e:
-                    return f"Could not connect to ComfyUI to validate the LoRA list: {e}"
-
                 expanded_requests: List[Dict[str, Any]] = []
                 resolved_keys = set()
                 missing_loras: List[Dict[str, Any]] = []
@@ -5602,6 +5987,9 @@ class Tools:
                     explicit_strength = req_item["explicit_strength"]
                     is_auto_paired = bool(req_item.get("is_auto_paired"))
                     card_entry = catalog_map.get(norm_key, {}).get("card")
+
+                    if norm_key in fixed_lora_keys:
+                        continue
 
                     if norm_key in wf_loras:
                         if norm_key in handled_wf_keys:
