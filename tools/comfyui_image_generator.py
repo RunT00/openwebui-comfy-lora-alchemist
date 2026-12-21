@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.4.1
+version: 2.4.2
 license: MIT
 """
 
@@ -642,6 +642,7 @@ class Tools:
         self._last_finish_ts: float = 0.0
         self._consecutive_blocks: int = 0
         self._last_generation_snapshot: Optional[Dict[str, Any]] = None
+        self._megapixel_nudged_key: Optional[tuple] = None
 
     def _http_get_json(self, url: str, timeout: int = 10) -> Dict[str, Any]:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -3825,6 +3826,76 @@ class Tools:
             info["per_node_resolutions"] = per_node_map
         return info
 
+    @staticmethod
+    def _format_resolution_policy_summary(policy: Dict[str, Any]) -> str:
+        """Compact one-line summary of the live resolution policy for generation responses."""
+        mode = str(policy.get("mode") or "default")
+        if mode == "fixed_valve":
+            return (
+                f"mode=fixed_valve ({policy.get('resolution')}); "
+                "omit width/height unless user explicitly asks to change size or ratio"
+            )
+        if mode == "megapixel":
+            mp = policy.get("megapixel")
+            return (
+                f"mode=megapixel (~{mp} MP); "
+                "pass BOTH width and height matching the scene's natural aspect ratio on future calls (auto-rescaled)"
+            )
+        if mode == "megapixel_with_ratio":
+            mp = policy.get("megapixel")
+            ar = policy.get("aspect_ratio")
+            return (
+                f"mode=megapixel_with_ratio (~{mp} MP, {ar}); "
+                "omit width/height unless user explicitly asks to change size or ratio"
+            )
+        if mode == "aspect_ratio":
+            ar = policy.get("aspect_ratio")
+            return (
+                f"mode=aspect_ratio ({ar}, ~1.0 MP); "
+                "omit width/height unless user explicitly asks to change size or ratio"
+            )
+        if mode == "invalid":
+            return f"mode=invalid ({policy.get('error', '')})"
+        return (
+            "mode=default; "
+            "omit width/height to keep workflow default, or pass both to match a requested aspect ratio/size"
+        )
+
+    @staticmethod
+    def _is_blank_dim_arg(val: Any) -> bool:
+        """Return True when an optional width/height tool argument was omitted or blank."""
+        if val is None or isinstance(val, bool):
+            return True
+        if isinstance(val, str) and not val.strip():
+            return True
+        return False
+
+    def _should_nudge_megapixel_dims(
+        self,
+        policy: Dict[str, Any],
+        profile: Dict[str, Any],
+        wf_name: str,
+        width: Any,
+        height: Any,
+    ) -> bool:
+        """Return True if mode='megapixel' has an unpinned latent target and caller omitted both dims."""
+        if policy.get("mode") != "megapixel":
+            return False
+        if not (self._is_blank_dim_arg(width) and self._is_blank_dim_arg(height)):
+            return False
+        try:
+            profile_latents = self._parse_latent_node_config(
+                profile.get("latent_node_id"), wf_name=wf_name
+            )
+            _, valve_per_node_res, _ = self._parse_resolution_valve(
+                getattr(self.valves, "RESOLUTION", "")
+            )
+        except ValueError:
+            return False
+        if not profile_latents:
+            return True
+        return any(wh is None and nid not in valve_per_node_res for nid, wh in profile_latents)
+
     def _apply_resolution_settings(
         self,
         workflow: Dict[str, Any],
@@ -5251,6 +5322,7 @@ class Tools:
         ):
             self._current_turn_key = turn_key
             self._turn_gen_count = 0
+            self._megapixel_nudged_key = None
 
         loras_sig = json.dumps(selected_loras or [], sort_keys=True, ensure_ascii=False)
         prompt_sig = prompt if verbatim else prompt.strip()
@@ -5284,6 +5356,22 @@ class Tools:
                 return (
                     "TASK_STATE: LIMIT REACHED. Maximum 5 sequential generations per user message reached. "
                     "Stop calling any tools and reply directly to the user in the user's language."
+                )
+
+        live_res_policy = self._build_resolution_policy_info()
+        if self._should_nudge_megapixel_dims(
+            live_res_policy, profile, wf_name, width, height
+        ):
+            mp_val = live_res_policy.get("megapixel")
+            nudge_key = (turn_key, wf_name, mp_val)
+            if nudge_key != self._megapixel_nudged_key:
+                self._megapixel_nudged_key = nudge_key
+                return (
+                    f"ACTION_REQUIRED: The active resolution_policy is now mode='megapixel' (~{mp_val} MP, 1024x1024 base). "
+                    "No image was queued yet because both width and height were omitted. "
+                    "Re-call generate_image_with_loras right now with the same arguments plus BOTH `width` and `height` "
+                    "matching the prompt's natural framing/aspect ratio (e.g. 1216x832 landscape, 832x1216 portrait, 1024x1024 square); "
+                    f"the tool will automatically rescale them to ~{mp_val} MP (aligned to 16)."
                 )
 
         self._consecutive_blocks = 0
@@ -6344,9 +6432,12 @@ class Tools:
                     f", Switches: {', '.join(switch_notes)}" if switch_notes else ""
                 )
 
+                live_res_policy_text = self._format_resolution_policy_summary(
+                    self._build_resolution_policy_info()
+                )
                 return (
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
-                    f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, resolution: {resolution_summary}, pipeline: {' -> '.join(all_node_notes)}, "
+                    f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, resolution: {resolution_summary}, resolution_policy: {live_res_policy_text}, pipeline: {' -> '.join(all_node_notes)}, "
                     f"verbatim: {bool(verbatim)}, used_prompt: {used_prompt_text}, used_negative_prompt: {used_neg_text}{neg_ignore_suffix}, "
                     f"LoRAs: {lora_text}{trigger_note}{model_loader_suffix}{switches_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
