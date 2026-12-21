@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.5.0
+version: 2.5.1
 license: MIT
 """
 
@@ -2108,19 +2108,20 @@ class Tools:
                     f"Invalid '{raw_key}' entry {main_part!r} in WORKFLOW_PROFILES[{section_name}]: "
                     "missing LoRA relative path."
                 )
-            try:
-                parsed_str = float(raw_strength)
-            except (TypeError, ValueError) as e:
-                raise ValueError(
-                    f"Invalid strength {raw_strength!r} in '{raw_key}' for WORKFLOW_PROFILES[{section_name}]: "
-                    "expected a finite number (e.g. '0.8')."
-                ) from e
-            if not math.isfinite(parsed_str):
-                raise ValueError(
-                    f"Invalid strength {raw_strength!r} in '{raw_key}' for WORKFLOW_PROFILES[{section_name}]: "
-                    "value must be finite."
-                )
-            strength = parsed_str
+            if raw_strength != "":
+                try:
+                    parsed_str = float(raw_strength)
+                except (TypeError, ValueError) as e:
+                    raise ValueError(
+                        f"Invalid strength {raw_strength!r} in '{raw_key}' for WORKFLOW_PROFILES[{section_name}]: "
+                        "expected a finite number (e.g. '0.8')."
+                    ) from e
+                if not math.isfinite(parsed_str):
+                    raise ValueError(
+                        f"Invalid strength {raw_strength!r} in '{raw_key}' for WORKFLOW_PROFILES[{section_name}]: "
+                        "value must be finite."
+                    )
+                strength = parsed_str
         else:
             path_part = cls._strip_wrapping_quotes(rest)
         if not path_part:
@@ -4603,9 +4604,16 @@ class Tools:
                         "node_id": fx["node_id"],
                         "lora_name": fx["lora_name"],
                         "strength": fx_eff_str,
+                        "strength_pinned": fx["strength"] is not None,
                         "workflow_status": "FIXED_IN_PROFILE",
                         "trigger_words": fx_meta.get("trigger_words") or [],
-                        "usage_instruction": "Always loaded by WORKFLOW_PROFILES (fixed_lora). Do NOT pass in selected_loras; include its trigger_words in the prompt.",
+                        "usage_instruction": (
+                            "Always loaded by WORKFLOW_PROFILES (fixed_lora) with pinned strength. "
+                            "Do NOT pass in selected_loras; include its trigger_words in the prompt."
+                            if fx["strength"] is not None
+                            else f"Always loaded by WORKFLOW_PROFILES (fixed_lora) with blank strength (auto-defaults to {fx_eff_str}). "
+                            "Include its trigger_words in the prompt; optionally pass it in selected_loras with an explicit strength to set a better strength."
+                        ),
                     }
                     if fx["desc"]:
                         fx_entry["desc"] = fx["desc"]
@@ -4718,10 +4726,16 @@ class Tools:
                         "Configured as fixed_lora in WORKFLOW_PROFILES, but NOT found in ComfyUI's live LoraLoader list. "
                         "Generation will abort until the path is fixed or ComfyUI refreshes."
                     )
-                else:
+                elif fx["strength"] is not None:
                     fx_meta["usage_instruction"] = (
-                        "Always loaded by WORKFLOW_PROFILES (fixed_lora). Do NOT add it again to selected_loras; "
+                        "Always loaded by WORKFLOW_PROFILES (fixed_lora) with pinned strength. Do NOT add it again to selected_loras; "
                         "include its trigger_words in the prompt."
+                    )
+                else:
+                    fx_meta["strength_pinned"] = False
+                    fx_meta["usage_instruction"] = (
+                        f"Always loaded by WORKFLOW_PROFILES (fixed_lora) with blank strength (auto-defaults to {fx_eff_str}). "
+                        "Include its trigger_words in the prompt; optionally pass it in selected_loras with an explicit strength to set a better strength."
                     )
                 canon_nk = canonical_name.replace("\\", "/").lower()
                 if canon_nk in priority_by_nk:
@@ -5726,8 +5740,26 @@ class Tools:
                 except Exception as e:
                     return f"Could not connect to ComfyUI to validate the LoRA list: {e}"
 
-            # 1.1 Apply fixed_lora entries from WORKFLOW_PROFILES (always enabled, pinned strength).
+            # 1.1 Apply fixed_lora entries from WORKFLOW_PROFILES (always enabled).
             if configured_fixed_loras:
+                # Allow LLM explicit strength in selected_loras to fill blank (unpinned) fixed_lora entries.
+                llm_explicit_strengths: Dict[str, float] = {}
+                for req_entry in requested_lora_entries:
+                    if not req_entry["has_explicit_strength"]:
+                        continue
+                    try:
+                        parsed_llm_str = float(req_entry["raw_strength"])
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isfinite(parsed_llm_str):
+                        continue
+                    req_nk = (
+                        (self._resolve_exact_lora(req_entry["raw_req"], lora_map) or req_entry["raw_req"])
+                        .replace("\\", "/")
+                        .lower()
+                    )
+                    llm_explicit_strengths[req_nk] = parsed_llm_str
+
                 missing_fixed_loras: List[Dict[str, Any]] = []
                 resolved_fixed: List[Dict[str, Any]] = []
                 for fx in configured_fixed_loras:
@@ -5751,13 +5783,14 @@ class Tools:
                         continue
                     nk = exact.replace("\\", "/").lower()
                     card_entry = catalog_map.get(nk, {}).get("card") or {}
-                    final_str = (
-                        fx["strength"]
-                        if fx["strength"] is not None
-                        else self._parse_recommended_weight(
+                    if fx["strength"] is not None:
+                        final_str = fx["strength"]
+                    elif nk in llm_explicit_strengths:
+                        final_str = llm_explicit_strengths[nk]
+                    else:
+                        final_str = self._parse_recommended_weight(
                             card_entry.get("recommended_weight"), default=0.75
                         )
-                    )
                     resolved_fixed.append(
                         {
                             "node_id": fx["node_id"],
