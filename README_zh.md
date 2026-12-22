@@ -118,12 +118,12 @@ services:
 | 工作流 JSON 文件 | `workflow_path` | **必填**。可填相对于 `WORKFLOW_DIR` 的路径（如 `txt2img_api.json`），也兼容绝对路径（如 `/workflows/txt2img_api.json`）。 |
 | **正向提示词**（连到 `positive`） | `positive_node_id_and_key` | **必填**。推荐 `<id>:<input_key>`（如 `6:text`），多个用逗号分隔；兼容旧版 `<id>.<input_key>`。 |
 | **负向提示词**（连到 `negative`） | `negative_node_id_and_key` | 选填。格式同上；蒸馏 / `CFG=1` / 无负向分支工作流留空即可。 |
-| **LoRA 加载器**（`LoraLoader` / `Power Lora Loader`） | `lora` | 选填（需要动态注入 `selected_loras` 时必填）。格式 `<文件夹或底模名>:<节点ID> \| 可选说明`。 |
+| **LoRA 加载器**（`LoraLoader` / `Power Lora Loader`） | `lora` | 选填（需要动态注入 `selected_loras` 时必填）。格式 `<文件夹或底模名>:<节点ID> \| 可选说明`（如 `Flux/:10 \| Flux LoRA`）。 |
 | **潜空间尺寸**（`EmptyLatentImage` 等） | `latent_node_id` | 选填。`5` / `5, 18` 跟随 Valve 或模型选比例，或 `5:832x1216` 锁定单节点固定尺寸；留空自动检测。 |
-| **采样器**（`KSampler`） | `ksampler` | 选填。`base:3`、裸数字 `3` 或多行；支持配置默认参数（`steps`、`cfg`、`denoise` 等）。 |
+| **采样器**（`KSampler`） | `ksampler` | 选填。`base:3`、裸数字 `3` 或多行；支持配置默认参数（如 `base:3 (steps=25, cfg=4.0)`）。 |
 | **输出图像**（`SaveImage` / `PreviewImage`） | `output_node_whitelist` | 选填。仅回传指定节点 ID 的图片（逗号分隔，如 `9`）。 |
-| **参考图加载**（`LoadImage`） | `load_image_node_id` | 仅图生图/参考图工作流需要。 |
-| **模型 / CLIP / VAE 加载器** | `load_model`、`load_clip`、`load_vae` | 选填权重路径覆盖（`<节点ID>:<相对路径>`；`DualCLIPLoader` 用 `\|` 分隔多个路径）。 |
+| **参考图加载**（`LoadImage`） | `load_image_node_id` | 仅图生图/参考图工作流需要（如 `12`）。 |
+| **模型 / CLIP / VAE 加载器** | `load_model`、`load_clip`、`load_vae` | 选填权重路径覆盖（如 `12:ZImageBase/model.safetensors`、`11:clip_l.safetensors \| t5xxl.safetensors`、`13:ae.safetensors`）。 |
 
 > 另支持可重复的 `fixed_lora`（始终加载的固定 LoRA）与 `switch`（布尔开关覆写），完整参数与语法见 [`tools/README_zh.md`](tools/README_zh.md)。
 

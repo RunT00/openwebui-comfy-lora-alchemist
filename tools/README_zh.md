@@ -50,12 +50,19 @@
 ## `WORKFLOW_PROFILES` 进阶指令（`comfyui_image_generator.py`）
 
 - **提示词节点**：`positive_node_id_and_key` / `negative_node_id_and_key` 推荐 `<id>:<input_key>`（兼容子图节点 ID/字段名含冒号），仍支持旧版 `<id>.<input_key>`。
+  - 示例：`positive_node_id_and_key = 6:text, 12:4:prompt`（或旧版 `negative_node_id_and_key = 7.text`）。
 - **LoRA 路由**：`lora = <文件夹或底模名>:<节点ID> | 可选说明`（子目录优先，其次底模名，最后 `*`）。遇到不存在、未路由或无路由配置时会在提交前直接中止，并返回 `did_you_mean` 与 `same_folder_loras` 提示。
+  - 示例：`lora = wan2.2/high_noise/:10 | Wan 高噪`、`lora = Illustrious:10 | 按索引底模名`，或兜底 `lora = *:10 | 默认加载器`。
 - **固定 LoRA**：可重复写 `fixed_lora = <node_id>:<relative_path>[:<strength>] | 可选说明`（或 JSON `fixed_loras`）。`strength` 留空（含结尾 `:`）时自动取索引推荐权重或 `0.75`，支持模型显式覆盖并自动注入触发词。
-- **采样器默认参数**：`ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | desc`（运行时 `sampler_overrides` 优先）。
+  - 示例：`fixed_lora = 10:Flux/style.safetensors:0.8 | 常驻画风` 或 `fixed_lora = 10:Flux/detailer.safetensors:`（自动权重）。
+- **采样器默认参数**：`ksampler = <阶段名>:<节点ID> (key=val, ...) | 可选说明`（运行时 `sampler_overrides` 优先）。
+  - 示例：`ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | 主采样器`（运行时覆盖：`sampler_overrides={"base": {"steps": 30}}`）。
 - **权重路径覆写**：`load_model`、`load_clip`、`load_vae` 使用 `<node_id>:<relative_path>`（`DualCLIPLoader` 用 `|` 分隔多个路径），提交前会对照 ComfyUI `/object_info` 校验。
+  - 示例：`load_model = 12:ZImageBase/model.safetensors`、`load_clip = 11:clip_l.safetensors | t5xxl.safetensors`、`load_vae = 13:ae.safetensors`。
 - **布尔开关**：可重复写 `switch = <name>:<node_id>.<input_key>[=<true|false>] | 可选说明`，通过 `workflow_switches` 暴露给模型并可用 `switches=...` 按次覆盖。
+  - 示例：`switch = sd_upscale:999.boolean=true | SD 放大`（按次覆盖：`generate_image_with_loras(..., switches={"sd_upscale": false})`）。
 - **分辨率策略（`resolution_policy`）**：在 `list_local_loras` / `read_lora_recipe` 中透出并在生图完成时实时回显；当 `mode='megapixel'` 且存在未固定节点但模型漏传 `width`/`height` 时，先返回一次 `ACTION_REQUIRED` 提醒重调，若紧接着仍省略则回退 `fallback:832x1216`。
+  - 示例：`{"mode": "megapixel", "megapixel": 1.0, "base_pixels_per_mp": "1024x1024"}` → 调用 `generate_image_with_loras` 时传 `width=896, height=1152`（自动按 `~1.0 MP` 等比缩放并按 16 对齐）。
 
 ## 使用提示
 

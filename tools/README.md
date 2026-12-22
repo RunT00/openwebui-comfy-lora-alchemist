@@ -50,12 +50,19 @@ Individual users can also set `UserValves.PREFERRED_WORKFLOW` in `comfyui_image_
 ## `WORKFLOW_PROFILES` Directives (`comfyui_image_generator.py`)
 
 - **Prompt targets**: `positive_node_id_and_key` / `negative_node_id_and_key` recommend `<id>:<input_key>` (handles colons in subgraph IDs/keys); legacy `<id>.<input_key>` also works.
+  - Example: `positive_node_id_and_key = 6:text, 12:4:prompt` (or legacy `negative_node_id_and_key = 7.text`).
 - **LoRA routing**: `lora = <folder_or_base_model>:<node_id> | optional desc` (longest folder prefix wins, then indexed `base_model`, then `*`). Missing/unrouted LoRAs abort before queuing with `did_you_mean` and `same_folder_loras` hints.
+  - Example: `lora = wan2.2/high_noise/:10 | Wan high-noise`, `lora = Illustrious:10 | Indexed base model`, or fallback `lora = *:10 | Default loader`.
 - **Fixed LoRAs**: Repeatable `fixed_lora = <node_id>:<relative_path>[:<strength>] | optional desc` (or JSON `fixed_loras`). Blank strength (including trailing `:`) uses the catalog recommended weight or `0.75` and allows explicit LLM override; trigger words are auto-injected.
-- **Sampler defaults**: `ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | desc` (runtime `sampler_overrides` takes precedence).
+  - Example: `fixed_lora = 10:Flux/style.safetensors:0.8 | House style` or `fixed_lora = 10:Flux/detailer.safetensors:` (auto strength).
+- **Sampler defaults**: `ksampler = <stage>:<node_id> (key=val, ...) | optional desc` (runtime `sampler_overrides` takes precedence).
+  - Example: `ksampler = base:3 (steps=25, cfg=4.0, denoise=1.0, sampler_name=euler, scheduler=simple) | Main KSampler` (runtime override: `sampler_overrides={"base": {"steps": 30}}`).
 - **Loader overrides**: `load_model`, `load_clip`, `load_vae` as `<node_id>:<relative_path>` (`|` separates DualCLIPLoader paths), validated against ComfyUI `/object_info`.
+  - Example: `load_model = 12:ZImageBase/model.safetensors`, `load_clip = 11:clip_l.safetensors | t5xxl.safetensors`, `load_vae = 13:ae.safetensors`.
 - **Boolean switches**: Repeatable `switch = <name>:<node_id>.<input_key>[=<true|false>] | optional desc`; exposed via `workflow_switches` and overridable via `switches=...`.
-- **Resolution policy**: Exposed in `list_local_loras` / `read_lora_recipe` and echoed on generation completion. When `mode='megapixel'` has unpinned nodes and omits `width`/`height`, the tool issues a one-shot `ACTION_REQUIRED` retry prompt before falling back to `fallback:832x1216` on an immediate repeat.
+  - Example: `switch = sd_upscale:999.boolean=true | SD Upscale` (per-call override: `generate_image_with_loras(..., switches={"sd_upscale": false})`).
+- **Resolution policy (`resolution_policy`)**: Exposed in `list_local_loras` / `read_lora_recipe` and echoed on generation completion. When `mode='megapixel'` has unpinned nodes and omits `width`/`height`, the tool issues a one-shot `ACTION_REQUIRED` retry prompt before falling back to `fallback:832x1216` on an immediate repeat.
+  - Example: `{"mode": "megapixel", "megapixel": 1.0, "base_pixels_per_mp": "1024x1024"}` → pass `width=896, height=1152` on `generate_image_with_loras` (rescaled to `~1.0 MP`, aligned to 16).
 
 ## Usage Tips
 

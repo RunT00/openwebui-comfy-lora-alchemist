@@ -118,12 +118,12 @@ Read the `#ID` badges on your canvas (digits only, without `#`):
 | Workflow JSON file | `workflow_path` | **Required**. Relative path under `WORKFLOW_DIR` (e.g. `txt2img_api.json`) or full path (e.g. `/workflows/txt2img_api.json`). |
 | **Positive Prompt** (`CLIPTextEncode` → `positive`) | `positive_node_id_and_key` | **Required**. Format `<id>:<input_key>` (e.g. `6:text`), comma-separated for multiple nodes. Legacy `<id>.<input_key>` also works. |
 | **Negative Prompt** (`CLIPTextEncode` → `negative`) | `negative_node_id_and_key` | Optional. Same format; leave blank for distilled / `CFG=1` workflows. |
-| **LoRA Loader** (`LoraLoader` / `Power Lora Loader`) | `lora` | Optional (required to inject dynamic `selected_loras`). Format `<folder_or_base_model>:<node_id> \| optional desc`. |
+| **LoRA Loader** (`LoraLoader` / `Power Lora Loader`) | `lora` | Optional (required to inject dynamic `selected_loras`). Format `<folder_or_base_model>:<node_id> \| optional desc` (e.g. `Flux/:10 \| Flux LoRA`). |
 | **Empty Latent** (`EmptyLatentImage` etc.) | `latent_node_id` | Optional. `5` / `5, 18` for Valve/LLM sizing, or `5:832x1216` to pin fixed per-node sizes. Auto-detected if omitted. |
-| **Sampler** (`KSampler`) | `ksampler` | Optional. `base:3`, bare `3`, or multiple lines; supports default params (`steps`, `cfg`, `denoise`, etc.). |
+| **Sampler** (`KSampler`) | `ksampler` | Optional. `base:3`, bare `3`, or multiple lines; supports default params (e.g. `base:3 (steps=25, cfg=4.0)`). |
 | **Output Image** (`SaveImage` / `PreviewImage`) | `output_node_whitelist` | Optional. Comma-separated node IDs to return (e.g. `9`). |
-| **Load Image** (`LoadImage`) | `load_image_node_id` | Needed only for reference / `img2img` workflows. |
-| **Model / CLIP / VAE Loaders** | `load_model`, `load_clip`, `load_vae` | Optional weight path overrides (`<node_id>:<relative_path>`; `\|` separates DualCLIP paths). |
+| **Load Image** (`LoadImage`) | `load_image_node_id` | Needed only for reference / `img2img` workflows (e.g. `12`). |
+| **Model / CLIP / VAE Loaders** | `load_model`, `load_clip`, `load_vae` | Optional weight path overrides (e.g. `12:ZImageBase/model.safetensors`, `11:clip_l.safetensors \| t5xxl.safetensors`, `13:ae.safetensors`). |
 
 > Also supports repeatable `fixed_lora` (always-loaded LoRAs) and `switch` (boolean node overrides). See [`tools/README.md`](tools/README.md) for the full Valve & directive reference.
 
