@@ -69,7 +69,7 @@ services:
 > Keeping the container paths at `/loras`, `/outputs`, and `/workflows` lets default Valves work out of the box. If you mount them at different container paths (or run Open WebUI natively), update `LORA_DIR`, `OUTPUT_DIR`, and `WORKFLOW_DIR` in `comfyui_image_generator.py` Valves to match.
 
 - On Windows YAML, prefer forward slashes (e.g., `D:/ComfyUI/models/loras:/loras`) and create the host `workflows` folder first if needed.
-- **ComfyUI / LLM URL**: Use `http://host.docker.internal:8188` from Docker on the same machine, or `http://127.0.0.1:8188` for native host installs.
+- **ComfyUI URL**: From Docker on the same machine, use `http://host.docker.internal:<port>` (e.g., `http://host.docker.internal:8188`, ComfyUI's default port); for native host installs, use `http://127.0.0.1:<port>`. Replace the host/port if ComfyUI uses a custom `--port` or runs on another machine.
 
 ---
 

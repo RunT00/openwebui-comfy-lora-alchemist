@@ -19,7 +19,7 @@ Click the **gear icon (Settings / Valves)** next to an installed tool to configu
 | Tool | Setting | Default | Priority | Purpose |
 | --- | --- | --- | --- | --- |
 | **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | INI template | **⚠️ Required** | Workflow profiles in `=== start ===` / `=== end ===` INI format (or legacy JSON starting with `{`). Auto-scans workflow JSON to emit a draft when required IDs are missing/invalid. |
-|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI API base URL reachable from Open WebUI (use `http://127.0.0.1:8188` for native host installs). |
+|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI API base URL reachable from Open WebUI (replace port/host if customized; e.g. `http://127.0.0.1:8188` for native host installs). |
 |  | `LORA_DIR` | `/loras` | **🔍 Check** | LoRA root directory visible to Open WebUI. |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 Check** | ComfyUI output directory visible to Open WebUI. |
 |  | `WORKFLOW_DIR` | `/workflows` | **🔍 Check** | Workflow root directory; relative `workflow_path` entries resolve here (absolute paths also work). |

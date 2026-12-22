@@ -69,7 +69,7 @@ services:
 > 保持容器内路径为 `/loras`、`/outputs`、`/workflows` 可直接使用默认 Valves 参数，无需额外修改。如果你挂载到了其他容器路径（或原生部署 Open WebUI），只需在 `comfyui_image_generator.py` 的 Valves 中同步修改 `LORA_DIR`、`OUTPUT_DIR` 和 `WORKFLOW_DIR` 即可。
 
 - Windows YAML 建议使用正斜杠（如 `D:/ComfyUI/models/loras:/loras`），若宿主机没有 `workflows` 目录请提前新建。
-- **访问地址**：Docker 与 ComfyUI 同机时填 `http://host.docker.internal:8188`；宿主机原生部署填 `http://127.0.0.1:8188`。
+- **ComfyUI 访问地址**：Docker 与 ComfyUI 同机时填 `http://host.docker.internal:<端口>`（默认端口为 `8188`，即 `http://host.docker.internal:8188`）；宿主机原生部署填 `http://127.0.0.1:<端口>`。若修改了 ComfyUI `--port` 或部署在其他机器，请替换为实际地址和端口。
 
 ---
 

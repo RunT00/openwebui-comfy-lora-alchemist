@@ -19,7 +19,7 @@
 | 所属工具 | 参数名 | 默认值 | 配置建议 | 作用说明 |
 | --- | --- | --- | --- | --- |
 | **`comfyui_image_generator.py`** | `WORKFLOW_PROFILES` | INI 填空模板 | **⚠️ 必改** | `=== start ===` / `=== end ===` INI 工作流配置（兼容 `{` 开头的旧版 JSON）。漏填或错填节点时会自动扫描 JSON 并返回填空草稿。 |
-|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | Open WebUI 访问 ComfyUI 的地址（宿主机原生安装请填 `http://127.0.0.1:8188`）。 |
+|  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | Open WebUI 访问 ComfyUI 的地址（若自定义了端口/主机请替换；宿主机原生部署如 `http://127.0.0.1:8188`）。 |
 |  | `LORA_DIR` | `/loras` | **🔍 建议核对** | Open WebUI 可访问的 LoRA 根目录。 |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | Open WebUI 可访问的 ComfyUI 输出目录。 |
 |  | `WORKFLOW_DIR` | `/workflows` | **🔍 建议核对** | 工作流根目录；`workflow_path` 可填相对于此目录的路径（也兼容绝对路径）。 |
