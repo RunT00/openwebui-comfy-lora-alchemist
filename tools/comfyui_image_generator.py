@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.7.1
+version: 2.7.2
 license: MIT
 """
 
@@ -4710,10 +4710,12 @@ class Tools:
                         "trigger_words": fx_meta.get("trigger_words") or [],
                         "usage_instruction": (
                             "Always loaded by WORKFLOW_PROFILES (fixed_lora) with pinned strength. "
-                            "Do NOT pass in selected_loras; include its trigger_words in the prompt."
+                            "Do NOT pass in selected_loras; include its trigger_words in the prompt. "
+                            "Pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                             if fx["strength"] is not None
                             else f"Always loaded by WORKFLOW_PROFILES (fixed_lora) with blank strength (auto-defaults to {fx_eff_str}). "
-                            "Include its trigger_words in the prompt; optionally pass it in selected_loras with an explicit strength to set a better strength."
+                            "Include its trigger_words in the prompt; optionally pass it in selected_loras with an explicit strength to set a better strength, "
+                            "or pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                         ),
                     }
                     if fx["desc"]:
@@ -4787,7 +4789,8 @@ class Tools:
                 meta["workflow_status"] = "ACTIVE_IN_WORKFLOW"
                 meta["workflow_strength"] = wf_item["strength"]
                 meta["usage_instruction"] = (
-                    "Enabled by default in this workflow. Include its trigger_words in the prompt; do not add it again to selected_loras."
+                    "Enabled by default in this workflow. Include its trigger_words in the prompt; do not add it again to selected_loras. "
+                    "Pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                 )
             else:
                 meta["workflow_status"] = "DISABLED_PRESET_IN_WORKFLOW"
@@ -4830,13 +4833,14 @@ class Tools:
                 elif fx["strength"] is not None:
                     fx_meta["usage_instruction"] = (
                         "Always loaded by WORKFLOW_PROFILES (fixed_lora) with pinned strength. Do NOT add it again to selected_loras; "
-                        "include its trigger_words in the prompt."
+                        "include its trigger_words in the prompt. Pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                     )
                 else:
                     fx_meta["strength_pinned"] = False
                     fx_meta["usage_instruction"] = (
                         f"Always loaded by WORKFLOW_PROFILES (fixed_lora) with blank strength (auto-defaults to {fx_eff_str}). "
-                        "Include its trigger_words in the prompt; optionally pass it in selected_loras with an explicit strength to set a better strength."
+                        "Include its trigger_words in the prompt; optionally pass it in selected_loras with an explicit strength to set a better strength, "
+                        "or pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                     )
                 canon_nk = canonical_name.replace("\\", "/").lower()
                 if canon_nk in priority_by_nk:
@@ -5642,6 +5646,7 @@ class Tools:
         negative_prompt: Optional[str] = None,
         verbatim: bool = False,
         switches: Optional[Dict[str, Any]] = None,
+        disable_loras: Optional[List[str]] = None,
         __user__: Optional[Dict[str, Any]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
@@ -5662,6 +5667,7 @@ class Tools:
         :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
         :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim while still auto-injecting missing LoRA trigger words into prompt only.
         :param switches: Optional boolean switch overrides mapped by switch name from workflow_switches in list_local_loras (e.g. {"sd_upscale": false, "face_detailer": true}). Leave omitted (None) to use the defaults configured in WORKFLOW_PROFILES / workflow JSON.
+        :param disable_loras: Optional list of LoRA names, relative paths, or stems to disable/bypass from the embedded workflow JSON or `WORKFLOW_PROFILES` `fixed_lora` entries (e.g. when a default photorealistic style LoRA conflicts with an anime request). Disables Power Lora Loader slots (`on=false`) or bypasses `LoraLoader`/`LoraLoaderModelOnly` nodes and skips their trigger word injection.
         """
         if self._is_generating:
             return (
@@ -5783,6 +5789,43 @@ class Tools:
             except ValueError as e:
                 return str(e)
             catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
+
+            # 0.9 Disable any embedded workflow / fixed_lora entries requested via disable_loras
+            # before inspecting active LoRAs or injecting trigger words.
+            try:
+                parsed_disable_loras = self._parse_string_list(disable_loras)
+            except Exception as e:
+                return f"Could not parse disable_loras: {e}"
+
+            disabled_lora_notes: List[str] = []
+            disabled_fixed_keys = set()
+            if parsed_disable_loras:
+                kept_fixed_loras = []
+                for fx in configured_fixed_loras:
+                    if any(
+                        self._lora_entry_matches(fx["lora_name"], target)
+                        for target in parsed_disable_loras
+                    ):
+                        disabled_fixed_keys.add(fx["norm_key"])
+                        disabled_lora_notes.append(f"fixed_lora:{fx['lora_name']}")
+                    else:
+                        kept_fixed_loras.append(fx)
+                configured_fixed_loras = kept_fixed_loras
+
+                raw_rm_notes = self._apply_remove_loras_to_workflow(
+                    base_workflow, parsed_disable_loras
+                )
+                for rm_note in raw_rm_notes:
+                    if "not found in embedded workflow" in rm_note and disabled_fixed_keys:
+                        # Suppress misleading warning when the target matched a skipped fixed_lora.
+                        matched_fixed = any(
+                            f"'{t}'" in rm_note
+                            and any(self._lora_entry_matches(fk, t) for fk in disabled_fixed_keys)
+                            for t in parsed_disable_loras
+                        )
+                        if matched_fixed:
+                            continue
+                    disabled_lora_notes.append(rm_note)
 
             # 1. Inspect existing workflow LoRA slots and apply the selected LoRAs.
             wf_loras = (
@@ -6959,6 +7002,11 @@ class Tools:
                 switches_suffix = (
                     f", Switches: {', '.join(switch_notes)}" if switch_notes else ""
                 )
+                disabled_loras_suffix = (
+                    f", Disabled LoRAs: {'; '.join(disabled_lora_notes)}"
+                    if disabled_lora_notes
+                    else ""
+                )
 
                 live_res_policy_text = self._format_resolution_policy_summary(
                     self._build_resolution_policy_info()
@@ -6967,7 +7015,7 @@ class Tools:
                     f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated serially and displayed directly in the chat UI "
                     f"(workflow: {wf_name}, count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, size: {safe_w}x{safe_h}, resolution: {resolution_summary}, resolution_policy: {live_res_policy_text}, pipeline: {' -> '.join(all_node_notes)}, "
                     f"verbatim: {bool(verbatim)}, used_prompt: {used_prompt_text}, used_negative_prompt: {used_neg_text}{neg_ignore_suffix}, "
-                    f"LoRAs: {lora_text}{trigger_note}{model_loader_suffix}{switches_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
+                    f"LoRAs: {lora_text}{trigger_note}{disabled_loras_suffix}{model_loader_suffix}{switches_suffix}, Sampler: {sampler_text}, image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
                     f"If the user's request still has remaining LoRA sets/images to generate or requires visual inspection, proceed to the next tool call; "
                     f"otherwise do NOT call any more tools and reply directly to the user in the user's language to confirm completion."
                 )
