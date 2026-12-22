@@ -9,7 +9,7 @@ This directory contains Open WebUI **Tool** plugins (`Tools` class) so the assis
 | File | Name & Version | Exposed Methods | Notes |
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | `clear_comfyui_memory` | Unloads idle ComfyUI models and frees GPU memory via `POST /free`. Requires `requests`, `pydantic`. |
-| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.6.1`) | `list_local_loras`, `get_lora_details`, `generate_image_with_loras`, `export_lora_recipe`, `read_lora_recipe` | Streams live WebSocket progress, validates LoRA routing before queuing, supports `.recipe.json` import/export, reads `.pairing_catalog.json` inside `LORA_DIR` when present, and optionally frees idle VRAM (`AUTO_FREE_MEMORY`). Requires `Pillow`, `pydantic`. |
+| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.7.0`) | `list_local_loras`, `get_lora_details`, `generate_image_with_loras`, `export_lora_recipe`, `read_lora_recipe`, `inspect_comfyui_image_workflow`, `edit_and_rerun_image_workflow` | Streams live WebSocket progress, validates LoRA routing before queuing, supports `.recipe.json` import/export, inspects & semantically edits/reruns original ComfyUI SaveImage PNG/WebP workflows (`prompt`, `add_loras` with auto trigger injection & node splicing, `remove_loras`, `seed`/`randomize_seed`, sampler/size/raw `overrides`), reads `.pairing_catalog.json` inside `LORA_DIR` when present, and optionally frees idle VRAM (`AUTO_FREE_MEMORY`). Requires `Pillow`, `pydantic`. |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.5.0`) | `inspect_image` | Performs backward limb-origin tracing & POV checks (returns `suspected_issues` and optional `aspect_ratio_suggestion`), strips `<think>` blocks, returns `SKIPPED` on parse failures, and enforces `Valves.max_retries`. Requires `requests`, `Pillow`, `pydantic`. |
 
 ## Valves Reference
@@ -22,6 +22,7 @@ Click the **gear icon (Settings / Valves)** next to an installed tool to configu
 |  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 Check** | ComfyUI API base URL reachable from Open WebUI (replace port/host if customized; e.g. `http://127.0.0.1:8188` for native host installs). |
 |  | `LORA_DIR` | `/loras` | **🔍 Check** | LoRA root directory visible to Open WebUI. |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 Check** | ComfyUI output directory visible to Open WebUI. |
+|  | `LOCAL_IMAGE_DIR` | empty | ⚪ Optional | Optional extra mounted folder(s) (comma-separated) for original ComfyUI images (`OUTPUT_DIR` is always searched too). |
 |  | `WORKFLOW_DIR` | `/workflows` | **🔍 Check** | Workflow root directory; relative `workflow_path` entries resolve here (absolute paths also work). |
 |  | `DEFAULT_WORKFLOW` | `default` | **🔍 Check** | Default workflow key (must exist in `WORKFLOW_PROFILES`). |
 |  | `ENABLE_NSFW_LORAS` | `false` | **🔍 Check** | Include LoRAs marked NSFW in the index. |
@@ -61,6 +62,8 @@ Individual users can also set `UserValves.PREFERRED_WORKFLOW` in `comfyui_image_
   - Example: `load_model = 12:ZImageBase/model.safetensors`, `load_clip = 11:clip_l.safetensors | t5xxl.safetensors`, `load_vae = 13:ae.safetensors`.
 - **Boolean switches**: Repeatable `switch = <name>:<node_id>.<input_key>[=<true|false>] | optional desc`; exposed via `workflow_switches` and overridable via `switches=...`.
   - Example: `switch = sd_upscale:999.boolean=true | SD Upscale` (per-call override: `generate_image_with_loras(..., switches={"sd_upscale": false})`).
+- **Embedded image workflow edit & rerun**: `inspect_comfyui_image_workflow` reads an original SaveImage PNG/WebP's API `prompt` graph (from `OUTPUT_DIR` / `LOCAL_IMAGE_DIR` by relative path, host path with `/output/` or `/outputs/`, filename/keyword, or `"latest"`; or from the latest uncompressed chat attachment when `image_path=""`). `edit_and_rerun_image_workflow` applies semantic edits (`prompt`, `negative_prompt`, `add_loras` with catalog weights + trigger injection + automatic LoRA node splicing when needed, `remove_loras`, `seed`/`randomize_seed`, `steps`/`cfg`/`sampler_name`/`scheduler`/`denoise`, `width`/`height`, and raw `overrides`) without generation Valves overriding the original image.
+  - Example: `edit_and_rerun_image_workflow(image_path="latest", add_loras=[{"lora_name": "Flux/style.safetensors"}], randomize_seed=True)`.
 - **Resolution policy (`resolution_policy`)**: Exposed in `list_local_loras` / `read_lora_recipe` and echoed on generation completion. When `mode='megapixel'` has unpinned nodes and omits `width`/`height`, the tool issues a one-shot `ACTION_REQUIRED` retry prompt before falling back to `fallback:832x1216` on an immediate repeat.
   - Example: `{"mode": "megapixel", "megapixel": 1.0, "base_pixels_per_mp": "1024x1024"}` → pass `width=896, height=1152` on `generate_image_with_loras` (rescaled to `~1.0 MP`, aligned to 16).
 

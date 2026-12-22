@@ -8,13 +8,13 @@
 
 | 文件 | 名称与版本 | 界面语言 | 版本标签（`meta.tags`） |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.3.0`) | 英文 | `v1.3.0` |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.3.0`) | 简体中文 | `v1.3.0` |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.4.0`) | 英文 | `v1.4.0` |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.4.0`) | 简体中文 | `v1.4.0` |
 
 ## 使用提示
 
 - 通过 **工作空间 → 模型 → 导入模型** 导入，在**基础模型**下拉框选中本地模型，核对已勾选的工具与过滤器后保存。
-- 中英文预设行为一致：自检重试上限由 `inspect_image` 的 `Valves.max_retries` 控制；因画幅裁切导致肢体/主体未完整入镜时结合 `aspect_ratio_suggestion` 与 `resolution_policy` 调整宽高比例重试；旧的 `list_local_loras` 输出被折叠/缺失时主动重查；并对齐 `Valves.SEED` 与 `resolution_policy`（`fixed_valve` / `megapixel_with_ratio` / `megapixel` / `aspect_ratio` / `default`）。
+- 中英文预设行为一致：自检重试上限由 `inspect_image` 的 `Valves.max_retries` 控制；因画幅裁切导致肢体/主体未完整入镜时结合 `aspect_ratio_suggestion` 与 `resolution_policy` 调整宽高比例重试；旧的 `list_local_loras` 输出被折叠/缺失时主动重查；支持基于原图内嵌工作流解析与语义修改重跑（`inspect_comfyui_image_workflow` / `edit_and_rerun_image_workflow`）；并对齐 `Valves.SEED` 与 `resolution_policy`（`fixed_valve` / `megapixel_with_ratio` / `megapixel` / `aspect_ratio` / `default`）。
 - 文件名保持固定；版本变更通过 JSON 内 `meta.tags` 中的 `vX.Y.Z` 标签以及本表同步记录。
 
 [← 返回根目录 README](../README_zh.md)

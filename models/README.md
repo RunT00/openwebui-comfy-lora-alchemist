@@ -8,13 +8,13 @@ Exportable Open WebUI **Model** presets pre-wired with system prompts, tools (`i
 
 | File | Name & Version | Language | Version Tag (`meta.tags`) |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.3.0`) | English | `v1.3.0` |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.3.0`) | Simplified Chinese | `v1.3.0` |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.4.0`) | English | `v1.4.0` |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.4.0`) | Simplified Chinese | `v1.4.0` |
 
 ## Usage Tips
 
 - Import via **Workspace → Models → Import Models**, pick your local **Base Model**, verify checked tools/filters, and save.
-- Both presets share the same behavior: delegate retry limits to `inspect_image` `Valves.max_retries`, allow aspect-ratio adjustments on framing-crop retries (per `aspect_ratio_suggestion` and `resolution_policy`), re-call `list_local_loras` if earlier catalog output is archived/missing, and follow `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`).
+- Both presets share the same behavior: delegate retry limits to `inspect_image` `Valves.max_retries`, allow aspect-ratio adjustments on framing-crop retries (per `aspect_ratio_suggestion` and `resolution_policy`), re-call `list_local_loras` if earlier catalog output is archived/missing, support inspecting and editing/rerunning original ComfyUI SaveImage workflows (`inspect_comfyui_image_workflow` / `edit_and_rerun_image_workflow`), and follow `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`).
 - Keep filenames fixed; track changes via the `vX.Y.Z` tag in `meta.tags` and the table above.
 
 [← Back to root README](../README.md)

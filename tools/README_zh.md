@@ -9,7 +9,7 @@
 | 文件 | 名称与版本 | 暴露方法 | 关键备注 |
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | `clear_comfyui_memory` | 通过 `POST /free` 卸载空闲 ComfyUI 模型并释放显存。依赖 `requests`、`pydantic`。 |
-| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.6.1`) | `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe`、`read_lora_recipe` | 支持 WebSocket 实时进度、提交前校验 LoRA 路由、`.recipe.json` 配方导入导出、自动读取 `LORA_DIR` 下的 `.pairing_catalog.json` 以及可选 `AUTO_FREE_MEMORY`。依赖 `Pillow`、`pydantic`。 |
+| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.7.0`) | `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe`、`read_lora_recipe`、`inspect_comfyui_image_workflow`、`edit_and_rerun_image_workflow` | 支持 WebSocket 实时进度、提交前校验 LoRA 路由、`.recipe.json` 配方导入导出、基于原图内嵌工作流的语义修改与重跑（增删 LoRA 自动注入触发词与拼接节点、改提示词/风格、换 seed、调采样与尺寸、底层 `overrides`）、自动读取 `LORA_DIR` 下的 `.pairing_catalog.json` 以及可选 `AUTO_FREE_MEMORY`。依赖 `Pillow`、`pydantic`。 |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.5.0`) | `inspect_image` | 执行反向肢体起止点追踪与 POV 核查（输出 `suspected_issues` 与可选 `aspect_ratio_suggestion`），自动剥离 `<think>`，解析失败返回 `SKIPPED`，按 `Valves.max_retries` 限制重试。依赖 `requests`、`Pillow`、`pydantic`。 |
 
 ## 参数设置速查表（Valves）
@@ -22,6 +22,7 @@
 |  | `COMFYUI_URL` | `http://host.docker.internal:8188` | **🔍 建议核对** | Open WebUI 访问 ComfyUI 的地址（若自定义了端口/主机请替换；宿主机原生部署如 `http://127.0.0.1:8188`）。 |
 |  | `LORA_DIR` | `/loras` | **🔍 建议核对** | Open WebUI 可访问的 LoRA 根目录。 |
 |  | `OUTPUT_DIR` | `/outputs` | **🔍 建议核对** | Open WebUI 可访问的 ComfyUI 输出目录。 |
+|  | `LOCAL_IMAGE_DIR` | 空 | ⚪ 保持默认 | 可选：额外挂载的本地原图目录（逗号分隔），用于原图内嵌工作流查找与改参重跑（`OUTPUT_DIR` 始终包含在内）。 |
 |  | `WORKFLOW_DIR` | `/workflows` | **🔍 建议核对** | 工作流根目录；`workflow_path` 可填相对于此目录的路径（也兼容绝对路径）。 |
 |  | `DEFAULT_WORKFLOW` | `default` | **🔍 建议核对** | 默认工作流名称（须存在于 `WORKFLOW_PROFILES` 中）。 |
 |  | `ENABLE_NSFW_LORAS` | `false` | **🔍 建议核对** | 是否允许检索索引中标记为 NSFW 的 LoRA。 |
@@ -61,6 +62,8 @@
   - 示例：`load_model = 12:ZImageBase/model.safetensors`、`load_clip = 11:clip_l.safetensors | t5xxl.safetensors`、`load_vae = 13:ae.safetensors`。
 - **布尔开关**：可重复写 `switch = <name>:<node_id>.<input_key>[=<true|false>] | 可选说明`，通过 `workflow_switches` 暴露给模型并可用 `switches=...` 按次覆盖。
   - 示例：`switch = sd_upscale:999.boolean=true | SD 放大`（按次覆盖：`generate_image_with_loras(..., switches={"sd_upscale": false})`）。
+- **原图内嵌工作流修改与重跑**：`inspect_comfyui_image_workflow` 读取 SaveImage 原图 PNG/WebP 内的 API `prompt` 图谱（支持 `OUTPUT_DIR` / `LOCAL_IMAGE_DIR` 相对路径、含 `/output/` 或 `/outputs/` 的宿主机路径、文件名/关键词与 `"latest"`；`image_path` 留空时自动回退读取最新未压缩聊天附件）。`edit_and_rerun_image_workflow` 支持语义化修改（`prompt`/`negative_prompt`、`add_loras` 自动取推荐权重+注入触发词+缺失时自动拼接 LoRA 节点、`remove_loras`、`seed`/`randomize_seed`、`steps`/`cfg`/`sampler_name`/`scheduler`/`denoise`、`width`/`height` 与底层 `overrides`），生成类 Valve 不会覆盖原图设置。
+  - 示例：`edit_and_rerun_image_workflow(image_path="latest", add_loras=[{"lora_name": "Flux/style.safetensors"}], randomize_seed=True)`。
 - **分辨率策略（`resolution_policy`）**：在 `list_local_loras` / `read_lora_recipe` 中透出并在生图完成时实时回显；当 `mode='megapixel'` 且存在未固定节点但模型漏传 `width`/`height` 时，先返回一次 `ACTION_REQUIRED` 提醒重调，若紧接着仍省略则回退 `fallback:832x1216`。
   - 示例：`{"mode": "megapixel", "megapixel": 1.0, "base_pixels_per_mp": "1024x1024"}` → 调用 `generate_image_with_loras` 时传 `width=896, height=1152`（自动按 `~1.0 MP` 等比缩放并按 16 对齐）。
 

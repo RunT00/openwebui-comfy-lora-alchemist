@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.6.1
+version: 2.7.0
 license: MIT
 """
 
@@ -591,6 +591,10 @@ class Tools:
         OUTPUT_DIR: str = Field(
             default="/outputs",
             description="ComfyUI output path mounted inside the Open WebUI process environment.",
+        )
+        LOCAL_IMAGE_DIR: str = Field(
+            default="",
+            description="Optional extra mounted folder(s) (comma-separated) containing original ComfyUI images for workflow inspection/editing. OUTPUT_DIR is always included.",
         )
         WORKFLOW_DIR: str = Field(
             default="/workflows",
@@ -6969,6 +6973,1644 @@ class Tools:
                 )
 
             return f"The job ended without saving any output images (workflow: {wf_name})."
+        finally:
+            try:
+                if submitted:
+                    await self._free_comfyui_memory()
+            finally:
+                self._is_generating = False
+
+    # -------------------------------------------------------------------------
+    # Embedded ComfyUI image workflow inspection & semantic edit/rerun
+    # -------------------------------------------------------------------------
+
+    _EMBEDDED_IMAGE_EXTS = {".png", ".webp", ".jpg", ".jpeg"}
+    _SAMPLER_INPUT_KEYS = (
+        "seed",
+        "noise_seed",
+        "steps",
+        "cfg",
+        "sampler_name",
+        "scheduler",
+        "denoise",
+        "start_at_step",
+        "end_at_step",
+    )
+    _DIM_INPUT_KEYS = ("width", "height", "batch_size", "length")
+    _LOADER_INPUT_KEYS = (
+        "unet_name",
+        "ckpt_name",
+        "clip_name",
+        "clip_name1",
+        "clip_name2",
+        "clip_name3",
+        "clip_name4",
+        "vae_name",
+        "model_name",
+        "text_encoder",
+    )
+    _CHECKPOINT_LOADER_CLASSES = {"CheckpointLoaderSimple", "CheckpointLoader"}
+    _MODEL_ONLY_LOADER_CLASSES = {"UNETLoader", "UnetLoaderGGUF", "ModelLoader"}
+
+    @staticmethod
+    def _is_comfyui_link(val: Any) -> bool:
+        """Return True when an input value represents a ComfyUI node link [node_id, output_index]."""
+        return (
+            isinstance(val, list)
+            and len(val) == 2
+            and isinstance(val[0], str)
+            and isinstance(val[1], int)
+        )
+
+    @staticmethod
+    def _allocate_node_id(workflow: Dict[str, Any]) -> str:
+        """Return a fresh numeric node ID string unused in `workflow`."""
+        numeric = [int(k) for k in workflow.keys() if str(k).isdigit()]
+        next_id = (max(numeric) + 1) if numeric else 1
+        while str(next_id) in workflow:
+            next_id += 1
+        return str(next_id)
+
+    @classmethod
+    def _rewire_node_output(
+        cls,
+        workflow: Dict[str, Any],
+        src_node_id: str,
+        src_slot: int,
+        new_node_id: str,
+        new_slot: int,
+        exclude_ids: Optional[set] = None,
+    ) -> int:
+        """Replace downstream references to `[src_node_id, src_slot]` with `[new_node_id, new_slot]`."""
+        skip = exclude_ids or set()
+        replaced = 0
+        for nid, node in workflow.items():
+            if nid in skip or not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for k, v in inputs.items():
+                if cls._is_comfyui_link(v) and v[0] == src_node_id and v[1] == src_slot:
+                    inputs[k] = [new_node_id, new_slot]
+                    replaced += 1
+        return replaced
+
+    def _get_allowed_image_roots(self) -> List[Path]:
+        """Return existing allowed roots for local original-image lookup (OUTPUT_DIR + optional LOCAL_IMAGE_DIR)."""
+        raw_roots: List[str] = []
+        out_dir = str(getattr(self.valves, "OUTPUT_DIR", "") or "").strip()
+        if out_dir:
+            raw_roots.append(out_dir)
+        extra_raw = str(getattr(self.valves, "LOCAL_IMAGE_DIR", "") or "").strip()
+        if extra_raw:
+            for item in re.split(r"[,;\n]+", extra_raw):
+                cleaned = item.strip().strip('"').strip("'")
+                if cleaned:
+                    raw_roots.append(cleaned)
+
+        roots: List[Path] = []
+        seen = set()
+        for r in raw_roots:
+            p = Path(r)
+            if p.exists() and p.is_dir():
+                resolved = p.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    roots.append(resolved)
+        return roots
+
+    def _is_within_root(self, candidate: Path, root: Path) -> bool:
+        try:
+            return candidate.is_relative_to(root)
+        except AttributeError:
+            return str(candidate).startswith(str(root))
+
+    def _resolve_comfyui_image_source(
+        self,
+        image_path: str = "",
+        files: Optional[List[Dict[str, Any]]] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[str, bytes, str]:
+        """
+        Resolve an original ComfyUI image from allowed local folders (OUTPUT_DIR + optional LOCAL_IMAGE_DIR)
+        when `image_path` is provided (supports relative path, container path, host path suffix mapping,
+        bare filename/keyword search, or `"latest"`), or fall back to the latest uncompressed chat attachment
+        when `image_path` is empty.
+        """
+        raw_path = str(image_path or "").strip().strip('"').strip("'")
+        if raw_path:
+            roots = self._get_allowed_image_roots()
+            if not roots:
+                raise ValueError(
+                    f"No local image directory is mounted or accessible (OUTPUT_DIR={self.valves.OUTPUT_DIR!r}, "
+                    f"LOCAL_IMAGE_DIR={getattr(self.valves, 'LOCAL_IMAGE_DIR', '')!r}). "
+                    "Mount ComfyUI's output folder or attach the original uncompressed PNG in chat."
+                )
+
+            norm_raw = raw_path.replace("\\", "/")
+
+            # Shortcut: pick newest image carrying embedded ComfyUI prompt metadata.
+            if norm_raw.lower() in ("latest", "newest", "last"):
+                all_imgs: List[Tuple[float, Path, Path]] = []
+                for root in roots:
+                    for p in root.rglob("*"):
+                        if p.is_file() and p.suffix.lower() in self._EMBEDDED_IMAGE_EXTS:
+                            try:
+                                all_imgs.append((p.stat().st_mtime, p, root))
+                            except OSError:
+                                continue
+                all_imgs.sort(key=lambda item: item[0], reverse=True)
+                for _, p, root in all_imgs[:500]:
+                    try:
+                        data = p.read_bytes()
+                        self._extract_embedded_comfyui_workflow(p.name, data)
+                        rel_label = p.relative_to(root).as_posix()
+                        return (f"{root.name}/{rel_label}", data, "local_dir")
+                    except Exception:
+                        continue
+                raise ValueError(
+                    "No image with embedded ComfyUI 'prompt' metadata was found in the mounted local folders."
+                )
+
+            candidate_pairs: List[Tuple[Path, Path]] = []
+
+            # 1. Direct absolute path strictly inside an allowed root.
+            try:
+                p_direct = Path(raw_path)
+                if p_direct.is_absolute():
+                    resolved_direct = p_direct.resolve()
+                    for root in roots:
+                        if self._is_within_root(resolved_direct, root):
+                            candidate_pairs.append((resolved_direct, root))
+            except Exception:
+                pass
+
+            # 2. Relative path under each allowed root.
+            rel_clean = norm_raw.lstrip("/")
+            if rel_clean and not re.match(r"^[A-Za-z]:/", rel_clean):
+                for root in roots:
+                    try:
+                        cand = (root / rel_clean).resolve()
+                        if self._is_within_root(cand, root):
+                            candidate_pairs.append((cand, root))
+                    except Exception:
+                        continue
+
+            # 3. Host-path suffix mapping (e.g. D:\ComfyUI\output\sub\img.png -> /outputs/sub/img.png).
+            parts = [pt for pt in norm_raw.split("/") if pt and pt != "."]
+            for root in roots:
+                anchor_names = {"output", "outputs", root.name.lower()}
+                for idx in range(len(parts) - 1, -1, -1):
+                    if parts[idx].lower() in anchor_names and idx + 1 < len(parts):
+                        tail = parts[idx + 1 :]
+                        try:
+                            cand = root.joinpath(*tail).resolve()
+                            if self._is_within_root(cand, root):
+                                candidate_pairs.append((cand, root))
+                        except Exception:
+                            pass
+                        break
+
+            seen_cands = set()
+            for cand, root in candidate_pairs:
+                if cand in seen_cands:
+                    continue
+                seen_cands.add(cand)
+                if cand.is_file():
+                    if cand.suffix.lower() not in self._EMBEDDED_IMAGE_EXTS:
+                        raise ValueError(
+                            f"Unsupported image format: {cand.name}. Supported formats: PNG, WebP, JPG."
+                        )
+                    rel_label = cand.relative_to(root).as_posix()
+                    return (f"{root.name}/{rel_label}", cand.read_bytes(), "local_dir")
+
+            # 4. Bare filename / substring lookup across allowed roots (when no path traversal is attempted).
+            if ".." not in parts and "/" not in norm_raw and "\\" not in raw_path:
+                query_low = raw_path.lower()
+                query_stem = Path(raw_path).stem.lower()
+                exact_matches: List[Tuple[float, Path, Path]] = []
+                fuzzy_matches: List[Tuple[float, Path, Path]] = []
+                for root in roots:
+                    for p in root.rglob("*"):
+                        if not (p.is_file() and p.suffix.lower() in self._EMBEDDED_IMAGE_EXTS):
+                            continue
+                        pname = p.name.lower()
+                        try:
+                            mt = p.stat().st_mtime
+                        except OSError:
+                            continue
+                        if pname == query_low or p.stem.lower() == query_stem:
+                            exact_matches.append((mt, p, root))
+                        elif query_low in pname:
+                            fuzzy_matches.append((mt, p, root))
+
+                chosen_pool = exact_matches or fuzzy_matches
+                if chosen_pool:
+                    chosen_pool.sort(key=lambda item: item[0], reverse=True)
+                    if len(chosen_pool) == 1 or exact_matches:
+                        _, p, root = chosen_pool[0]
+                        rel_label = p.relative_to(root).as_posix()
+                        return (f"{root.name}/{rel_label}", p.read_bytes(), "local_dir")
+                    match_list = [
+                        f"{rt.name}/{pt.relative_to(rt).as_posix()}"
+                        for _, pt, rt in chosen_pool[:10]
+                    ]
+                    raise ValueError(
+                        f"Multiple images matched '{raw_path}': {', '.join(match_list)}. "
+                        "Specify a more exact relative path."
+                    )
+
+            roots_text = ", ".join(str(r) for r in roots)
+            raise ValueError(
+                f"Image '{raw_path}' was not found inside allowed local directories ({roots_text}). "
+                "When Open WebUI runs in Docker, pass a path relative to OUTPUT_DIR / LOCAL_IMAGE_DIR "
+                "(or a host path containing '/output/' or '/outputs/', or 'latest'), "
+                "or leave image_path empty and upload the uncompressed original PNG attachment in chat."
+            )
+
+        # Fallback: inspect conversation attachments for the latest image carrying ComfyUI prompt metadata.
+        candidates = self._collect_attachment_candidates(files, messages)
+        img_candidates = [
+            (fname, data)
+            for fname, data in candidates
+            if Path(fname).suffix.lower() in self._EMBEDDED_IMAGE_EXTS
+        ]
+        if not img_candidates:
+            roots_hint = ", ".join(str(r) for r in self._get_allowed_image_roots()) or self.valves.OUTPUT_DIR
+            raise ValueError(
+                "No image path was provided and no image attachment was found in the conversation. "
+                f"Provide a filename/relative path (or 'latest') inside {roots_hint}, "
+                "or upload the original uncompressed ComfyUI PNG."
+            )
+
+        parse_errors: List[str] = []
+        for fname, raw_bytes in img_candidates:
+            try:
+                self._extract_embedded_comfyui_workflow(fname, raw_bytes)
+                return (fname, raw_bytes, "attachment")
+            except Exception as e:
+                parse_errors.append(f"{fname}: {e}")
+
+        raise ValueError(
+            "Found image attachment(s), but none contained embedded ComfyUI 'prompt' workflow metadata "
+            f"({'; '.join(parse_errors)}). Make sure the image is an original uncompressed ComfyUI SaveImage export."
+        )
+
+    def _extract_embedded_comfyui_workflow(
+        self, filename: str, raw_bytes: bytes
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Extract the embedded ComfyUI API `prompt` graph from a PNG/WebP image without returning UI layout data."""
+        if Image is None:
+            raise ValueError("Pillow (PIL) is not installed; image metadata cannot be parsed.")
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            image_meta = {
+                "format": str(img.format or ""),
+                "width": int(img.size[0]),
+                "height": int(img.size[1]),
+            }
+            raw_prompt = img.info.get("prompt")
+
+            # Support WebP EXIF Model/Make tags written by some ComfyUI saver nodes.
+            if not (isinstance(raw_prompt, str) and raw_prompt.strip().startswith("{")):
+                try:
+                    exif = img.getexif()
+                    for tag_id in (272, 271):
+                        tag_val = exif.get(tag_id)
+                        if isinstance(tag_val, str) and tag_val.lstrip().lower().startswith("prompt:"):
+                            candidate = tag_val.split(":", 1)[1].strip()
+                            if candidate.startswith("{"):
+                                raw_prompt = candidate
+                                break
+                except Exception:
+                    pass
+
+        if not isinstance(raw_prompt, str) or not raw_prompt.strip().startswith("{"):
+            raise ValueError(
+                f"No embedded ComfyUI 'prompt' workflow metadata was found in '{filename}'. "
+                "The image may have been re-encoded/compressed or exported without SaveImage metadata."
+            )
+
+        parsed = json.loads(raw_prompt)
+        if not isinstance(parsed, dict) or not parsed:
+            raise ValueError(f"Embedded ComfyUI workflow in '{filename}' is empty or not a JSON object.")
+
+        workflow: Dict[str, Any] = {}
+        for nid, node in parsed.items():
+            if (
+                isinstance(node, dict)
+                and isinstance(node.get("class_type"), str)
+                and isinstance(node.get("inputs"), dict)
+            ):
+                workflow[str(nid)] = node
+
+        if not workflow:
+            raise ValueError(
+                f"Embedded metadata in '{filename}' did not contain valid ComfyUI API nodes."
+            )
+
+        return (workflow, image_meta)
+
+    def _infer_prompt_node_roles(self, workflow: Dict[str, Any]) -> Dict[str, str]:
+        """Trace sampler/guider positive & negative links backward to label upstream prompt nodes."""
+        roles: Dict[str, set] = {}
+
+        def _walk(start_id: str, role: str) -> None:
+            queue = [(start_id, 0)]
+            visited = set()
+            while queue:
+                cur_id, depth = queue.pop(0)
+                if cur_id in visited or depth > 8:
+                    continue
+                visited.add(cur_id)
+                node = workflow.get(cur_id)
+                if not isinstance(node, dict):
+                    continue
+                ctype = str(node.get("class_type", "")).lower()
+                if "textencode" in ctype or "prompt" in ctype:
+                    roles.setdefault(cur_id, set()).add(role)
+                for val in (node.get("inputs") or {}).values():
+                    if self._is_comfyui_link(val):
+                        queue.append((val[0], depth + 1))
+
+        for node in workflow.values():
+            inputs = node.get("inputs") or {}
+            pos_link = inputs.get("positive")
+            neg_link = inputs.get("negative")
+            if self._is_comfyui_link(pos_link):
+                _walk(pos_link[0], "positive")
+            if self._is_comfyui_link(neg_link):
+                _walk(neg_link[0], "negative")
+
+        return {nid: "+".join(sorted(rset)) for nid, rset in roles.items()}
+
+    def _summarize_embedded_workflow(
+        self,
+        workflow: Dict[str, Any],
+        image_meta: Dict[str, Any],
+        source_label: str,
+        source_kind: str,
+    ) -> Dict[str, Any]:
+        """Produce a compact, context-saving summary of an embedded ComfyUI API workflow."""
+        prompt_roles = self._infer_prompt_node_roles(workflow)
+
+        text_prompts: List[Dict[str, Any]] = []
+        samplers: List[Dict[str, Any]] = []
+        dimensions: List[Dict[str, Any]] = []
+        loras: List[Dict[str, Any]] = []
+        loaders: List[Dict[str, Any]] = []
+        load_images: List[Dict[str, Any]] = []
+        outputs: List[Dict[str, Any]] = []
+        other_nodes: List[Dict[str, Any]] = []
+
+        def _node_title(node: Dict[str, Any]) -> str:
+            meta = node.get("_meta")
+            if isinstance(meta, dict):
+                return str(meta.get("title") or "").strip()
+            return ""
+
+        def _truncate_text(val: str, limit: int = 1500) -> Tuple[str, Optional[int]]:
+            if len(val) <= limit:
+                return (val, None)
+            return (val[:limit], len(val))
+
+        for nid, node in workflow.items():
+            ctype = str(node.get("class_type", ""))
+            ctype_low = ctype.lower()
+            inputs = node.get("inputs") or {}
+            title = _node_title(node)
+            categorized = False
+
+            base_entry: Dict[str, Any] = {"node_id": nid, "class_type": ctype}
+            if title and title != ctype:
+                base_entry["title"] = title
+
+            # 1. Text prompt / CLIP encode nodes.
+            scalar_texts: Dict[str, Any] = {}
+            truncated_fields: Dict[str, int] = {}
+            is_text_node = (
+                "textencode" in ctype_low
+                or "prompt" in ctype_low
+                or nid in prompt_roles
+            )
+            if is_text_node:
+                for k, v in inputs.items():
+                    if isinstance(v, str):
+                        shown, total_len = _truncate_text(v)
+                        scalar_texts[k] = shown
+                        if total_len is not None:
+                            truncated_fields[k] = total_len
+                if scalar_texts:
+                    entry = dict(base_entry)
+                    if nid in prompt_roles:
+                        entry["role_hint"] = prompt_roles[nid]
+                    entry["inputs"] = scalar_texts
+                    if truncated_fields:
+                        entry["truncated_total_chars"] = truncated_fields
+                    text_prompts.append(entry)
+                    categorized = True
+
+            # 2. Sampler / noise seed nodes.
+            sampler_fields = {
+                k: v
+                for k, v in inputs.items()
+                if k in self._SAMPLER_INPUT_KEYS and not self._is_comfyui_link(v)
+            }
+            if sampler_fields and (
+                "sampler" in ctype_low
+                or "seed" in ctype_low
+                or "noise" in ctype_low
+                or len(sampler_fields) >= 2
+                or "steps" in sampler_fields
+                or "cfg" in sampler_fields
+            ):
+                entry = dict(base_entry)
+                entry["inputs"] = sampler_fields
+                samplers.append(entry)
+                categorized = True
+
+            # 3. Latent / image dimension nodes.
+            dim_fields = {
+                k: v
+                for k, v in inputs.items()
+                if k in self._DIM_INPUT_KEYS
+                and isinstance(v, (int, float))
+                and not isinstance(v, bool)
+            }
+            if dim_fields and ("width" in dim_fields and "height" in dim_fields):
+                entry = dict(base_entry)
+                entry["inputs"] = dim_fields
+                dimensions.append(entry)
+                categorized = True
+
+            # 4. LoRA loader nodes (standard & Power Lora Loader style dicts).
+            if ctype in ("LoraLoader", "LoraLoaderModelOnly"):
+                entry = dict(base_entry)
+                entry["inputs"] = {
+                    k: inputs[k]
+                    for k in ("lora_name", "strength_model", "strength_clip")
+                    if k in inputs and not self._is_comfyui_link(inputs[k])
+                }
+                loras.append(entry)
+                categorized = True
+            else:
+                power_slots: Dict[str, Any] = {}
+                for k, v in inputs.items():
+                    if isinstance(v, dict) and "lora" in v:
+                        power_slots[k] = {
+                            sk: v[sk]
+                            for sk in ("on", "lora", "strength", "strengthTwo")
+                            if sk in v
+                        }
+                if power_slots:
+                    entry = dict(base_entry)
+                    entry["inputs"] = power_slots
+                    loras.append(entry)
+                    categorized = True
+
+            # 5. Model / CLIP / VAE loaders.
+            loader_fields = {
+                k: v
+                for k, v in inputs.items()
+                if k in self._LOADER_INPUT_KEYS and isinstance(v, str)
+            }
+            if loader_fields and (
+                "loader" in ctype_low
+                or ctype in self._COMMON_LOADER_CLASS_TYPES
+                or any(k != "model_name" for k in loader_fields)
+            ):
+                entry = dict(base_entry)
+                entry["inputs"] = loader_fields
+                loaders.append(entry)
+                categorized = True
+
+            # 6. LoadImage nodes.
+            if "loadimage" in ctype_low and isinstance(inputs.get("image"), str):
+                entry = dict(base_entry)
+                entry["inputs"] = {"image": inputs["image"]}
+                load_images.append(entry)
+                categorized = True
+
+            # 7. Save / Preview output nodes.
+            if "saveimage" in ctype_low or "previewimage" in ctype_low:
+                entry = dict(base_entry)
+                if isinstance(inputs.get("filename_prefix"), str):
+                    entry["inputs"] = {"filename_prefix": inputs["filename_prefix"]}
+                outputs.append(entry)
+                categorized = True
+
+            if not categorized:
+                other_nodes.append(base_entry)
+
+        summary: Dict[str, Any] = {
+            "source": source_label,
+            "source_kind": source_kind,
+            "image_info": image_meta,
+            "total_nodes": len(workflow),
+            "text_prompts": text_prompts,
+            "samplers": samplers,
+            "dimensions": dimensions,
+            "loras": loras,
+            "loaders": loaders,
+            "load_images": load_images,
+            "outputs": outputs,
+        }
+        if other_nodes:
+            max_other = 40
+            summary["other_nodes"] = other_nodes[:max_other]
+            if len(other_nodes) > max_other:
+                summary["other_nodes_omitted"] = len(other_nodes) - max_other
+
+        summary["next_step"] = (
+            "Call `edit_and_rerun_image_workflow` with the same `image_path` (or empty `image_path` for an attachment) "
+            "and high-level edits: `prompt`, `negative_prompt`, `add_loras` (auto-injects trigger words and splices a loader node if needed; "
+            "call `list_local_loras` first when picking a local LoRA), `remove_loras`, `seed` / `randomize_seed`, "
+            "`steps`, `cfg`, `sampler_name`, `scheduler`, `denoise`, `width`, `height`, or low-level `overrides` "
+            '(`{"<node_id>": {"<input_key>": <new_value>}}`). By default the original graph and seed are preserved.'
+        )
+        return summary
+
+    @staticmethod
+    def _parse_workflow_overrides(overrides: Any) -> Dict[str, Dict[str, Any]]:
+        """Normalize `overrides` passed as either a dict or JSON string."""
+        if overrides is None:
+            return {}
+        raw = overrides
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return {}
+            raw = json.loads(text)
+        if not isinstance(raw, dict):
+            raise ValueError(
+                "`overrides` must be an object mapping node_id -> {input_key: new_value}."
+            )
+        normalized: Dict[str, Dict[str, Any]] = {}
+        for nid, patch in raw.items():
+            nid_str = str(nid).strip()
+            if not nid_str:
+                continue
+            if not isinstance(patch, dict):
+                raise ValueError(
+                    f"`overrides[{nid_str!r}]` must be an object mapping input_key -> new_value."
+                )
+            normalized[nid_str] = patch
+        return normalized
+
+    @staticmethod
+    def _parse_lora_edit_list(items: Any) -> List[Dict[str, Any]]:
+        """Normalize `add_loras` passed as a list of strings/dicts or a JSON string."""
+        if items is None:
+            return []
+        raw = items
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return []
+            if text.startswith("[") or text.startswith("{"):
+                parsed = json.loads(text)
+                raw = [parsed] if isinstance(parsed, dict) else parsed
+            else:
+                raw = [x.strip() for x in text.split(",") if x.strip()]
+        if not isinstance(raw, list):
+            raise ValueError("`add_loras` must be a list of LoRA paths or {lora_name, strength} objects.")
+
+        result: List[Dict[str, Any]] = []
+        for entry in raw:
+            if isinstance(entry, str):
+                name = entry.strip()
+                if name:
+                    result.append({"lora_name": name, "strength": None})
+            elif isinstance(entry, dict):
+                name = str(
+                    entry.get("lora_name")
+                    or entry.get("name")
+                    or entry.get("file_name")
+                    or ""
+                ).strip()
+                if not name:
+                    continue
+                strength_raw = entry.get("strength")
+                strength_val = None
+                if strength_raw is not None and str(strength_raw).strip() != "":
+                    strength_val = float(strength_raw)
+                result.append({"lora_name": name, "strength": strength_val})
+        return result
+
+    @staticmethod
+    def _parse_string_list(items: Any) -> List[str]:
+        """Normalize `remove_loras` passed as a list of strings, comma-separated string, or JSON list."""
+        if items is None:
+            return []
+        raw = items
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return []
+            if text.startswith("["):
+                raw = json.loads(text)
+            else:
+                raw = [x.strip() for x in text.split(",") if x.strip()]
+        if not isinstance(raw, list):
+            raise ValueError("`remove_loras` must be a list of LoRA names or paths.")
+        return [str(x).strip() for x in raw if str(x).strip()]
+
+    @staticmethod
+    def _lora_entry_matches(candidate: str, target: str) -> bool:
+        c_norm = candidate.strip().replace("\\", "/").lower()
+        t_norm = target.strip().replace("\\", "/").lower()
+        if not c_norm or not t_norm:
+            return False
+        if c_norm == t_norm:
+            return True
+        if Path(c_norm).name == Path(t_norm).name:
+            return True
+        t_stem = Path(t_norm).stem
+        return bool(t_stem) and Path(c_norm).stem == t_stem
+
+    def _find_prompt_targets(
+        self, workflow: Dict[str, Any], role: str
+    ) -> List[Tuple[str, str]]:
+        """Find `(node_id, input_key)` pairs matching a prompt role (`positive` or `negative`)."""
+        roles = self._infer_prompt_node_roles(workflow)
+        targets: List[Tuple[str, str]] = []
+        for nid, rlabel in roles.items():
+            if role not in rlabel.split("+"):
+                continue
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs") or {}
+            # Prefer common text field names in order.
+            matched_keys = [
+                k for k in ("text", "prompt", "text_g", "t5xxl", "clip_l")
+                if k in inputs and isinstance(inputs[k], str)
+            ]
+            if not matched_keys:
+                matched_keys = [
+                    k for k, v in inputs.items() if isinstance(v, str)
+                ]
+            for k in matched_keys:
+                targets.append((nid, k))
+        return targets
+
+    def _apply_remove_loras_to_workflow(
+        self, workflow: Dict[str, Any], remove_list: List[str]
+    ) -> List[str]:
+        """Disable matching Power Lora Loader slots or bypass matching LoraLoader nodes."""
+        notes: List[str] = []
+        for target in remove_list:
+            matched_any = False
+            for nid in list(workflow.keys()):
+                node = workflow.get(nid)
+                if not isinstance(node, dict):
+                    continue
+                ctype = str(node.get("class_type", ""))
+                inputs = node.get("inputs") or {}
+
+                if ctype in ("LoraLoader", "LoraLoaderModelOnly"):
+                    lname = str(inputs.get("lora_name", "")).strip()
+                    if self._lora_entry_matches(lname, target):
+                        model_in = inputs.get("model")
+                        clip_in = inputs.get("clip")
+                        if self._is_comfyui_link(model_in):
+                            self._rewire_node_output(
+                                workflow, nid, 0, model_in[0], model_in[1], exclude_ids={nid}
+                            )
+                            if ctype == "LoraLoader" and self._is_comfyui_link(clip_in):
+                                self._rewire_node_output(
+                                    workflow, nid, 1, clip_in[0], clip_in[1], exclude_ids={nid}
+                                )
+                            del workflow[nid]
+                            notes.append(f"removed LoRA node #{nid} ({lname})")
+                        else:
+                            if "strength_model" in inputs:
+                                inputs["strength_model"] = 0.0
+                            if "strength_clip" in inputs:
+                                inputs["strength_clip"] = 0.0
+                            notes.append(f"zeroed LoRA node #{nid} ({lname})")
+                        matched_any = True
+                else:
+                    for k, v in inputs.items():
+                        if isinstance(v, dict) and "lora" in v:
+                            lname = str(v.get("lora", "")).strip()
+                            if self._lora_entry_matches(lname, target) and v.get("on", True):
+                                v["on"] = False
+                                notes.append(f"disabled LoRA slot {nid}.{k} ({lname})")
+                                matched_any = True
+            if not matched_any:
+                notes.append(f"remove_loras: '{target}' not found in embedded workflow")
+        return notes
+
+    def _add_lora_to_embedded_workflow(
+        self,
+        workflow: Dict[str, Any],
+        exact_name: str,
+        strength: float,
+    ) -> str:
+        """
+        Add or enable `exact_name` inside an embedded ComfyUI API workflow:
+        1. Reuse/enable existing slot in Power Lora Loader or matching LoraLoader if already present.
+        2. Append a new slot inside an existing Power Lora Loader node if available.
+        3. Reuse an empty/'None' LoraLoader if present.
+        4. Otherwise splice a fresh LoraLoader / LoraLoaderModelOnly downstream of the last LoRA loader
+           or model loader node and rewire downstream consumers cleanly.
+        """
+        norm_target = exact_name.replace("\\", "/").lower()
+
+        # 1. Check if already present in any node (Power Lora Loader or standard loader).
+        power_node_id: Optional[str] = None
+        last_lora_node_id: Optional[str] = None
+        empty_lora_node_id: Optional[str] = None
+
+        for nid, node in workflow.items():
+            if not isinstance(node, dict):
+                continue
+            ctype = str(node.get("class_type", ""))
+            inputs = node.get("inputs") or {}
+
+            if ctype in ("LoraLoader", "LoraLoaderModelOnly"):
+                last_lora_node_id = nid
+                lname = str(inputs.get("lora_name", "")).strip()
+                if not lname or lname.lower() == "none":
+                    if empty_lora_node_id is None:
+                        empty_lora_node_id = nid
+                    continue
+                if lname.replace("\\", "/").lower() == norm_target:
+                    if "strength_model" in inputs:
+                        inputs["strength_model"] = strength
+                    if "strength_clip" in inputs:
+                        inputs["strength_clip"] = strength
+                    return f"updated LoRA {exact_name} ({strength}) on Node #{nid}"
+                continue
+
+            for k, v in inputs.items():
+                if isinstance(v, dict) and "lora" in v:
+                    if power_node_id is None:
+                        power_node_id = nid
+                    lname = str(v.get("lora", "")).strip()
+                    if lname.replace("\\", "/").lower() == norm_target:
+                        v["on"] = True
+                        v["strength"] = strength
+                        return f"enabled LoRA {exact_name} ({strength}) at {nid}.{k}"
+
+        # 2. Append slot to an existing Power Lora Loader node.
+        if power_node_id is not None:
+            inputs = workflow[power_node_id].setdefault("inputs", {})
+            idx = 1
+            while f"lora_{idx}" in inputs:
+                idx += 1
+            slot_key = f"lora_{idx}"
+            inputs[slot_key] = {
+                "on": True,
+                "lora": exact_name,
+                "strength": strength,
+            }
+            return f"added LoRA {exact_name} ({strength}) at {power_node_id}.{slot_key}"
+
+        # 3. Reuse an empty / 'None' LoraLoader slot if one exists.
+        if empty_lora_node_id is not None:
+            inputs = workflow[empty_lora_node_id].setdefault("inputs", {})
+            inputs["lora_name"] = exact_name
+            if "strength_model" in inputs:
+                inputs["strength_model"] = strength
+            if "strength_clip" in inputs:
+                inputs["strength_clip"] = strength
+            return f"added LoRA {exact_name} ({strength}) on empty Node #{empty_lora_node_id}"
+
+        # 4. Splice a new LoRA node after the last existing LoRA node or model loader.
+        anchor_id: Optional[str] = last_lora_node_id
+        anchor_has_clip = False
+        if anchor_id is not None:
+            anchor_ctype = str(workflow[anchor_id].get("class_type", ""))
+            anchor_has_clip = anchor_ctype == "LoraLoader"
+        else:
+            # Prefer checkpoint loader (model + clip), then model-only loader.
+            for nid, node in workflow.items():
+                ctype = str(node.get("class_type", ""))
+                if ctype in self._CHECKPOINT_LOADER_CLASSES:
+                    anchor_id = nid
+                    anchor_has_clip = True
+                    break
+            if anchor_id is None:
+                for nid, node in workflow.items():
+                    ctype = str(node.get("class_type", ""))
+                    if ctype in self._MODEL_ONLY_LOADER_CLASSES:
+                        anchor_id = nid
+                        anchor_has_clip = False
+                        break
+
+        if anchor_id is None:
+            raise ValueError(
+                "Could not find a Power Lora Loader, LoraLoader, CheckpointLoader, or UNETLoader node "
+                f"to attach LoRA '{exact_name}'."
+            )
+
+        new_id = self._allocate_node_id(workflow)
+        stem = Path(exact_name).stem
+        if anchor_has_clip:
+            new_node: Dict[str, Any] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": [anchor_id, 0],
+                    "clip": [anchor_id, 1],
+                    "lora_name": exact_name,
+                    "strength_model": strength,
+                    "strength_clip": strength,
+                },
+                "_meta": {"title": f"Added LoRA ({stem})"},
+            }
+            self._rewire_node_output(workflow, anchor_id, 0, new_id, 0, exclude_ids={new_id})
+            self._rewire_node_output(workflow, anchor_id, 1, new_id, 1, exclude_ids={new_id})
+            workflow[new_id] = new_node
+            return f"added LoRA {exact_name} ({strength}) via spliced LoraLoader #{new_id} after #{anchor_id}"
+
+        new_node = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": [anchor_id, 0],
+                "lora_name": exact_name,
+                "strength_model": strength,
+            },
+            "_meta": {"title": f"Added LoRA ({stem})"},
+        }
+        self._rewire_node_output(workflow, anchor_id, 0, new_id, 0, exclude_ids={new_id})
+        workflow[new_id] = new_node
+        return f"added LoRA {exact_name} ({strength}) via spliced LoraLoaderModelOnly #{new_id} after #{anchor_id}"
+
+    def _apply_workflow_overrides(
+        self,
+        workflow: Dict[str, Any],
+        overrides: Dict[str, Dict[str, Any]],
+    ) -> Tuple[List[str], set]:
+        """Apply targeted input overrides directly onto an embedded ComfyUI API workflow."""
+        notes: List[str] = []
+        overridden_keys = set()
+        for nid, patch in overrides.items():
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                available = ", ".join(list(workflow.keys())[:25])
+                suffix = "..." if len(workflow) > 25 else ""
+                raise ValueError(
+                    f"Override target Node #{nid} does not exist in the embedded workflow. "
+                    f"Available node IDs: {available}{suffix}"
+                )
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                raise ValueError(f"Node #{nid} does not have an editable `inputs` dictionary.")
+            for k, new_val in patch.items():
+                cur_val = inputs.get(k)
+                if self._is_comfyui_link(cur_val) and not self._is_comfyui_link(new_val):
+                    raise ValueError(
+                        f"Node #{nid}.{k} is wired to upstream Node #{cur_val[0]} (output {cur_val[1]}) "
+                        "and cannot be replaced with a scalar value. Inspect and override that upstream node instead."
+                    )
+                if isinstance(cur_val, dict) and isinstance(new_val, dict):
+                    merged = dict(cur_val)
+                    merged.update(new_val)
+                    inputs[k] = merged
+                    notes.append(f"Node {nid}.{k} (merged {list(new_val.keys())})")
+                else:
+                    inputs[k] = new_val
+                    if isinstance(new_val, str) and len(new_val) > 60:
+                        notes.append(f"Node {nid}.{k} ({len(new_val)} chars)")
+                    else:
+                        notes.append(f"Node {nid}.{k}={new_val!r}")
+                overridden_keys.add((nid, k))
+        return (notes, overridden_keys)
+
+    def _apply_embedded_seed_policy(
+        self,
+        workflow: Dict[str, Any],
+        seed_arg: Optional[int],
+        randomize_seed: bool,
+        run_idx: int,
+        overridden_keys: set,
+    ) -> Tuple[List[int], str]:
+        """Apply seed policy across scalar `seed`/`noise_seed` inputs in an embedded workflow."""
+        seed_targets: List[Tuple[str, str, int]] = []
+        for nid, node in workflow.items():
+            inputs = node.get("inputs") or {}
+            for k in ("seed", "noise_seed"):
+                if (nid, k) in overridden_keys:
+                    continue
+                val = inputs.get(k)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    seed_targets.append((nid, k, val))
+
+        if not seed_targets:
+            return ([], "none")
+
+        if randomize_seed or (seed_arg is not None and int(seed_arg) < 0):
+            chosen = random.randint(0, 2**32 - 1)
+            for nid, k, _ in seed_targets:
+                workflow[nid]["inputs"][k] = chosen
+            return ([chosen], "random")
+
+        if seed_arg is not None:
+            chosen = int(seed_arg) + run_idx
+            for nid, k, _ in seed_targets:
+                workflow[nid]["inputs"][k] = chosen
+            return ([chosen], "arg")
+
+        # Default: preserve original embedded seed (increment on serial batch runs).
+        used: List[int] = []
+        for nid, k, orig_val in seed_targets:
+            target_val = orig_val + run_idx
+            workflow[nid]["inputs"][k] = target_val
+            if target_val not in used:
+                used.append(target_val)
+        return (used, "original")
+
+    async def inspect_comfyui_image_workflow(
+        self,
+        image_path: str = "",
+        __files__: Optional[List[Dict[str, Any]]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ) -> str:
+        """
+        Inspect the embedded ComfyUI API (`prompt`) workflow from an original SaveImage PNG/WebP without loading the image into chat vision context.
+        Reads from `Valves.OUTPUT_DIR` (and optional `Valves.LOCAL_IMAGE_DIR`) when `image_path` is provided (accepts relative paths, container paths, host paths containing `/output/` or `/outputs/`, bare filenames/keywords, or `"latest"`).
+        Falls back to the latest uncompressed image attachment in chat when `image_path` is empty.
+        Returns a compact structured summary (prompts with inferred positive/negative roles, samplers, seeds, dimensions, LoRAs, loaders, LoadImage nodes, and outputs) so you can call `edit_and_rerun_image_workflow`.
+
+        :param image_path: Optional image path, filename, keyword, or `"latest"` inside `OUTPUT_DIR` / `LOCAL_IMAGE_DIR`. Leave blank to inspect the latest uncompressed image attachment.
+        """
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": "Reading embedded ComfyUI workflow metadata...",
+                        "done": False,
+                    },
+                }
+            )
+
+        try:
+            source_label, raw_bytes, source_kind = await asyncio.to_thread(
+                self._resolve_comfyui_image_source, image_path, __files__, __messages__
+            )
+            workflow, image_meta = await asyncio.to_thread(
+                self._extract_embedded_comfyui_workflow, source_label, raw_bytes
+            )
+            summary = self._summarize_embedded_workflow(
+                workflow, image_meta, source_label, source_kind
+            )
+        except Exception as e:
+            if __event_emitter__:
+                await __event_emitter__(
+                    {
+                        "type": "status",
+                        "data": {"description": "Failed to read embedded ComfyUI workflow.", "done": True},
+                    }
+                )
+            return f"Could not inspect embedded ComfyUI workflow: {e}"
+
+        if __event_emitter__:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": f"Parsed embedded workflow from {source_label} ({len(workflow)} nodes).",
+                        "done": True,
+                    },
+                }
+            )
+
+        return json.dumps(summary, ensure_ascii=False)
+
+    async def edit_and_rerun_image_workflow(
+        self,
+        image_path: str = "",
+        prompt: Optional[str] = None,
+        negative_prompt: Optional[str] = None,
+        add_loras: Optional[List[Any]] = None,
+        remove_loras: Optional[List[str]] = None,
+        seed: Optional[int] = None,
+        randomize_seed: bool = False,
+        steps: Optional[int] = None,
+        cfg: Optional[float] = None,
+        sampler_name: Optional[str] = None,
+        scheduler: Optional[str] = None,
+        denoise: Optional[float] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        overrides: Optional[Dict[str, Any]] = None,
+        count: int = 1,
+        __files__: Optional[List[Dict[str, Any]]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ) -> str:
+        """
+        Modify and rerun an original ComfyUI SaveImage PNG/WebP using its own embedded API (`prompt`) workflow.
+        Reads from `Valves.OUTPUT_DIR` / `Valves.LOCAL_IMAGE_DIR` when `image_path` is provided (or `"latest"` / filename / host path with `/output/`), or falls back to the latest uncompressed chat attachment when `image_path` is empty.
+        Generation Valves (`SEED`, `RESOLUTION`, `MEGAPIXEL`, `ASPECT_RATIO`, `WORKFLOW_PROFILES`) do NOT override the original image; only the edits passed here apply.
+        When `add_loras` is provided, LoRAs are resolved against ComfyUI and `.pairing_catalog.json` (with recommended weights and trigger words auto-injected into the positive prompt), and a loader node is spliced in automatically if the original graph lacks a Power Lora Loader or any LoRA node.
+
+        :param image_path: Optional path, filename, keyword, or `"latest"` inside `OUTPUT_DIR` / `LOCAL_IMAGE_DIR`. Leave blank to use the latest uncompressed image attachment.
+        :param prompt: Optional new positive prompt replacing the inferred positive text node(s). Leave None to keep the original prompt.
+        :param negative_prompt: Optional new negative prompt replacing the inferred negative text node(s). Pass "" to clear. Leave None to keep the original.
+        :param add_loras: Optional LoRAs to add/enable, as strings or `{"lora_name": "...", "strength": optional}` objects (dict/list or JSON string).
+        :param remove_loras: Optional LoRA names/paths/stems to disable (Power Lora Loader) or remove/bypass (`LoraLoader` / `LoraLoaderModelOnly`).
+        :param seed: Optional fixed seed applied to sampler `seed`/`noise_seed` inputs (pass -1 to randomize). Leave None to keep the original seed.
+        :param randomize_seed: Set True to generate a fresh random seed for each run.
+        :param steps: Optional sampler steps override.
+        :param cfg: Optional sampler CFG override.
+        :param sampler_name: Optional sampler algorithm override.
+        :param scheduler: Optional scheduler override.
+        :param denoise: Optional denoise override.
+        :param width: Optional latent width override (integer >= 64).
+        :param height: Optional latent height override (integer >= 64).
+        :param overrides: Optional raw node input patch `{"<node_id>": {"<input_key>": <new_value>}}` for any other node edits.
+        :param count: Number of images to generate serially (1–4).
+        """
+        if self._is_generating:
+            return (
+                "TASK_STATE: BUSY. Image generation is currently running. "
+                "Do NOT call any tools. Reply in the user's language with a brief request to wait."
+            )
+
+        try:
+            source_label, raw_bytes, source_kind = await asyncio.to_thread(
+                self._resolve_comfyui_image_source, image_path, __files__, __messages__
+            )
+            base_workflow, _ = await asyncio.to_thread(
+                self._extract_embedded_comfyui_workflow, source_label, raw_bytes
+            )
+            parsed_add_loras = self._parse_lora_edit_list(add_loras)
+            parsed_remove_loras = self._parse_string_list(remove_loras)
+            parsed_overrides = self._parse_workflow_overrides(overrides)
+            if seed is not None:
+                seed = int(seed)
+            if width is not None and int(width) < 64:
+                raise ValueError("`width` must be an integer >= 64.")
+            if height is not None and int(height) < 64:
+                raise ValueError("`height` must be an integer >= 64.")
+            safe_count = max(1, min(4, int(count)))
+        except Exception as e:
+            return f"Could not prepare embedded workflow edit: {e}"
+
+        edit_notes: List[str] = []
+        overridden_keys = set()
+        added_exact_loras: List[str] = []
+
+        try:
+            # 1. Remove / disable requested LoRAs first.
+            if parsed_remove_loras:
+                edit_notes.extend(
+                    self._apply_remove_loras_to_workflow(base_workflow, parsed_remove_loras)
+                )
+
+            # 2. Resolve and add/enable requested LoRAs (with catalog weights + trigger injection).
+            catalog_map: Dict[str, Dict[str, Any]] = {}
+            if parsed_add_loras:
+                catalog_map = await asyncio.to_thread(self._load_pairing_catalog)
+                lora_map = await asyncio.to_thread(self._get_comfy_lora_map)
+                missing_reports: List[Dict[str, Any]] = []
+                resolved_adds: List[Tuple[str, float]] = []
+
+                for entry in parsed_add_loras:
+                    raw_name = entry["lora_name"]
+                    exact = self._resolve_exact_lora(raw_name, lora_map)
+                    if not exact:
+                        same_folder, same_total = self._list_same_folder_loras(raw_name, lora_map)
+                        missing_reports.append(
+                            {
+                                "requested": raw_name,
+                                "did_you_mean": self._suggest_similar_loras(raw_name, lora_map),
+                                "same_folder_loras": same_folder,
+                                "same_folder_total": same_total,
+                            }
+                        )
+                        continue
+                    norm_key = exact.replace("\\", "/").lower()
+                    if entry["strength"] is not None:
+                        final_strength = float(entry["strength"])
+                    else:
+                        card = catalog_map.get(norm_key, {}).get("card") or {}
+                        final_strength = self._parse_recommended_weight(
+                            card.get("recommended_weight"), default=0.75
+                        )
+                    resolved_adds.append((exact, final_strength))
+
+                if missing_reports:
+                    return json.dumps(
+                        {
+                            "error": (
+                                "Edit aborted before queuing ComfyUI because one or more requested "
+                                "`add_loras` entries do not exist in ComfyUI's available LoRA list."
+                            ),
+                            "missing_loras": missing_reports,
+                            "next_step": (
+                                "Copy an exact LoRA path from `did_you_mean` / `same_folder_loras`, or call "
+                                "`list_local_loras(keyword=\"\", stage=\"\", category=\"\")` to browse real LoRAs, "
+                                "then retry `edit_and_rerun_image_workflow`."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+
+                for exact_name, final_strength in resolved_adds:
+                    note = self._add_lora_to_embedded_workflow(
+                        base_workflow, exact_name, final_strength
+                    )
+                    edit_notes.append(note)
+                    if exact_name not in added_exact_loras:
+                        added_exact_loras.append(exact_name)
+
+            # 3. Apply semantic positive / negative prompt replacements.
+            pos_targets = self._find_prompt_targets(base_workflow, "positive")
+            neg_targets = self._find_prompt_targets(base_workflow, "negative")
+            if prompt is not None:
+                if not pos_targets:
+                    raise ValueError(
+                        "Could not infer a positive prompt node in the embedded workflow. "
+                        "Use `inspect_comfyui_image_workflow` and pass `overrides` for the exact node ID."
+                    )
+                for nid, key in pos_targets:
+                    base_workflow[nid]["inputs"][key] = str(prompt)
+                    overridden_keys.add((nid, key))
+                    edit_notes.append(f"updated positive prompt Node {nid}.{key} ({len(str(prompt))} chars)")
+
+            if negative_prompt is not None:
+                if not neg_targets:
+                    raise ValueError(
+                        "Could not infer a negative prompt node in the embedded workflow. "
+                        "Use `inspect_comfyui_image_workflow` and pass `overrides` for the exact node ID."
+                    )
+                for nid, key in neg_targets:
+                    base_workflow[nid]["inputs"][key] = str(negative_prompt)
+                    overridden_keys.add((nid, key))
+                    edit_notes.append(
+                        f"updated negative prompt Node {nid}.{key} ({len(str(negative_prompt))} chars)"
+                    )
+
+            # 4. Auto-inject missing trigger words for newly added/enabled LoRAs into positive prompt(s).
+            if added_exact_loras and pos_targets:
+                injected_triggers: List[str] = []
+                for exact_name in added_exact_loras:
+                    l_info = await asyncio.to_thread(
+                        self._extract_lora_info, exact_name, catalog_map
+                    )
+                    for tw in l_info.get("trigger_words") or []:
+                        tw_clean = str(tw).strip()
+                        if not tw_clean:
+                            continue
+                        already_in_all = all(
+                            tw_clean.lower() in str(base_workflow[nid]["inputs"].get(key, "")).lower()
+                            for nid, key in pos_targets
+                        )
+                        if not already_in_all:
+                            for nid, key in pos_targets:
+                                cur_txt = str(base_workflow[nid]["inputs"].get(key, ""))
+                                if tw_clean.lower() not in cur_txt.lower():
+                                    sep = ", " if cur_txt.strip() and not cur_txt.rstrip().endswith(",") else (" " if cur_txt.strip() else "")
+                                    base_workflow[nid]["inputs"][key] = f"{cur_txt.rstrip()}{sep}{tw_clean}"
+                            if tw_clean not in injected_triggers:
+                                injected_triggers.append(tw_clean)
+                if injected_triggers:
+                    edit_notes.append(f"injected triggers: {', '.join(injected_triggers)}")
+
+            # 5. Apply semantic sampler overrides.
+            semantic_sampler = {
+                k: v
+                for k, v in (
+                    ("steps", int(steps) if steps is not None else None),
+                    ("cfg", float(cfg) if cfg is not None else None),
+                    ("sampler_name", str(sampler_name).strip() if sampler_name is not None and str(sampler_name).strip() else None),
+                    ("scheduler", str(scheduler).strip() if scheduler is not None and str(scheduler).strip() else None),
+                    ("denoise", float(denoise) if denoise is not None else None),
+                )
+                if v is not None
+            }
+            if semantic_sampler:
+                applied_s = 0
+                for nid, node in base_workflow.items():
+                    inputs = node.get("inputs") or {}
+                    for sk, sv in semantic_sampler.items():
+                        if sk in inputs and not self._is_comfyui_link(inputs[sk]):
+                            inputs[sk] = sv
+                            overridden_keys.add((nid, sk))
+                            applied_s += 1
+                if applied_s == 0:
+                    raise ValueError(
+                        f"None of the requested sampler parameters ({list(semantic_sampler.keys())}) "
+                        "were found as editable scalar inputs in the embedded workflow."
+                    )
+                edit_notes.append(
+                    "sampler: " + ", ".join(f"{k}={v!r}" for k, v in semantic_sampler.items())
+                )
+
+            # 6. Apply semantic width/height overrides.
+            if width is not None or height is not None:
+                dim_updates = 0
+                for nid, node in base_workflow.items():
+                    inputs = node.get("inputs") or {}
+                    if (
+                        "width" in inputs
+                        and "height" in inputs
+                        and isinstance(inputs["width"], (int, float))
+                        and not isinstance(inputs["width"], bool)
+                        and isinstance(inputs["height"], (int, float))
+                        and not isinstance(inputs["height"], bool)
+                    ):
+                        if width is not None:
+                            inputs["width"] = int(width)
+                            overridden_keys.add((nid, "width"))
+                        if height is not None:
+                            inputs["height"] = int(height)
+                            overridden_keys.add((nid, "height"))
+                        dim_updates += 1
+                        edit_notes.append(
+                            f"size Node {nid}={inputs['width']}x{inputs['height']}"
+                        )
+                if dim_updates == 0:
+                    raise ValueError(
+                        "No editable latent width/height node was found in the embedded workflow. "
+                        "Use `inspect_comfyui_image_workflow` and pass `overrides` for the exact node ID."
+                    )
+
+            # 7. Apply raw node overrides last (highest precedence).
+            if parsed_overrides:
+                ov_notes, ov_keys = self._apply_workflow_overrides(base_workflow, parsed_overrides)
+                edit_notes.extend(ov_notes)
+                overridden_keys.update(ov_keys)
+        except Exception as e:
+            return f"Could not apply edits to embedded workflow: {e}"
+
+        self._is_generating = True
+        submitted = False
+        wf_tag = f"edit:{Path(source_label).name}"
+        try:
+            all_native_files: List[Dict[str, str]] = []
+            all_saved_paths: List[str] = []
+            all_node_notes: List[str] = []
+            used_seeds: List[int] = []
+            seed_source = "original"
+            total_start_ts = time.time()
+
+            out_root = Path(self.valves.OUTPUT_DIR)
+            cache_dir = Path(self.valves.GENERATED_IMAGE_CACHE_DIR)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+
+            for run_idx in range(safe_count):
+                iter_workflow = copy.deepcopy(base_workflow)
+                iter_seeds, iter_seed_src = self._apply_embedded_seed_policy(
+                    iter_workflow, seed, bool(randomize_seed), run_idx, overridden_keys
+                )
+                if run_idx == 0:
+                    seed_source = iter_seed_src
+                used_seeds.extend(iter_seeds)
+
+                progress_prefix = (
+                    f"[{wf_tag}] image {run_idx + 1}/{safe_count}"
+                    if safe_count > 1
+                    else f"[{wf_tag}]"
+                )
+                if __event_emitter__:
+                    await __event_emitter__(
+                        {
+                            "type": "status",
+                            "data": {
+                                "description": f"{progress_prefix} submitted edited workflow to ComfyUI; generating...",
+                                "done": False,
+                            },
+                        }
+                    )
+
+                submit_ts = time.time()
+                node_err_summary = ""
+                client_id = str(uuid.uuid4())
+                tracker = _ComfyUIProgressTracker(iter_workflow, whitelist=None)
+                ws_client: Optional[_ComfyUIWsClient] = None
+                ws_task: Optional[asyncio.Task] = None
+
+                async def _ws_pump(
+                    _client: _ComfyUIWsClient, _tracker: _ComfyUIProgressTracker
+                ) -> None:
+                    try:
+                        while True:
+                            raw_msg = await _client.recv_text(timeout=30.0)
+                            if raw_msg is None:
+                                break
+                            _tracker.handle_message(raw_msg)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+
+                base_http = str(self.valves.COMFYUI_URL or "").strip().rstrip("/")
+                if base_http.startswith("https://"):
+                    ws_url = f"wss://{base_http[8:]}/ws?clientId={client_id}"
+                elif base_http.startswith("http://"):
+                    ws_url = f"ws://{base_http[7:]}/ws?clientId={client_id}"
+                else:
+                    ws_url = ""
+                if ws_url:
+                    try:
+                        ws_client = _ComfyUIWsClient(ws_url, connect_timeout=4.0)
+                        await ws_client.connect()
+                        tracker.ws_connected = True
+                        ws_task = asyncio.create_task(_ws_pump(ws_client, tracker))
+                    except Exception as ws_err:
+                        logger.debug(
+                            "ComfyUI WebSocket progress connection unavailable (falling back to elapsed time): %s",
+                            ws_err,
+                        )
+                        if ws_client:
+                            await ws_client.close()
+                            ws_client = None
+
+                try:
+                    prompt_payload: Dict[str, Any] = {"prompt": iter_workflow}
+                    if ws_client is not None:
+                        prompt_payload["client_id"] = client_id
+                    res = await asyncio.to_thread(
+                        self._http_post_json,
+                        f"{self.valves.COMFYUI_URL}/prompt",
+                        prompt_payload,
+                        15,
+                    )
+                    submitted = True
+                    prompt_id = res["prompt_id"]
+                    tracker.set_prompt_id(prompt_id)
+                    node_err_summary, _ = self._extract_comfyui_node_errors(
+                        res.get("node_errors")
+                    )
+                except urllib.error.HTTPError as e:
+                    if ws_task:
+                        ws_task.cancel()
+                    if ws_client:
+                        await ws_client.close()
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {"type": "files", "data": {"files": all_native_files}}
+                        )
+                    err_detail = e.read().decode("utf-8", errors="ignore")
+                    http_node_summary = ""
+                    try:
+                        parsed_err = json.loads(err_detail)
+                        if isinstance(parsed_err, dict):
+                            http_node_summary, _ = self._extract_comfyui_node_errors(
+                                parsed_err.get("node_errors")
+                            )
+                    except Exception:
+                        http_node_summary = ""
+                    if http_node_summary:
+                        return f"ComfyUI rejected the edited workflow ({e.code}): {http_node_summary}."
+                    return f"ComfyUI rejected the edited workflow ({e.code}): {err_detail[:400]}"
+                except Exception as e:
+                    if ws_task:
+                        ws_task.cancel()
+                    if ws_client:
+                        await ws_client.close()
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {"type": "files", "data": {"files": all_native_files}}
+                        )
+                    return f"Could not submit the edited workflow to ComfyUI: {e}"
+
+                iter_completed = False
+                deadline_ts = submit_ts + 1200.0
+                try:
+                    while time.time() < deadline_ts:
+                        tracker.wake_event.clear()
+                        try:
+                            await asyncio.wait_for(tracker.wake_event.wait(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            pass
+
+                        now_ts = time.time()
+                        elapsed = int(now_ts - submit_ts)
+                        if __event_emitter__ and not tracker.execution_done and tracker.should_emit(now_ts):
+                            tracker.mark_emitted(now_ts)
+                            await __event_emitter__(
+                                {
+                                    "type": "status",
+                                    "data": {
+                                        "description": tracker.format_status(progress_prefix, elapsed),
+                                        "done": False,
+                                    },
+                                }
+                            )
+
+                        try:
+                            history = await asyncio.to_thread(
+                                self._http_get_json,
+                                f"{self.valves.COMFYUI_URL}/history/{prompt_id}",
+                                10,
+                            )
+                        except Exception:
+                            continue
+
+                        if prompt_id in history:
+                            record = history[prompt_id]
+                            if record.get("status", {}).get("status_str") == "error":
+                                if all_native_files and __event_emitter__:
+                                    await __event_emitter__(
+                                        {"type": "files", "data": {"files": all_native_files}}
+                                    )
+                                if __event_emitter__:
+                                    await __event_emitter__(
+                                        {
+                                            "type": "status",
+                                            "data": {
+                                                "description": f"{progress_prefix} ComfyUI reported an execution error.",
+                                                "done": True,
+                                            },
+                                        }
+                                    )
+                                err_msg = self._format_comfyui_execution_error(
+                                    record, wf_tag, []
+                                )
+                                if all_native_files:
+                                    return f"{err_msg} Kept {len(all_native_files)} previously generated image(s)."
+                                return err_msg
+
+                            outputs = record.get("outputs", {})
+                            collected_imgs: List[Dict[str, Any]] = []
+                            seen_keys = set()
+
+                            for node_id, out in outputs.items():
+                                if not isinstance(out, dict):
+                                    continue
+                                for val in out.values():
+                                    if not isinstance(val, list):
+                                        continue
+                                    for item in val:
+                                        if not (isinstance(item, dict) and "filename" in item):
+                                            continue
+                                        img_type = item.get("type", "output")
+                                        sub = (
+                                            item.get("subfolder", "")
+                                            .replace("\\", "/")
+                                            .strip("/")
+                                        )
+                                        dedup_key = (
+                                            node_id,
+                                            sub,
+                                            item["filename"],
+                                            img_type,
+                                        )
+                                        if dedup_key in seen_keys:
+                                            continue
+                                        seen_keys.add(dedup_key)
+
+                                        source_file: Optional[Path] = None
+                                        if img_type == "output" and out_root.exists():
+                                            cand = (
+                                                out_root / sub / item["filename"]
+                                                if sub
+                                                else out_root / item["filename"]
+                                            )
+                                            if cand.exists():
+                                                source_file = cand
+
+                                        collected_imgs.append(
+                                            {
+                                                "node_id": node_id,
+                                                "filename": item["filename"],
+                                                "subfolder": sub,
+                                                "type": img_type,
+                                                "source_file": source_file,
+                                            }
+                                        )
+
+                            if not collected_imgs:
+                                if all_native_files and __event_emitter__:
+                                    await __event_emitter__(
+                                        {"type": "files", "data": {"files": all_native_files}}
+                                    )
+                                if __event_emitter__:
+                                    await __event_emitter__(
+                                        {
+                                            "type": "status",
+                                            "data": {
+                                                "description": f"{progress_prefix} completed, but produced no output images.",
+                                                "done": True,
+                                            },
+                                        }
+                                    )
+                                if node_err_summary:
+                                    return (
+                                        f"The edited workflow completed, but produced no output images. "
+                                        f"ComfyUI reported node errors: {node_err_summary}."
+                                    )
+                                return "The edited workflow completed, but produced no output images."
+
+                            batch_id = f"{int(time.time() * 1000) % 65536:04x}_e{run_idx + 1}"
+                            for idx, entry in enumerate(collected_imgs, start=1):
+                                fname = entry["filename"]
+                                sub = entry["subfolder"]
+                                img_type = entry["type"]
+                                src_file: Optional[Path] = entry["source_file"]
+
+                                ext = Path(fname).suffix or ".png"
+                                local_name = f"{batch_id}_{idx}{ext}"
+                                local_file = cache_dir / local_name
+
+                                def _fetch_to_local(
+                                    _src: Optional[Path] = src_file,
+                                    _fname: str = fname,
+                                    _sub: str = sub,
+                                    _itype: str = img_type,
+                                    _dst: Path = local_file,
+                                ):
+                                    if _src and _src.exists():
+                                        _dst.write_bytes(_src.read_bytes())
+                                        return
+                                    q = urllib.parse.urlencode(
+                                        {
+                                            "filename": _fname,
+                                            "subfolder": _sub,
+                                            "type": _itype,
+                                        }
+                                    )
+                                    view_url = f"{self.valves.COMFYUI_URL}/view?{q}"
+                                    with urllib.request.urlopen(view_url, timeout=30) as r:
+                                        _dst.write_bytes(r.read())
+
+                                try:
+                                    await asyncio.to_thread(_fetch_to_local)
+                                except Exception:
+                                    continue
+
+                                all_native_files.append(
+                                    {
+                                        "type": "image",
+                                        "url": f"/cache/image/generations/{local_name}",
+                                    }
+                                )
+                                all_saved_paths.append(str(local_file))
+                                tag_label = "Save" if img_type == "output" else "Preview"
+                                note_str = f"Node {entry['node_id']} ({tag_label})"
+                                if note_str not in all_node_notes:
+                                    all_node_notes.append(note_str)
+
+                            iter_completed = True
+                            break
+                finally:
+                    if ws_task:
+                        ws_task.cancel()
+                        try:
+                            await ws_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                    if ws_client:
+                        await ws_client.close()
+
+                if not iter_completed:
+                    if all_native_files and __event_emitter__:
+                        await __event_emitter__(
+                            {"type": "files", "data": {"files": all_native_files}}
+                        )
+                    if __event_emitter__:
+                        await __event_emitter__(
+                            {
+                                "type": "status",
+                                "data": {
+                                    "description": f"{progress_prefix} timed out while waiting for ComfyUI.",
+                                    "done": True,
+                                },
+                            }
+                        )
+                    return f"Timed out while waiting for ComfyUI. Kept {len(all_native_files)} previously generated image(s)."
+
+            if all_native_files:
+                total_elapsed = int(time.time() - total_start_ts)
+                if __event_emitter__:
+                    await __event_emitter__(
+                        {"type": "files", "data": {"files": all_native_files}}
+                    )
+                    await __event_emitter__(
+                        {
+                            "type": "status",
+                            "data": {
+                                "description": f"[{wf_tag}] Complete: {len(all_native_files)} image(s) in {total_elapsed}s.",
+                                "done": True,
+                            },
+                        }
+                    )
+
+                seed_text = (
+                    f"seeds: {json.dumps(used_seeds)} (source: {seed_source})"
+                    if used_seeds
+                    else "seed: unchanged / none"
+                )
+                edits_text = "; ".join(edit_notes) if edit_notes else "None (exact rerun)"
+                return (
+                    f"TASK_STATE: 100% COMPLETED. {len(all_native_files)} image(s) generated from edited embedded workflow "
+                    f"(source: {source_label} [{source_kind}], count: {safe_count}, {seed_text}, total_time: {total_elapsed}s, "
+                    f"edits: {edits_text}, pipeline: {' -> '.join(all_node_notes)}, "
+                    f"image_paths: {json.dumps(all_saved_paths, ensure_ascii=False)}). "
+                    "If visual inspection or further edits are requested, proceed to the next tool call; "
+                    "otherwise stop calling tools and reply directly to the user in the user's language."
+                )
+
+            return f"The edited workflow ended without saving any output images (source: {source_label})."
         finally:
             try:
                 if submitted:
