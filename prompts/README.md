@@ -15,3 +15,5 @@ This directory contains exportable Open WebUI **Prompt** slash-command presets.
 
 - Import in Open WebUI via **Workspace → Prompts → Import Prompts**.
 - Keep filenames fixed so links stay stable; track changes via the `vX.Y.Z` tag in each JSON's `tags` array and the table above.
+
+[← Back to root README](../README.md)

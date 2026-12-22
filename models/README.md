@@ -2,17 +2,19 @@
 
 # Open WebUI Model Presets
 
-This directory contains exportable Open WebUI **Model** presets pre-configured with system prompts, tool bindings (`image_self_inspector`, `comfyui_image_generator_with_lora_recipes`), and filter bindings (`periodic_comfyui_memory_cleanup`, `context_compression_filter`).
+Exportable Open WebUI **Model** presets pre-wired with system prompts, tools (`image_self_inspector`, `comfyui_image_generator_with_lora_recipes`), and filters (`periodic_comfyui_memory_cleanup`, `context_compression_filter`).
 
 ## Files
 
-| File | Name & Version | Core Function | Notes |
+| File | Name & Version | Language | Version Tag (`meta.tags`) |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.3.0`) | English assistant preset for LoRA pairing, ComfyUI generation, recipe import/export, and visual self-inspection. | Version tag `v1.3.0` stored in `meta.tags`; delegates retry cap to `inspect_image`'s `Valves.max_retries`, allows aspect-ratio adjustment on retry when framing cuts off required limbs/body parts (per `aspect_ratio_suggestion` and `resolution_policy`), re-calls `list_local_loras` whenever earlier catalog output is archived/missing, and aligns with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`) from both `list_local_loras` and `read_lora_recipe`. |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.3.0`) | Simplified Chinese assistant preset matching the same workflow, tool, and filter bindings. | Version tag `v1.3.0` stored in `meta.tags`; delegates retry cap to `inspect_image`'s `Valves.max_retries`, allows aspect-ratio adjustment on retry when framing cuts off required limbs/body parts (per `aspect_ratio_suggestion` and `resolution_policy`), re-calls `list_local_loras` whenever earlier catalog output is archived/missing, and aligns with `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`) from both `list_local_loras` and `read_lora_recipe`. |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.3.0`) | English | `v1.3.0` |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.3.0`) | Simplified Chinese | `v1.3.0` |
 
 ## Usage Tips
 
-- Import in Open WebUI via **Workspace → Models → Import Models**.
-- After importing, open the model editor, select your local **Base Model**, verify the checked tools and filters, and save.
-- Keep filenames fixed so links stay stable; track changes via the `vX.Y.Z` tag in each JSON's `meta.tags` array and the table above.
+- Import via **Workspace → Models → Import Models**, pick your local **Base Model**, verify checked tools/filters, and save.
+- Both presets share the same behavior: delegate retry limits to `inspect_image` `Valves.max_retries`, allow aspect-ratio adjustments on framing-crop retries (per `aspect_ratio_suggestion` and `resolution_policy`), re-call `list_local_loras` if earlier catalog output is archived/missing, and follow `Valves.SEED` and `resolution_policy` (`fixed_valve`, `megapixel_with_ratio`, `megapixel`, `aspect_ratio`, `default`).
+- Keep filenames fixed; track changes via the `vX.Y.Z` tag in `meta.tags` and the table above.
+
+[← Back to root README](../README.md)
