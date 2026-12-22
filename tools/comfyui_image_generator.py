@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.7.0
+version: 2.7.1
 license: MIT
 """
 
@@ -7056,7 +7056,7 @@ class Tools:
                     replaced += 1
         return replaced
 
-    def _get_allowed_image_roots(self) -> List[Path]:
+    def _get_allowed_image_roots(self, include_cache: bool = False) -> List[Path]:
         """Return existing allowed roots for local original-image lookup (OUTPUT_DIR + optional LOCAL_IMAGE_DIR)."""
         raw_roots: List[str] = []
         out_dir = str(getattr(self.valves, "OUTPUT_DIR", "") or "").strip()
@@ -7068,6 +7068,10 @@ class Tools:
                 cleaned = item.strip().strip('"').strip("'")
                 if cleaned:
                     raw_roots.append(cleaned)
+        if include_cache:
+            cache_dir = str(getattr(self.valves, "GENERATED_IMAGE_CACHE_DIR", "") or "").strip()
+            if cache_dir:
+                raw_roots.append(cache_dir)
 
         roots: List[Path] = []
         seen = set()
@@ -7135,12 +7139,13 @@ class Tools:
 
             candidate_pairs: List[Tuple[Path, Path]] = []
 
-            # 1. Direct absolute path strictly inside an allowed root.
+            # 1. Direct absolute path strictly inside an allowed root (including GENERATED_IMAGE_CACHE_DIR for retries).
+            direct_roots = self._get_allowed_image_roots(include_cache=True)
             try:
                 p_direct = Path(raw_path)
                 if p_direct.is_absolute():
                     resolved_direct = p_direct.resolve()
-                    for root in roots:
+                    for root in direct_roots:
                         if self._is_within_root(resolved_direct, root):
                             candidate_pairs.append((resolved_direct, root))
             except Exception:
@@ -7312,6 +7317,105 @@ class Tools:
 
         return (workflow, image_meta)
 
+    _PREFERRED_PROMPT_KEYS = (
+        "text",
+        "prompt",
+        "text_a",
+        "string",
+        "value",
+        "text_g",
+        "t5xxl",
+        "clip_l",
+        "text_positive",
+        "positive",
+        "string_a",
+        "text_1",
+    )
+    _NON_PROMPT_STRING_KEYS = {
+        "action",
+        "tidy_tags",
+        "mode",
+        "strip",
+        "delimiter",
+        "separator",
+        "find",
+        "replace",
+        "regex",
+        "case_sensitive",
+        "multiline",
+        "control_after_generate",
+        "weight_interpretation",
+        "token_normalization",
+        "speak_and_recognation",
+    }
+
+    def _resolve_prompt_target_leaves(
+        self,
+        workflow: Dict[str, Any],
+        start_nid: str,
+        max_depth: int = 8,
+    ) -> List[Tuple[str, str]]:
+        """
+        Resolve editable `(node_id, input_key)` prompt leaves starting at a prompt-encoding node.
+        Follows ComfyUI links upstream into helper string nodes (e.g. `StringFunction|pysssss`,
+        `Text Multiline`, `PrimitiveNode`) while skipping non-text config fields like `action`/`tidy_tags`.
+        """
+        leaves: List[Tuple[str, str]] = []
+        seen_nodes = set()
+        seen_leaves = set()
+
+        def _walk(nid: str, depth: int) -> None:
+            if nid in seen_nodes or depth > max_depth:
+                return
+            seen_nodes.add(nid)
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                return
+            inputs = node.get("inputs") or {}
+            if not isinstance(inputs, dict):
+                return
+
+            # First follow any linked prompt/string input upstream.
+            linked_prompt_keys = [
+                k for k in self._PREFERRED_PROMPT_KEYS
+                if k in inputs and self._is_comfyui_link(inputs[k])
+            ]
+            if linked_prompt_keys:
+                for lk in linked_prompt_keys:
+                    _walk(inputs[lk][0], depth + 1)
+                return
+
+            # Check scalar string fields, prioritizing known prompt keys and skipping config dropdowns.
+            scalar_keys = [
+                k
+                for k, v in inputs.items()
+                if isinstance(v, str) and k.lower() not in self._NON_PROMPT_STRING_KEYS
+            ]
+            if not scalar_keys:
+                return
+
+            preferred_hits = [k for k in self._PREFERRED_PROMPT_KEYS if k in scalar_keys]
+            if depth == 0 and preferred_hits:
+                # Direct prompt encoder node (e.g. CLIPTextEncode.text or CLIPTextEncodeSDXL.text_g).
+                chosen = preferred_hits
+            else:
+                # Upstream helper node (e.g. StringFunction|pysssss): pick preferred keys or the longest text field.
+                # If multiple preferred keys exist and at least one is non-empty, keep non-empty ones.
+                if preferred_hits:
+                    non_empty = [k for k in preferred_hits if inputs[k].strip()]
+                    chosen = non_empty if non_empty else [preferred_hits[0]]
+                else:
+                    chosen = [max(scalar_keys, key=lambda k: len(inputs[k]))]
+
+            for k in chosen:
+                pair = (nid, k)
+                if pair not in seen_leaves:
+                    seen_leaves.add(pair)
+                    leaves.append(pair)
+
+        _walk(start_nid, 0)
+        return leaves
+
     def _infer_prompt_node_roles(self, workflow: Dict[str, Any]) -> Dict[str, str]:
         """Trace sampler/guider positive & negative links backward to label upstream prompt nodes."""
         roles: Dict[str, set] = {}
@@ -7328,6 +7432,9 @@ class Tools:
                 if not isinstance(node, dict):
                     continue
                 ctype = str(node.get("class_type", "")).lower()
+                if "zeroout" in ctype:
+                    # ConditioningZeroOut discards text semantics (commonly wired to CFG=1 negative input).
+                    continue
                 if "textencode" in ctype or "prompt" in ctype:
                     roles.setdefault(cur_id, set()).add(role)
                 for val in (node.get("inputs") or {}).values():
@@ -7354,6 +7461,21 @@ class Tools:
     ) -> Dict[str, Any]:
         """Produce a compact, context-saving summary of an embedded ComfyUI API workflow."""
         prompt_roles = self._infer_prompt_node_roles(workflow)
+        # Resolve upstream editable leaf text nodes (e.g. StringFunction|pysssss feeding CLIPTextEncode).
+        leaf_prompt_info: Dict[str, Dict[str, Any]] = {}
+        indirect_prompt_encoders: set = set()
+        for p_nid, p_role in prompt_roles.items():
+            leaves = self._resolve_prompt_target_leaves(workflow, p_nid)
+            for l_nid, l_key in leaves:
+                info = leaf_prompt_info.setdefault(
+                    l_nid, {"keys": [], "roles": set(), "via": set()}
+                )
+                if l_key not in info["keys"]:
+                    info["keys"].append(l_key)
+                info["roles"].update(p_role.split("+"))
+                if l_nid != p_nid:
+                    info["via"].add(p_nid)
+                    indirect_prompt_encoders.add(p_nid)
 
         text_prompts: List[Dict[str, Any]] = []
         samplers: List[Dict[str, Any]] = []
@@ -7386,17 +7508,37 @@ class Tools:
             if title and title != ctype:
                 base_entry["title"] = title
 
-            # 1. Text prompt / CLIP encode nodes.
-            scalar_texts: Dict[str, Any] = {}
-            truncated_fields: Dict[str, int] = {}
-            is_text_node = (
-                "textencode" in ctype_low
-                or "prompt" in ctype_low
-                or nid in prompt_roles
-            )
-            if is_text_node:
-                for k, v in inputs.items():
+            # 1. Text prompt / CLIP encode nodes (including resolved upstream string nodes).
+            if nid in leaf_prompt_info:
+                linfo = leaf_prompt_info[nid]
+                scalar_texts: Dict[str, Any] = {}
+                truncated_fields: Dict[str, int] = {}
+                for k in linfo["keys"]:
+                    v = inputs.get(k)
                     if isinstance(v, str):
+                        shown, total_len = _truncate_text(v)
+                        scalar_texts[k] = shown
+                        if total_len is not None:
+                            truncated_fields[k] = total_len
+                if scalar_texts:
+                    entry = dict(base_entry)
+                    if linfo["roles"]:
+                        entry["role_hint"] = "+".join(sorted(linfo["roles"]))
+                    if linfo["via"]:
+                        entry["via_downstream"] = sorted(linfo["via"])
+                    entry["inputs"] = scalar_texts
+                    if truncated_fields:
+                        entry["truncated_total_chars"] = truncated_fields
+                    text_prompts.append(entry)
+                    categorized = True
+            elif nid in indirect_prompt_encoders:
+                # Encoder delegates its text input to an upstream node already listed above.
+                categorized = True
+            elif "textencode" in ctype_low or "prompt" in ctype_low or nid in prompt_roles:
+                scalar_texts = {}
+                truncated_fields = {}
+                for k, v in inputs.items():
+                    if isinstance(v, str) and k.lower() not in self._NON_PROMPT_STRING_KEYS:
                         shown, total_len = _truncate_text(v)
                         scalar_texts[k] = shown
                         if total_len is not None:
@@ -7632,27 +7774,17 @@ class Tools:
     def _find_prompt_targets(
         self, workflow: Dict[str, Any], role: str
     ) -> List[Tuple[str, str]]:
-        """Find `(node_id, input_key)` pairs matching a prompt role (`positive` or `negative`)."""
+        """Find editable `(node_id, input_key)` prompt leaves matching `role` (`positive` or `negative`), following upstream links."""
         roles = self._infer_prompt_node_roles(workflow)
         targets: List[Tuple[str, str]] = []
+        seen = set()
         for nid, rlabel in roles.items():
             if role not in rlabel.split("+"):
                 continue
-            node = workflow.get(nid)
-            if not isinstance(node, dict):
-                continue
-            inputs = node.get("inputs") or {}
-            # Prefer common text field names in order.
-            matched_keys = [
-                k for k in ("text", "prompt", "text_g", "t5xxl", "clip_l")
-                if k in inputs and isinstance(inputs[k], str)
-            ]
-            if not matched_keys:
-                matched_keys = [
-                    k for k, v in inputs.items() if isinstance(v, str)
-                ]
-            for k in matched_keys:
-                targets.append((nid, k))
+            for leaf in self._resolve_prompt_target_leaves(workflow, nid):
+                if leaf not in seen:
+                    seen.add(leaf)
+                    targets.append(leaf)
         return targets
 
     def _apply_remove_loras_to_workflow(
@@ -7703,26 +7835,122 @@ class Tools:
                 notes.append(f"remove_loras: '{target}' not found in embedded workflow")
         return notes
 
+    def _trace_upstream_model_names(
+        self, workflow: Dict[str, Any], start_nid: str, max_depth: int = 8
+    ) -> List[str]:
+        """Trace `model` links upstream to collect diffusion/checkpoint model names for branch matching."""
+        found: List[str] = []
+        queue = [(start_nid, 0)]
+        visited = set()
+        while queue:
+            cur_id, depth = queue.pop(0)
+            if cur_id in visited or depth > max_depth:
+                continue
+            visited.add(cur_id)
+            node = workflow.get(cur_id)
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs") or {}
+            for k in ("unet_name", "ckpt_name", "model_name"):
+                v = inputs.get(k)
+                if isinstance(v, str) and v.strip():
+                    found.append(v.strip())
+            model_in = inputs.get("model")
+            if self._is_comfyui_link(model_in):
+                queue.append((model_in[0], depth + 1))
+        return found
+
+    def _score_lora_target_node(
+        self,
+        workflow: Dict[str, Any],
+        node_id: str,
+        target_lora: str,
+        base_model_hint: str = "",
+    ) -> int:
+        """Score how well a candidate loader/anchor node matches `target_lora` (multi-branch workflows like MOSS+Krea2)."""
+        norm_target = target_lora.replace("\\", "/").lower()
+        target_parts = [p for p in Path(norm_target).parts[:-1] if p and p != "."]
+        target_top = target_parts[0] if target_parts else ""
+        target_tokens = {
+            tok for tok in re.split(r"[^a-z0-9]+", f"{norm_target} {base_model_hint.lower()}")
+            if len(tok) >= 3 and tok not in {"nsfw", "style", "safetensors", "lora", "loras", "model", "models"}
+        }
+
+        score = 0
+        node = workflow.get(node_id) or {}
+        inputs = node.get("inputs") or {}
+
+        # 1. Match against LoRAs already loaded inside this node (highest confidence).
+        existing_loras: List[str] = []
+        if node.get("class_type") in ("LoraLoader", "LoraLoaderModelOnly"):
+            raw = str(inputs.get("lora_name", "")).strip()
+            if raw and raw.lower() != "none":
+                existing_loras.append(raw)
+        else:
+            for v in inputs.values():
+                if isinstance(v, dict) and "lora" in v:
+                    raw = str(v.get("lora", "")).strip()
+                    if raw and raw.lower() != "none":
+                        existing_loras.append(raw)
+
+        for ex in existing_loras:
+            ex_norm = ex.replace("\\", "/").lower()
+            ex_parts = [p for p in Path(ex_norm).parts[:-1] if p and p != "."]
+            if target_top and ex_parts and ex_parts[0] == target_top:
+                score += 100
+            common_prefix = 0
+            for a, b in zip(target_parts, ex_parts):
+                if a == b:
+                    common_prefix += 1
+                else:
+                    break
+            score += common_prefix * 25
+
+        # 2. Match against upstream UNETLoader / CheckpointLoaderSimple model path & folder.
+        upstream_models = self._trace_upstream_model_names(workflow, node_id)
+        for um in upstream_models:
+            um_norm = um.replace("\\", "/").lower()
+            um_parts = [p for p in Path(um_norm).parts[:-1] if p and p != "."]
+            if target_top and um_parts and um_parts[0] == target_top:
+                score += 80
+            um_tokens = {
+                tok for tok in re.split(r"[^a-z0-9]+", um_norm)
+                if len(tok) >= 3 and tok not in {"safetensors", "int8", "fp8", "bf16", "fp16", "convrot", "model", "models"}
+            }
+            if target_top and target_top in um_norm:
+                score += 60
+            score += len(target_tokens & um_tokens) * 15
+            if base_model_hint:
+                bm_norm = re.sub(r"[^a-z0-9]+", "", base_model_hint.lower())
+                if bm_norm and bm_norm in re.sub(r"[^a-z0-9]+", "", um_norm):
+                    score += 50
+
+        return score
+
     def _add_lora_to_embedded_workflow(
         self,
         workflow: Dict[str, Any],
         exact_name: str,
         strength: float,
+        catalog_map: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> str:
         """
         Add or enable `exact_name` inside an embedded ComfyUI API workflow:
         1. Reuse/enable existing slot in Power Lora Loader or matching LoraLoader if already present.
-        2. Append a new slot inside an existing Power Lora Loader node if available.
+        2. Pick the best-matching Power Lora Loader (matching folder / upstream model branch for multi-model workflows).
         3. Reuse an empty/'None' LoraLoader if present.
-        4. Otherwise splice a fresh LoraLoader / LoraLoaderModelOnly downstream of the last LoRA loader
-           or model loader node and rewire downstream consumers cleanly.
+        4. Otherwise splice a fresh LoraLoader / LoraLoaderModelOnly downstream of the best-matching
+           LoRA loader or model loader node and rewire downstream consumers cleanly.
         """
         norm_target = exact_name.replace("\\", "/").lower()
+        base_model_hint = ""
+        if catalog_map:
+            card = catalog_map.get(norm_target, {}).get("card") or {}
+            base_model_hint = str(card.get("base_model") or "").strip()
 
-        # 1. Check if already present in any node (Power Lora Loader or standard loader).
-        power_node_id: Optional[str] = None
-        last_lora_node_id: Optional[str] = None
-        empty_lora_node_id: Optional[str] = None
+        power_node_ids: List[str] = []
+        lora_node_ids: List[str] = []
+        empty_lora_node_ids: List[str] = []
 
         for nid, node in workflow.items():
             if not isinstance(node, dict):
@@ -7731,11 +7959,10 @@ class Tools:
             inputs = node.get("inputs") or {}
 
             if ctype in ("LoraLoader", "LoraLoaderModelOnly"):
-                last_lora_node_id = nid
+                lora_node_ids.append(nid)
                 lname = str(inputs.get("lora_name", "")).strip()
                 if not lname or lname.lower() == "none":
-                    if empty_lora_node_id is None:
-                        empty_lora_node_id = nid
+                    empty_lora_node_ids.append(nid)
                     continue
                 if lname.replace("\\", "/").lower() == norm_target:
                     if "strength_model" in inputs:
@@ -7745,19 +7972,32 @@ class Tools:
                     return f"updated LoRA {exact_name} ({strength}) on Node #{nid}"
                 continue
 
+            has_power_slot = False
             for k, v in inputs.items():
                 if isinstance(v, dict) and "lora" in v:
-                    if power_node_id is None:
-                        power_node_id = nid
+                    has_power_slot = True
                     lname = str(v.get("lora", "")).strip()
                     if lname.replace("\\", "/").lower() == norm_target:
                         v["on"] = True
                         v["strength"] = strength
                         return f"enabled LoRA {exact_name} ({strength}) at {nid}.{k}"
+            if has_power_slot:
+                power_node_ids.append(nid)
 
-        # 2. Append slot to an existing Power Lora Loader node.
-        if power_node_id is not None:
-            inputs = workflow[power_node_id].setdefault("inputs", {})
+        def _pick_best(cands: List[str]) -> str:
+            if len(cands) == 1:
+                return cands[0]
+            return max(
+                cands,
+                key=lambda cid: self._score_lora_target_node(
+                    workflow, cid, exact_name, base_model_hint
+                ),
+            )
+
+        # 2. Append slot to the best-matching Power Lora Loader node.
+        if power_node_ids:
+            chosen_power_id = _pick_best(power_node_ids)
+            inputs = workflow[chosen_power_id].setdefault("inputs", {})
             idx = 1
             while f"lora_{idx}" in inputs:
                 idx += 1
@@ -7767,39 +8007,41 @@ class Tools:
                 "lora": exact_name,
                 "strength": strength,
             }
-            return f"added LoRA {exact_name} ({strength}) at {power_node_id}.{slot_key}"
+            return f"added LoRA {exact_name} ({strength}) at {chosen_power_id}.{slot_key}"
 
-        # 3. Reuse an empty / 'None' LoraLoader slot if one exists.
-        if empty_lora_node_id is not None:
-            inputs = workflow[empty_lora_node_id].setdefault("inputs", {})
+        # 3. Reuse the best-matching empty / 'None' LoraLoader slot if one exists.
+        if empty_lora_node_ids:
+            chosen_empty_id = _pick_best(empty_lora_node_ids)
+            inputs = workflow[chosen_empty_id].setdefault("inputs", {})
             inputs["lora_name"] = exact_name
             if "strength_model" in inputs:
                 inputs["strength_model"] = strength
             if "strength_clip" in inputs:
                 inputs["strength_clip"] = strength
-            return f"added LoRA {exact_name} ({strength}) on empty Node #{empty_lora_node_id}"
+            return f"added LoRA {exact_name} ({strength}) on empty Node #{chosen_empty_id}"
 
-        # 4. Splice a new LoRA node after the last existing LoRA node or model loader.
-        anchor_id: Optional[str] = last_lora_node_id
+        # 4. Splice a new LoRA node after the best-matching LoRA loader or model loader.
+        anchor_id: Optional[str] = None
         anchor_has_clip = False
-        if anchor_id is not None:
+        if lora_node_ids:
+            anchor_id = _pick_best(lora_node_ids)
             anchor_ctype = str(workflow[anchor_id].get("class_type", ""))
             anchor_has_clip = anchor_ctype == "LoraLoader"
         else:
-            # Prefer checkpoint loader (model + clip), then model-only loader.
-            for nid, node in workflow.items():
-                ctype = str(node.get("class_type", ""))
-                if ctype in self._CHECKPOINT_LOADER_CLASSES:
-                    anchor_id = nid
-                    anchor_has_clip = True
-                    break
-            if anchor_id is None:
-                for nid, node in workflow.items():
-                    ctype = str(node.get("class_type", ""))
-                    if ctype in self._MODEL_ONLY_LOADER_CLASSES:
-                        anchor_id = nid
-                        anchor_has_clip = False
-                        break
+            ckpt_cands = [
+                nid for nid, node in workflow.items()
+                if str(node.get("class_type", "")) in self._CHECKPOINT_LOADER_CLASSES
+            ]
+            model_cands = [
+                nid for nid, node in workflow.items()
+                if str(node.get("class_type", "")) in self._MODEL_ONLY_LOADER_CLASSES
+            ]
+            if ckpt_cands:
+                anchor_id = _pick_best(ckpt_cands)
+                anchor_has_clip = True
+            elif model_cands:
+                anchor_id = _pick_best(model_cands)
+                anchor_has_clip = False
 
         if anchor_id is None:
             raise ValueError(
@@ -8115,7 +8357,7 @@ class Tools:
 
                 for exact_name, final_strength in resolved_adds:
                     note = self._add_lora_to_embedded_workflow(
-                        base_workflow, exact_name, final_strength
+                        base_workflow, exact_name, final_strength, catalog_map=catalog_map
                     )
                     edit_notes.append(note)
                     if exact_name not in added_exact_loras:
@@ -8478,6 +8720,22 @@ class Tools:
                                                 "source_file": source_file,
                                             }
                                         )
+
+                            # Prefer SaveImage / output-type images so intermediate Preview/Comparer nodes do not flood chat.
+                            save_class_ids = {
+                                nid
+                                for nid, node in iter_workflow.items()
+                                if "saveimage" in str(node.get("class_type", "")).lower()
+                            }
+                            save_only = [
+                                item for item in collected_imgs if item["node_id"] in save_class_ids
+                            ]
+                            if not save_only:
+                                save_only = [
+                                    item for item in collected_imgs if item["type"] == "output"
+                                ]
+                            if save_only:
+                                collected_imgs = save_only
 
                             if not collected_imgs:
                                 if all_native_files and __event_emitter__:
