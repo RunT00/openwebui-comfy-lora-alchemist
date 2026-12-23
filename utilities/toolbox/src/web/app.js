@@ -1238,8 +1238,10 @@
       const pin = state.wizard.latentPins[nid] || { enabled: false, w: it.width ? String(it.width) : "", h: it.height ? String(it.height) : "" };
       const pinControls = pin.enabled
         ? `<div class="latent-pin-box">
+             <span class="latent-dim-label">${esc(t("wizard_latent_w_label"))}</span>
              <input type="number" min="64" step="8" data-lat-w="${esc(nid)}" value="${esc(pin.w)}" placeholder="W" />
              <span style="color:var(--text-dim)">×</span>
+             <span class="latent-dim-label">${esc(t("wizard_latent_h_label"))}</span>
              <input type="number" min="64" step="8" data-lat-h="${esc(nid)}" value="${esc(pin.h)}" placeholder="H" />
              <button type="button" class="param-chip-btn" data-lat-toggle="${esc(nid)}">${esc(t("wizard_latent_unpin_btn"))}</button>
            </div>`
@@ -1411,8 +1413,14 @@
               <button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto; padding:2px 6px;" data-samp-rm="${i}" title="Remove">×</button>
             </div>
             <div class="inline-fields">
-              <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
-              <input class="input" data-samp-desc="${i}" value="${esc(s.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+              <label class="node-field">
+                <span class="node-field-label">${esc(t("wizard_alias_label"))}</span>
+                <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
+              </label>
+              <label class="node-field">
+                <span class="node-field-label">${esc(t("wizard_note_label"))}</span>
+                <input class="input" data-samp-desc="${i}" value="${esc(s.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+              </label>
             </div>
             ${activeHtml}
             ${unusedHtml}
@@ -1488,8 +1496,14 @@
               <button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto; padding:2px 6px;" data-lora-rm="${i}" title="Remove">×</button>
             </div>
             <div class="inline-fields">
-              <input class="input mono" list="wizLoraRouteSuggestions" data-lora-route="${i}" value="${esc(l.route)}" placeholder="${esc(t("wizard_lora_route_ph"))}" />
-              <input class="input" data-lora-desc="${i}" value="${esc(l.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+              <label class="node-field">
+                <span class="node-field-label">${esc(t("wizard_lora_route_label"))}</span>
+                <input class="input mono" list="wizLoraRouteSuggestions" data-lora-route="${i}" value="${esc(l.route)}" placeholder="${esc(t("wizard_lora_route_ph"))}" />
+              </label>
+              <label class="node-field">
+                <span class="node-field-label">${esc(t("wizard_note_label"))}</span>
+                <input class="input" data-lora-desc="${i}" value="${esc(l.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+              </label>
             </div>
           </div>
         </div>`;
