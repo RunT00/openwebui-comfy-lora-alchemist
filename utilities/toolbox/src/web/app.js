@@ -366,7 +366,12 @@
       const catBadge = (kind === "lora" && n.category) ? `<span class="badge badge-info">${esc(n.category)}</span>` : "";
       const nsfwBadge = (kind === "lora" && n.is_nsfw) ? `<span class="badge badge-err">NSFW</span>` : "";
       const idxBadge = n.indexed ? "" : `<span class="badge badge-warn">${esc(t("common_tree_unindexed"))}</span>`;
-      const scBadge = n.sidecars ? `<span class="badge badge-muted">+${esc(n.sidecars)}</span>` : "";
+      const scTip = (n.sidecar_files && n.sidecar_files.length)
+        ? `${t("common_tree_sidecars_tip", { n: n.sidecars })}\n${n.sidecar_files.map((f) => `• ${f}`).join("\n")}`
+        : t("common_tree_sidecars_tip", { n: n.sidecars });
+      const scBadge = n.sidecars
+        ? `<span class="badge badge-muted" title="${esc(scTip)}">${esc(t("common_tree_sidecars_badge", { n: n.sidecars }))}</span>`
+        : "";
       return `<li class="tree-node">
         <div class="tree-row tree-file-row">
           <span style="width:14px; flex-shrink:0;"></span>

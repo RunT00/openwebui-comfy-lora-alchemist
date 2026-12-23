@@ -563,14 +563,16 @@ class ToolboxAPI:
                     if is_indexed:
                         stats["indexed"] += 1
                     card = entry.get("card") if is_indexed and isinstance(entry.get("card"), dict) else {}
-                    sidecars = len(sidecar_fn(item))
+                    sidecar_list = sidecar_fn(item)
+                    sidecar_names = sorted(p.name for p in sidecar_list)
                     nodes.append(
                         {
                             "name": item.name,
                             "rel_path": rel,
                             "type": "file",
                             "size": fsize,
-                            "sidecars": sidecars,
+                            "sidecars": len(sidecar_names),
+                            "sidecar_files": sidecar_names,
                             "indexed": is_indexed,
                             "base_model": str(card.get("base_model") or "") if is_indexed else "",
                             "category": str(card.get("category") or "") if (is_lora and is_indexed) else "",
