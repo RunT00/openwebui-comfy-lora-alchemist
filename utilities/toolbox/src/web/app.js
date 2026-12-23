@@ -1,0 +1,1103 @@
+(() => {
+  "use strict";
+
+  const state = {
+    lang: "zh",
+    theme: "dark",
+    tab: "lora",
+    mode: "repo",
+    paths: {},
+    config: {},
+    prefs: {},
+    loraStatus: {},
+    modelStatus: {},
+    baseModels: { builtin: [], custom: [], local_file: "" },
+    loraPreview: [],
+    loraFilter: "all",
+    modelPreview: [],
+    modelFilter: "all",
+    tasks: {
+      lora: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
+      model: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
+    },
+    wizard: {
+      loaded: false,
+      candidates: null,
+      posSelected: new Set(),
+      negSelected: new Set(),
+      posManual: [],
+      negManual: [],
+      latentSelected: new Set(),
+      outputSelected: new Set(),
+      loadImageSelected: new Set(),
+      samplers: [],
+      loras: [],
+      loraRoutes: { folders: [], base_models: [] },
+      renderTimer: null,
+      lastBlock: "",
+    },
+    keyVisible: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const api = () => window.pywebview.api;
+
+  function t(key, vars = {}) {
+    const dict = window.I18N[state.lang] || window.I18N.en;
+    let s = dict[key] ?? window.I18N.en[key] ?? key;
+    for (const [k, v] of Object.entries(vars)) {
+      s = s.replaceAll(`{${k}}`, String(v));
+    }
+    return s;
+  }
+
+  function esc(str) {
+    return String(str ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function toast(msg, kind = "info") {
+    const box = $("toastContainer");
+    const el = document.createElement("div");
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 200ms";
+      setTimeout(() => el.remove(), 220);
+    }, 3200);
+  }
+
+  function confirmDialog(title, body) {
+    return new Promise((resolve) => {
+      const modal = $("confirmModal");
+      $("confirmTitle").textContent = title;
+      $("confirmBody").textContent = body;
+      modal.classList.add("open");
+
+      const cleanup = (val) => {
+        modal.classList.remove("open");
+        $("confirmOkBtn").onclick = null;
+        $("confirmCancelBtn").onclick = null;
+        modal.onclick = null;
+        resolve(val);
+      };
+
+      $("confirmOkBtn").onclick = () => cleanup(true);
+      $("confirmCancelBtn").onclick = () => cleanup(false);
+      modal.onclick = (e) => {
+        if (e.target === modal) cleanup(false);
+      };
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // I18N & Theme
+  // ------------------------------------------------------------------
+  function applyI18n() {
+    document.documentElement.lang = state.lang;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      el.textContent = t(el.dataset.i18n);
+    });
+    document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+      el.placeholder = t(el.dataset.i18nPh);
+    });
+    document.querySelectorAll(".lang-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.lang === state.lang);
+    });
+    $("modeBadge").textContent = state.mode === "repo" ? t("mode_repo") : t("mode_standalone");
+    $("cfgToggleKeyBtn").textContent = state.keyVisible ? t("settings_hide_key") : t("settings_show_key");
+    $("themeToggleBtn").title = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
+    renderSidebarPills();
+    renderLoraStatus();
+    renderModelStatus();
+    renderLoraPreview();
+    renderModelPreview();
+    renderBaseModels();
+    renderInfoGrid();
+    renderLogs("lora");
+    renderLogs("model");
+    if (state.wizard.loaded) {
+      renderWizardLists();
+    }
+  }
+
+  function applyTheme() {
+    document.documentElement.setAttribute("data-theme", state.theme);
+    const icon = $("themeIcon");
+    if (state.theme === "dark") {
+      icon.innerHTML = `<circle cx="12" cy="12" r="5"></circle>
+        <line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line>
+        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+        <line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line>
+        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>`;
+    } else {
+      icon.innerHTML = `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>`;
+    }
+    $("themeToggleBtn").title = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
+  }
+
+  function switchTab(tabName, persist = true) {
+    state.tab = tabName;
+    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tabName}`));
+    if (persist) {
+      api().save_prefs({ last_tab: tabName }).catch(() => {});
+    }
+  }
+
+  function switchSubtab(target) {
+    const [tool] = target.split("-");
+    const view = $(`view-${tool}`);
+    if (!view) return;
+    view.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === target));
+    view.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${target}`));
+  }
+
+  // ------------------------------------------------------------------
+  // Render helpers
+  // ------------------------------------------------------------------
+  function renderSidebarPills() {
+    const hasLlm = Boolean((state.config.LLM_URL || "").trim());
+    const hasKey = Boolean((state.config.CIVITAI_API_KEY || "").trim());
+    $("pillLlm").classList.toggle("ok", hasLlm);
+    $("pillLlmText").textContent = hasLlm ? t("nav_status_llm_ok") : t("nav_status_llm_off");
+    $("pillKey").classList.toggle("ok", hasKey);
+    $("pillKeyText").textContent = hasKey ? t("nav_status_key_ok") : t("nav_status_key_off");
+  }
+
+  function badgeHtml(ok, okText, badText) {
+    return ok
+      ? `<span class="badge badge-ok">${esc(okText)}</span>`
+      : `<span class="badge badge-warn">${esc(badText)}</span>`;
+  }
+
+  function renderChips(container, mapObj) {
+    const entries = Object.entries(mapObj || {});
+    if (!entries.length) {
+      container.innerHTML = "";
+      return false;
+    }
+    container.innerHTML = entries
+      .map(([k, v]) => `<span class="chip">${esc(k)} <strong>${esc(v)}</strong></span>`)
+      .join("");
+    return true;
+  }
+
+  function renderLoraStatus() {
+    const s = state.loraStatus || {};
+    $("loraDirBanner").classList.toggle("hidden", Boolean(s.dir_ok));
+    $("loraKpiCount").textContent = s.catalog_count ?? 0;
+    $("loraKpiUpdated").textContent = s.catalog_updated || "—";
+    $("loraKpiMirror").innerHTML = badgeHtml(s.mirror_synced, t("lora_synced"), t("lora_unsynced"));
+    $("loraKpiCats").innerHTML = badgeHtml(s.categories_synced, t("lora_synced"), t("lora_unsynced"));
+    $("loraKpiRollback").innerHTML = s.has_manifest
+      ? `<span class="badge badge-info">${esc(t("lora_available"))}</span>`
+      : `<span class="badge badge-muted">${esc(t("lora_none"))}</span>`;
+    const hasDist = renderChips($("loraDistChips"), s.category_counts);
+    $("loraDistCard").style.display = hasDist ? "block" : "none";
+  }
+
+  function renderModelStatus() {
+    const s = state.modelStatus || {};
+    $("modelDirBanner").classList.toggle("hidden", Boolean(s.dir_ok));
+    $("modelKpiCount").textContent = s.catalog_count ?? 0;
+    $("modelKpiUpdated").textContent = s.catalog_updated || "—";
+    $("modelKpiMirror").innerHTML = badgeHtml(s.mirror_synced, t("lora_synced"), t("lora_unsynced"));
+    $("modelKpiBases").textContent = Object.keys(s.base_counts || {}).length;
+    $("modelKpiRollback").innerHTML = s.has_manifest
+      ? `<span class="badge badge-info">${esc(t("lora_available"))}</span>`
+      : `<span class="badge badge-muted">${esc(t("lora_none"))}</span>`;
+    const hasDist = renderChips($("modelDistChips"), s.base_counts);
+    $("modelDistCard").style.display = hasDist ? "block" : "none";
+  }
+
+  function statusBadge(status) {
+    const map = {
+      move: ["badge-accent", "common_status_move"],
+      same: ["badge-ok", "common_status_same"],
+      conflict: ["badge-warn", "common_status_conflict"],
+      missing: ["badge-err", "common_status_missing"],
+      skipped: ["badge-muted", "common_status_skipped"],
+    };
+    const [cls, key] = map[status] || ["badge-muted", "common_no_data"];
+    return `<span class="badge ${cls}">${esc(t(key))}</span>`;
+  }
+
+  function renderLoraPreview() {
+    const box = $("loraPreviewContainer");
+    if (!state.loraPreview.length) {
+      box.innerHTML = `<div class="empty-state">${esc(t("lora_preview_empty"))}</div>`;
+      return;
+    }
+    const q = ($("loraSearchInput").value || "").trim().toLowerCase();
+    const rows = state.loraPreview.filter((it) => {
+      if (state.loraFilter !== "all" && it.status !== state.loraFilter) return false;
+      if (!q) return true;
+      return `${it.src} ${it.dst} ${it.base_model} ${it.category}`.toLowerCase().includes(q);
+    });
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty-state">${esc(t("common_no_data"))}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr>
+        <th>${esc(t("common_col_status"))}</th>
+        <th>${esc(t("common_col_base"))}</th>
+        <th>${esc(t("common_col_cat"))}</th>
+        <th>${esc(t("common_col_src"))}</th>
+        <th>${esc(t("common_col_dst"))}</th>
+        <th>${esc(t("common_col_sidecars"))}</th>
+      </tr></thead>
+      <tbody>${rows.map((it) => `<tr>
+        <td>${statusBadge(it.status)} ${it.is_nsfw ? `<span class="badge badge-err">NSFW</span>` : ""}</td>
+        <td>${esc(it.base_model)}</td>
+        <td>${esc(it.category)}</td>
+        <td class="mono">${esc(it.src)}</td>
+        <td class="mono">${esc(it.dst)}</td>
+        <td>${esc(it.sidecars)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function renderModelPreview() {
+    const box = $("modelPreviewContainer");
+    if (!state.modelPreview.length) {
+      box.innerHTML = `<div class="empty-state">${esc(t("model_preview_empty"))}</div>`;
+      return;
+    }
+    const q = ($("modelSearchInput").value || "").trim().toLowerCase();
+    const rows = state.modelPreview.filter((it) => {
+      if (state.modelFilter !== "all" && it.status !== state.modelFilter) return false;
+      if (!q) return true;
+      return `${it.src} ${it.dst} ${it.base_model}`.toLowerCase().includes(q);
+    });
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty-state">${esc(t("common_no_data"))}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr>
+        <th>${esc(t("common_col_status"))}</th>
+        <th>${esc(t("common_col_base"))}</th>
+        <th>${esc(t("common_col_src"))}</th>
+        <th>${esc(t("common_col_dst"))}</th>
+        <th>${esc(t("common_col_sidecars"))}</th>
+      </tr></thead>
+      <tbody>${rows.map((it) => `<tr>
+        <td>${statusBadge(it.status)}</td>
+        <td>${esc(it.base_model)}</td>
+        <td class="mono">${esc(it.src)}</td>
+        <td class="mono">${esc(it.dst)}</td>
+        <td>${esc(it.sidecars)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  // ------------------------------------------------------------------
+  // Logs & Background Task Polling
+  // ------------------------------------------------------------------
+  function classifyLogLine(line) {
+    if (/\[(Error|Failed|Conflict|Missing|SHA-256 Changed|Semantic Changed|异常|错误)\]/i.test(line)) return "log-line-err";
+    if (/\[(Warning|Skipped|Skip|Fallback|Stopped|Stop Requested|Changed|提示|警告)\]/i.test(line)) return "log-line-warn";
+    if (/\[(Done|Moved|OK|Synced|Open WebUI|Mirror|Status|完成|成功)\]|^Done\./i.test(line)) return "log-line-ok";
+    if (/\[(Indexing|Hashing|Scanning|Duplicate|Fast|Verify|Dry-Run)\]/i.test(line)) return "log-line-info";
+    return "";
+  }
+
+  function renderLogs(tool) {
+    const tState = state.tasks[tool];
+    const box = $(tool === "lora" ? "loraLogBox" : "modelLogBox");
+    if (!box) return;
+    if (!tState.lines.length) {
+      box.innerHTML = `<span class="log-line-dim">${esc(t("common_log_empty"))}</span>`;
+      return;
+    }
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.innerHTML = tState.lines
+      .map((line) => {
+        const cls = classifyLogLine(line);
+        return cls ? `<div class="${cls}">${esc(line)}</div>` : `<div>${esc(line)}</div>`;
+      })
+      .join("");
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function setToolBusy(tool, running, stopping = false, elapsed = null) {
+    const tState = state.tasks[tool];
+    tState.running = running;
+    tState.stopping = stopping;
+    const isLora = tool === "lora";
+    $(isLora ? "navDotLora" : "navDotModel").classList.toggle("running", running);
+    const badge = $(isLora ? "loraRunningBadge" : "modelRunningBadge");
+    const stopBtn = $(isLora ? "loraStopBtn" : "modelStopBtn");
+    const actionIds = isLora
+      ? ["loraIndexBtn", "loraPreviewBtn", "loraOrganizeBtn", "loraUndoBtn"]
+      : ["modelIndexBtn", "modelVerifyBtn", "modelPreviewBtn", "modelOrganizeBtn", "modelUndoBtn"];
+    actionIds.forEach((id) => { $(id).disabled = running; });
+    stopBtn.classList.toggle("hidden", !running);
+    stopBtn.disabled = stopping;
+    stopBtn.textContent = stopping ? t("common_stopping") : t("common_stop");
+    if (running) {
+      badge.classList.remove("hidden");
+      badge.textContent = `${t("common_running")}${elapsed != null ? ` · ${elapsed}s` : ""}`;
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
+
+  function startTaskPolling(tool, taskId, action) {
+    const tState = state.tasks[tool];
+    if (tState.timer) clearInterval(tState.timer);
+    tState.id = taskId;
+    tState.cursor = 0;
+    tState.action = action;
+    tState.lines = [];
+    renderLogs(tool);
+    switchSubtab(`${tool}-log`);
+    setToolBusy(tool, true, false, 0);
+
+    const metaEl = $(tool === "lora" ? "loraLogMeta" : "modelLogMeta");
+    const poll = async () => {
+      try {
+        const res = await api().poll_task(taskId, tState.cursor);
+        if (!res.ok) return;
+        if (res.lines && res.lines.length) {
+          tState.lines.push(...res.lines);
+          if (tState.lines.length > 3000) tState.lines.splice(0, tState.lines.length - 3000);
+          tState.cursor = res.cursor;
+          renderLogs(tool);
+        }
+        metaEl.textContent = `${action} · ${t("common_elapsed")} ${res.elapsed}s`;
+        if (res.status === "running") {
+          setToolBusy(tool, true, res.stopping, res.elapsed);
+          return;
+        }
+        clearInterval(tState.timer);
+        tState.timer = null;
+        setToolBusy(tool, false);
+
+        if (res.result && res.result.lora_status) {
+          state.loraStatus = res.result.lora_status;
+          renderLoraStatus();
+        }
+        if (res.result && res.result.model_status) {
+          state.modelStatus = res.result.model_status;
+          renderModelStatus();
+        }
+        if (res.result && res.result.report) {
+          const r = res.result.report;
+          toast(t("model_verify_summary", {
+            ok: r.ok.length,
+            miss: r.missing_on_disk.length,
+            unidx: r.unindexed_on_disk.length,
+            sha: r.sha256_changed.length,
+            sem: r.semantic_changed.length,
+          }), (r.sha256_changed.length || r.semantic_changed.length || r.missing_on_disk.length) ? "warn" : "ok");
+        } else if (res.status === "done") {
+          toast(t("common_task_done"), "ok");
+        } else if (res.status === "stopped") {
+          toast(t("common_task_stopped"), "warn");
+        } else if (res.status === "error") {
+          toast(`${t("common_task_error")}: ${res.error}`, "err");
+        }
+      } catch (_err) {
+        // Keep polling on transient UI errors
+      }
+    };
+    poll();
+    tState.timer = setInterval(poll, 260);
+  }
+
+  // ------------------------------------------------------------------
+  // Settings & Base Models
+  // ------------------------------------------------------------------
+  function populateSettings() {
+    $("cfgLoraDir").value = state.config.LORA_DIR || "";
+    $("cfgModelDir").value = state.config.MODEL_DIR || "";
+    $("cfgLlmUrl").value = state.config.LLM_URL || "";
+    $("cfgLlmModel").value = state.config.LLM_MODEL || "";
+    $("cfgCivitaiKey").value = state.config.CIVITAI_API_KEY || "";
+    if (!$("wizLoraDir").value) $("wizLoraDir").value = state.config.LORA_DIR || "";
+    renderSidebarPills();
+    renderBaseModels();
+    renderInfoGrid();
+  }
+
+  function renderBaseModels() {
+    const customBox = $("bmCustomList");
+    const custom = state.baseModels.custom || [];
+    if (!custom.length) {
+      customBox.innerHTML = `<div class="field-hint">${esc(t("settings_base_empty"))}</div>`;
+    } else {
+      customBox.innerHTML = custom.map((item) => {
+        const alText = (item.aliases || []).length ? ` <span class="badge badge-muted">${esc(item.aliases.join(", "))}</span>` : "";
+        return `<div class="bm-row">
+          <div><strong>${esc(item.name)}</strong>${alText}</div>
+          <button class="btn btn-sm btn-danger" data-remove-bm="${esc(item.name)}">${esc(t("settings_base_remove"))}</button>
+        </div>`;
+      }).join("");
+      customBox.querySelectorAll("[data-remove-bm]").forEach((btn) => {
+        btn.onclick = async () => {
+          const name = btn.dataset.removeBm;
+          const res = await api().remove_custom_base_model(name);
+          if (res.ok) {
+            state.baseModels = res.base_models;
+            renderBaseModels();
+            toast(t("settings_base_removed", { name }), "ok");
+          } else {
+            toast(res.error || "Error", "err");
+          }
+        };
+      });
+    }
+    const builtins = state.baseModels.builtin || [];
+    $("bmBuiltinChips").innerHTML = builtins.map((b) => `<span class="chip">${esc(b)}</span>`).join("");
+  }
+
+  function renderInfoGrid() {
+    const p = state.paths || {};
+    const rows = [
+      [t("settings_info_mode"), state.mode === "repo" ? t("mode_repo") : t("mode_standalone"), null],
+      [t("settings_info_app"), p.app_dir, p.app_dir],
+      [t("settings_info_cfg"), p.shared_config, p.config_dir],
+      [t("settings_info_lora_ws"), p.lora_workspace, p.lora_workspace],
+      [t("settings_info_model_ws"), p.model_workspace, p.model_workspace],
+      [t("settings_info_wiz_ws"), p.wizard_workspace, p.wizard_workspace],
+    ];
+    $("settingsInfoGrid").innerHTML = rows.map(([k, v, openPath]) => `
+      <div class="info-key">${esc(k)}</div>
+      <div class="info-val">${esc(v || "—")}</div>
+      <div>${openPath ? `<button class="btn btn-sm btn-ghost" data-open-path="${esc(openPath)}">${esc(t("common_open_dir"))}</button>` : ""}</div>
+    `).join("");
+    $("settingsInfoGrid").querySelectorAll("[data-open-path]").forEach((btn) => {
+      btn.onclick = () => api().open_in_explorer(btn.dataset.openPath);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Workflow Profile Wizard
+  // ------------------------------------------------------------------
+  function updateLoraRouteSuggestions() {
+    const dl = $("wizLoraRouteSuggestions");
+    const opts = new Set(["*"]);
+    (state.wizard.loraRoutes.base_models || []).forEach((b) => opts.add(b));
+    (state.wizard.loraRoutes.folders || []).forEach((f) => opts.add(f));
+    dl.innerHTML = Array.from(opts).map((v) => `<option value="${esc(v)}"></option>`).join("");
+  }
+
+  function normTok(s) {
+    return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function routeMatchesUpstream(upstream, route) {
+    const u = normTok(upstream);
+    const r = normTok(route);
+    return Boolean(u && r && (u.includes(r) || r.includes(u)));
+  }
+
+  function guessDefaultRoute(lora) {
+    const baseModels = state.wizard.loraRoutes.base_models || [];
+    const folders = state.wizard.loraRoutes.folders || [];
+    if (lora.upstream_model) {
+      const bmHit = baseModels.find((b) => routeMatchesUpstream(lora.upstream_model, b));
+      if (bmHit) return bmHit;
+      const fldHit = folders.find((f) => routeMatchesUpstream(lora.upstream_model, f));
+      if (fldHit) return fldHit;
+    }
+    if (lora.lora_folder) return lora.lora_folder;
+    return "";
+  }
+
+  function scheduleWizardRender() {
+    clearTimeout(state.wizard.renderTimer);
+    state.wizard.renderTimer = setTimeout(doWizardRender, 90);
+  }
+
+  async function doWizardRender() {
+    if (!state.wizard.loaded) return;
+    const c = state.wizard.candidates;
+    const latentOverride = ($("wizLatentOverride").value || "").trim();
+    const latentId = latentOverride || Array.from(state.wizard.latentSelected).join(", ");
+    const payload = {
+      profile_name: $("wizProfileName").value,
+      desc: $("wizDesc").value,
+      workflow_path: $("wizContainerPath").value,
+      positive_entries: [...Array.from(state.wizard.posSelected), ...state.wizard.posManual],
+      negative_entries: [...Array.from(state.wizard.negSelected), ...state.wizard.negManual],
+      latent_id: latentId,
+      output_ids: Array.from(state.wizard.outputSelected),
+      load_image_ids: Array.from(state.wizard.loadImageSelected),
+      sampler_entries: state.wizard.samplers.filter((s) => s.enabled),
+      lora_entries: state.wizard.loras.filter((l) => l.enabled && l.route.trim()),
+      load_model: c.load_model || [],
+      load_clip: c.load_clip || [],
+      load_vae: c.load_vae || [],
+      include_loaders: $("wizIncludeLoadersChk").checked,
+    };
+    const res = await api().render_workflow_profile(payload);
+    if (res.ok) {
+      state.wizard.lastBlock = res.block;
+      $("wizPreviewBlock").textContent = res.block;
+      $("wizCopyBtn").disabled = false;
+      $("wizSaveBtn").disabled = false;
+    }
+  }
+
+  function renderPromptList(containerId, items, selectedSet, manualArr) {
+    const box = $(containerId);
+    const htmlParts = [];
+    if (!items.length && !manualArr.length) {
+      htmlParts.push(`<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`);
+    }
+    items.forEach(([nid, cls, key]) => {
+      const entry = `${nid}.${key}`;
+      const checked = selectedSet.has(entry) ? "checked" : "";
+      htmlParts.push(`<label class="node-item">
+        <input type="checkbox" data-prompt-entry="${esc(entry)}" ${checked} />
+        <div class="node-item-body">
+          <div class="node-item-meta">
+            <span class="badge badge-accent">#${esc(nid)}</span>
+            <strong>${esc(cls)}</strong>
+            <span class="mono" style="color:var(--text-muted)">.${esc(key)}</span>
+          </div>
+        </div>
+      </label>`);
+    });
+    manualArr.forEach((entry, idx) => {
+      htmlParts.push(`<div class="node-item">
+        <span class="badge badge-info">${esc(t("wizard_manual_add"))}</span>
+        <span class="mono" style="flex:1">${esc(entry)}</span>
+        <button class="btn btn-sm btn-ghost" data-rm-manual="${idx}">×</button>
+      </div>`);
+    });
+    box.innerHTML = htmlParts.join("");
+    box.querySelectorAll("[data-prompt-entry]").forEach((cb) => {
+      cb.onchange = () => {
+        if (cb.checked) selectedSet.add(cb.dataset.promptEntry);
+        else selectedSet.delete(cb.dataset.promptEntry);
+        scheduleWizardRender();
+      };
+    });
+    box.querySelectorAll("[data-rm-manual]").forEach((btn) => {
+      btn.onclick = () => {
+        manualArr.splice(Number(btn.dataset.rmManual), 1);
+        renderPromptList(containerId, items, selectedSet, manualArr);
+        scheduleWizardRender();
+      };
+    });
+  }
+
+  function renderSimpleNodeList(containerId, items, selectedSet) {
+    const box = $(containerId);
+    if (!items.length) {
+      box.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
+      return;
+    }
+    box.innerHTML = items.map((it) => {
+      const checked = selectedSet.has(it.node_id) ? "checked" : "";
+      return `<label class="node-item">
+        <input type="checkbox" data-node-id="${esc(it.node_id)}" ${checked} />
+        <div class="node-item-meta">
+          <span class="badge badge-accent">#${esc(it.node_id)}</span>
+          <strong>${esc(it.class_type)}</strong>
+        </div>
+      </label>`;
+    }).join("");
+    box.querySelectorAll("[data-node-id]").forEach((cb) => {
+      cb.onchange = () => {
+        if (cb.checked) selectedSet.add(cb.dataset.nodeId);
+        else selectedSet.delete(cb.dataset.nodeId);
+        scheduleWizardRender();
+      };
+    });
+  }
+
+  function renderWizardLists() {
+    const c = state.wizard.candidates;
+    if (!c) return;
+    const posPool = [...(c.positive || []), ...(c.other_prompts || [])];
+    const negPool = [...(c.negative || []), ...(c.other_prompts || [])];
+    renderPromptList("wizPosList", posPool, state.wizard.posSelected, state.wizard.posManual);
+    renderPromptList("wizNegList", negPool, state.wizard.negSelected, state.wizard.negManual);
+    renderSimpleNodeList("wizLatentList", c.latents || [], state.wizard.latentSelected);
+    renderSimpleNodeList("wizOutputList", c.outputs || [], state.wizard.outputSelected);
+    renderSimpleNodeList("wizLoadImageList", c.load_images || [], state.wizard.loadImageSelected);
+
+    const sampBox = $("wizSamplerList");
+    if (!state.wizard.samplers.length) {
+      sampBox.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
+    } else {
+      sampBox.innerHTML = state.wizard.samplers.map((s, i) => `
+        <div class="node-item">
+          <input type="checkbox" data-samp-en="${i}" ${s.enabled ? "checked" : ""} />
+          <div class="node-item-body">
+            <div class="node-item-meta">
+              <span class="badge badge-accent">#${esc(s.node_id)}</span>
+              <strong>${esc(s.class_type)}</strong>
+            </div>
+            <div class="inline-fields">
+              <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
+              <input class="input" data-samp-desc="${i}" value="${esc(s.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+            </div>
+          </div>
+        </div>`).join("");
+      sampBox.querySelectorAll("[data-samp-en]").forEach((cb) => {
+        cb.onchange = () => { state.wizard.samplers[cb.dataset.sampEn].enabled = cb.checked; scheduleWizardRender(); };
+      });
+      sampBox.querySelectorAll("[data-samp-alias]").forEach((inp) => {
+        inp.oninput = () => { state.wizard.samplers[inp.dataset.sampAlias].alias = inp.value; scheduleWizardRender(); };
+      });
+      sampBox.querySelectorAll("[data-samp-desc]").forEach((inp) => {
+        inp.oninput = () => { state.wizard.samplers[inp.dataset.sampDesc].desc = inp.value; scheduleWizardRender(); };
+      });
+    }
+
+    const loraBox = $("wizLoraList");
+    if (!state.wizard.loras.length) {
+      loraBox.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
+    } else {
+      loraBox.innerHTML = state.wizard.loras.map((l, i) => {
+        const up = l.upstream_model ? `<span class="badge badge-info">${esc(t("wizard_lora_upstream"))}: ${esc(l.upstream_model)}</span>` : "";
+        const cur = l.lora_folder ? `<span class="badge badge-muted">${esc(t("wizard_lora_current"))}: ${esc(l.lora_folder)}</span>` : "";
+        const matched = l.upstream_model && l.route && routeMatchesUpstream(l.upstream_model, l.route)
+          ? `<span class="badge badge-ok">${esc(t("wizard_lora_recommended"))}</span>` : "";
+        return `<div class="node-item">
+          <input type="checkbox" data-lora-en="${i}" ${l.enabled ? "checked" : ""} />
+          <div class="node-item-body">
+            <div class="node-item-meta">
+              <span class="badge badge-accent">#${esc(l.node_id)}</span>
+              <strong>${esc(l.class_type)}</strong>
+              ${up}${cur}${matched}
+            </div>
+            <div class="inline-fields">
+              <input class="input mono" list="wizLoraRouteSuggestions" data-lora-route="${i}" value="${esc(l.route)}" placeholder="${esc(t("wizard_lora_route_ph"))}" />
+              <input class="input" data-lora-desc="${i}" value="${esc(l.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+            </div>
+          </div>
+        </div>`;
+      }).join("");
+      loraBox.querySelectorAll("[data-lora-en]").forEach((cb) => {
+        cb.onchange = () => { state.wizard.loras[cb.dataset.loraEn].enabled = cb.checked; scheduleWizardRender(); };
+      });
+      loraBox.querySelectorAll("[data-lora-route]").forEach((inp) => {
+        inp.oninput = () => { state.wizard.loras[inp.dataset.loraRoute].route = inp.value; scheduleWizardRender(); };
+      });
+      loraBox.querySelectorAll("[data-lora-desc]").forEach((inp) => {
+        inp.oninput = () => { state.wizard.loras[inp.dataset.loraDesc].desc = inp.value; scheduleWizardRender(); };
+      });
+    }
+
+    const hasLoaders = Boolean((c.load_model || []).length || (c.load_clip || []).length || (c.load_vae || []).length);
+    $("wizLoadersSection").style.display = hasLoaders ? "block" : "none";
+  }
+
+  async function scanWizardWorkflow() {
+    const path = ($("wizWfPathInput").value || "").trim();
+    const errBox = $("wizErrorBanner");
+    errBox.classList.add("hidden");
+    const res = await api().scan_workflow_file(path);
+    if (!res.ok) {
+      errBox.textContent = res.code === "not_api"
+        ? t("wizard_err_not_api")
+        : t("wizard_err_generic", { err: res.error || res.code });
+      errBox.classList.remove("hidden");
+      return;
+    }
+
+    const c = res.candidates;
+    state.wizard.loaded = true;
+    state.wizard.candidates = c;
+    state.wizard.posSelected = new Set((c.positive || []).slice(0, 1).map(([nid, , key]) => `${nid}.${key}`));
+    state.wizard.negSelected = new Set((c.negative || []).slice(0, 1).map(([nid, , key]) => `${nid}.${key}`));
+    state.wizard.posManual = [];
+    state.wizard.negManual = [];
+    state.wizard.latentSelected = new Set((c.latents || []).slice(0, 1).map((x) => x.node_id));
+    state.wizard.outputSelected = new Set((c.outputs || []).slice(0, 1).map((x) => x.node_id));
+    state.wizard.loadImageSelected = new Set();
+    state.wizard.samplers = (c.samplers || []).map((s, i) => ({
+      node_id: s.node_id,
+      class_type: s.class_type,
+      alias: (c.samplers.length === 1) ? "main" : `stage${i + 1}`,
+      desc: "",
+      enabled: true,
+    }));
+
+    $("wizProfileName").value = res.profile_name;
+    $("wizDesc").value = state.lang === "zh" ? "默认文生图工作流" : "Default text-to-image workflow";
+    $("wizContainerPath").value = res.workflow_path;
+    $("wizLatentOverride").value = "";
+    $("wizIncludeLoadersChk").checked = false;
+
+    const loraDir = ($("wizLoraDir").value || "").trim() || state.config.LORA_DIR || "";
+    if (loraDir) {
+      $("wizLoraDir").value = loraDir;
+      const scanRes = await api().scan_lora_routes(loraDir);
+      if (scanRes.ok) {
+        state.wizard.loraRoutes = { folders: scanRes.folders, base_models: scanRes.base_models };
+        $("wizLoraScanMeta").textContent = t("wizard_lora_scan_ok", {
+          folders: scanRes.folders.length,
+          bases: scanRes.base_models.length,
+        });
+        updateLoraRouteSuggestions();
+      }
+    }
+
+    state.wizard.loras = (c.loras || []).map((l) => {
+      const route = guessDefaultRoute(l);
+      return {
+        node_id: l.node_id,
+        class_type: l.class_type,
+        lora_folder: l.lora_folder || "",
+        upstream_model: l.upstream_model || "",
+        route,
+        desc: "",
+        enabled: Boolean(route),
+      };
+    });
+
+    $("wizEmptyState").style.display = "none";
+    $("wizEditorBody").style.display = "block";
+    renderWizardLists();
+    await doWizardRender();
+  }
+
+  // ------------------------------------------------------------------
+  // Bind Events
+  // ------------------------------------------------------------------
+  function bindEvents() {
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.onclick = () => switchTab(btn.dataset.tab);
+    });
+    document.querySelectorAll("[data-goto]").forEach((btn) => {
+      btn.onclick = () => switchTab(btn.dataset.goto);
+    });
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => switchSubtab(btn.dataset.subtab);
+    });
+    document.querySelectorAll(".lang-btn").forEach((btn) => {
+      btn.onclick = () => {
+        state.lang = btn.dataset.lang;
+        applyI18n();
+        api().save_prefs({ ui_lang: state.lang }).catch(() => {});
+      };
+    });
+    $("themeToggleBtn").onclick = () => {
+      state.theme = state.theme === "dark" ? "light" : "dark";
+      applyTheme();
+      api().save_prefs({ ui_theme: state.theme }).catch(() => {});
+    };
+
+    // LoRA actions
+    $("loraOpenDirBtn").onclick = () => api().open_in_explorer(state.config.LORA_DIR || "");
+    $("loraRefreshBtn").onclick = async () => {
+      const res = await api().refresh_statuses();
+      if (res.ok) {
+        state.loraStatus = res.lora_status;
+        renderLoraStatus();
+      }
+    };
+    $("loraIndexBtn").onclick = async () => {
+      const res = await api().run_lora_index({
+        lang: state.lang,
+        force: $("loraForceChk").checked,
+        reclassify_other: $("loraReclassifyChk").checked,
+      });
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("lora", res.task_id, "index");
+    };
+    $("loraPreviewBtn").onclick = async () => {
+      const res = await api().preview_lora_organize(
+        $("loraGroupBaseChk").checked,
+        $("loraSepNsfwChk").checked
+      );
+      if (!res.ok) return toast(res.error, "err");
+      state.loraPreview = res.items || [];
+      switchSubtab("lora-preview");
+      renderLoraPreview();
+    };
+    $("loraOrganizeBtn").onclick = async () => {
+      const ok = await confirmDialog(t("lora_confirm_org_title"), t("lora_confirm_org_body"));
+      if (!ok) return;
+      const res = await api().run_lora_organize(
+        $("loraGroupBaseChk").checked,
+        $("loraSepNsfwChk").checked
+      );
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("lora", res.task_id, "organize");
+    };
+    $("loraUndoBtn").onclick = async () => {
+      const ok = await confirmDialog(t("lora_confirm_undo_title"), t("lora_confirm_undo_body"));
+      if (!ok) return;
+      const res = await api().run_lora_undo();
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("lora", res.task_id, "undo");
+    };
+    $("loraStopBtn").onclick = () => {
+      if (state.tasks.lora.id) api().stop_task(state.tasks.lora.id);
+    };
+    $("loraClearLogBtn").onclick = () => {
+      state.tasks.lora.lines = [];
+      renderLogs("lora");
+    };
+    $("loraFilterPills").querySelectorAll(".filter-pill").forEach((pill) => {
+      pill.onclick = () => {
+        state.loraFilter = pill.dataset.filter;
+        $("loraFilterPills").querySelectorAll(".filter-pill").forEach((p) => p.classList.toggle("active", p === pill));
+        renderLoraPreview();
+      };
+    });
+    $("loraSearchInput").oninput = renderLoraPreview;
+
+    // Model actions
+    $("modelOpenDirBtn").onclick = () => api().open_in_explorer(state.config.MODEL_DIR || "");
+    $("modelRefreshBtn").onclick = async () => {
+      const res = await api().refresh_statuses();
+      if (res.ok) {
+        state.modelStatus = res.model_status;
+        renderModelStatus();
+      }
+    };
+    $("modelIndexBtn").onclick = async () => {
+      const res = await api().run_model_index({
+        lang: state.lang,
+        use_llm: $("modelUseLlmChk").checked,
+        force: $("modelForceChk").checked,
+        verify_hashes: $("modelVerifyHashesChk").checked,
+        refresh_civitai: $("modelRefreshCivChk").checked,
+      });
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("model", res.task_id, "index");
+    };
+    $("modelVerifyBtn").onclick = async () => {
+      const mode = document.querySelector('input[name="verifyMode"]:checked')?.value || "fast";
+      const res = await api().run_model_verify(mode === "fast");
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("model", res.task_id, "verify");
+    };
+    $("modelPreviewBtn").onclick = async () => {
+      const res = await api().preview_model_organize($("modelSkipUnknownChk").checked);
+      if (!res.ok) return toast(res.error, "err");
+      state.modelPreview = res.items || [];
+      switchSubtab("model-preview");
+      renderModelPreview();
+    };
+    $("modelOrganizeBtn").onclick = async () => {
+      const ok = await confirmDialog(t("model_confirm_org_title"), t("model_confirm_org_body"));
+      if (!ok) return;
+      const res = await api().run_model_organize($("modelSkipUnknownChk").checked);
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("model", res.task_id, "organize");
+    };
+    $("modelUndoBtn").onclick = async () => {
+      const ok = await confirmDialog(t("model_confirm_undo_title"), t("model_confirm_undo_body"));
+      if (!ok) return;
+      const res = await api().run_model_undo();
+      if (!res.ok) return toast(res.error, "err");
+      startTaskPolling("model", res.task_id, "undo");
+    };
+    $("modelStopBtn").onclick = () => {
+      if (state.tasks.model.id) api().stop_task(state.tasks.model.id);
+    };
+    $("modelClearLogBtn").onclick = () => {
+      state.tasks.model.lines = [];
+      renderLogs("model");
+    };
+    $("modelFilterPills").querySelectorAll(".filter-pill").forEach((pill) => {
+      pill.onclick = () => {
+        state.modelFilter = pill.dataset.filter;
+        $("modelFilterPills").querySelectorAll(".filter-pill").forEach((p) => p.classList.toggle("active", p === pill));
+        renderModelPreview();
+      };
+    });
+    $("modelSearchInput").oninput = renderModelPreview;
+
+    // Wizard
+    $("wizPickJsonBtn").onclick = async () => {
+      const res = await api().pick_json_file("");
+      if (res.ok && res.path) {
+        $("wizWfPathInput").value = res.path;
+        scanWizardWorkflow();
+      }
+    };
+    $("wizScanBtn").onclick = scanWizardWorkflow;
+    $("wizPickLoraDirBtn").onclick = async () => {
+      const res = await api().pick_folder("Select LoRA directory", $("wizLoraDir").value || state.config.LORA_DIR || "");
+      if (res.ok && res.path) {
+        $("wizLoraDir").value = res.path;
+        $("wizScanLoraBtn").click();
+      }
+    };
+    $("wizScanLoraBtn").onclick = async () => {
+      const dir = ($("wizLoraDir").value || "").trim();
+      const res = await api().scan_lora_routes(dir);
+      if (!res.ok) return toast(res.error || "Failed", "err");
+      state.wizard.loraRoutes = { folders: res.folders, base_models: res.base_models };
+      $("wizLoraScanMeta").textContent = t("wizard_lora_scan_ok", {
+        folders: res.folders.length,
+        bases: res.base_models.length,
+      });
+      updateLoraRouteSuggestions();
+      state.wizard.loras.forEach((l) => {
+        if (!l.route) {
+          const g = guessDefaultRoute(l);
+          if (g) { l.route = g; l.enabled = true; }
+        }
+      });
+      if (state.wizard.loaded) { renderWizardLists(); scheduleWizardRender(); }
+    };
+    $("wizPosAddBtn").onclick = () => {
+      const v = ($("wizPosManual").value || "").trim();
+      if (!v) return;
+      state.wizard.posManual.push(v);
+      $("wizPosManual").value = "";
+      renderWizardLists();
+      scheduleWizardRender();
+    };
+    $("wizNegAddBtn").onclick = () => {
+      const v = ($("wizNegManual").value || "").trim();
+      if (!v) return;
+      state.wizard.negManual.push(v);
+      $("wizNegManual").value = "";
+      renderWizardLists();
+      scheduleWizardRender();
+    };
+    ["wizProfileName", "wizDesc", "wizContainerPath", "wizLatentOverride"].forEach((id) => {
+      $(id).oninput = scheduleWizardRender;
+    });
+    $("wizIncludeLoadersChk").onchange = scheduleWizardRender;
+    $("wizCopyBtn").onclick = async () => {
+      if (!state.wizard.lastBlock) return;
+      const res = await api().copy_to_clipboard(state.wizard.lastBlock);
+      if (res.ok) toast(t("common_copied"), "ok");
+      else toast("Copy failed", "err");
+    };
+    $("wizSaveBtn").onclick = async () => {
+      if (!state.wizard.lastBlock) return;
+      const res = await api().save_workflow_profile($("wizProfileName").value, state.wizard.lastBlock);
+      if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
+      else toast(res.error || "Save failed", "err");
+    };
+    $("wizOpenWsBtn").onclick = () => api().open_in_explorer(state.paths.wizard_workspace || "");
+
+    // Settings
+    $("cfgPickLoraDir").onclick = async () => {
+      const res = await api().pick_folder("LoRA Directory", $("cfgLoraDir").value);
+      if (res.ok && res.path) $("cfgLoraDir").value = res.path;
+    };
+    $("cfgOpenLoraDir").onclick = () => api().open_in_explorer($("cfgLoraDir").value);
+    $("cfgPickModelDir").onclick = async () => {
+      const res = await api().pick_folder("Model Directory", $("cfgModelDir").value);
+      if (res.ok && res.path) $("cfgModelDir").value = res.path;
+    };
+    $("cfgOpenModelDir").onclick = () => api().open_in_explorer($("cfgModelDir").value);
+    $("cfgToggleKeyBtn").onclick = () => {
+      state.keyVisible = !state.keyVisible;
+      $("cfgCivitaiKey").type = state.keyVisible ? "text" : "password";
+      $("cfgToggleKeyBtn").textContent = state.keyVisible ? t("settings_hide_key") : t("settings_show_key");
+    };
+    $("cfgClearKeyBtn").onclick = () => { $("cfgCivitaiKey").value = ""; };
+    $("cfgTestLlmBtn").onclick = async () => {
+      const url = ($("cfgLlmUrl").value || "").trim();
+      const statusEl = $("cfgLlmTestStatus");
+      const modelsRow = $("cfgLlmModelsRow");
+      statusEl.textContent = t("settings_llm_testing");
+      modelsRow.style.display = "none";
+      const res = await api().test_llm_connection(url);
+      if (res.ok) {
+        statusEl.textContent = t("settings_llm_ok", { status: res.status });
+        if (res.models && res.models.length) {
+          modelsRow.style.display = "flex";
+          modelsRow.innerHTML = `<span class="field-hint" style="width:100%">${esc(t("settings_llm_models_tip"))}</span>` +
+            res.models.map((m) => `<button class="chip" style="cursor:pointer" data-pick-model="${esc(m)}">${esc(m)}</button>`).join("");
+          modelsRow.querySelectorAll("[data-pick-model]").forEach((b) => {
+            b.onclick = () => { $("cfgLlmModel").value = b.dataset.pickModel; };
+          });
+        }
+      } else {
+        statusEl.textContent = t("settings_llm_fail", { err: res.error || "Unknown" });
+      }
+    };
+    $("cfgSaveBtn").onclick = async () => {
+      const updates = {
+        LORA_DIR: $("cfgLoraDir").value.trim(),
+        MODEL_DIR: $("cfgModelDir").value.trim(),
+        LLM_URL: $("cfgLlmUrl").value.trim(),
+        LLM_MODEL: $("cfgLlmModel").value.trim(),
+        CIVITAI_API_KEY: $("cfgCivitaiKey").value.trim(),
+      };
+      const res = await api().save_config(updates);
+      if (res.ok) {
+        state.config = res.config;
+        state.loraStatus = res.lora_status;
+        state.modelStatus = res.model_status;
+        renderSidebarPills();
+        renderLoraStatus();
+        renderModelStatus();
+        toast(t("settings_saved_toast"), "ok");
+      } else {
+        toast(res.error || "Save failed", "err");
+      }
+    };
+    $("bmAddBtn").onclick = async () => {
+      const name = ($("bmNameInput").value || "").trim();
+      const aliases = ($("bmAliasesInput").value || "").trim();
+      if (!name) return;
+      const res = await api().add_custom_base_model(name, aliases);
+      if (res.ok) {
+        state.baseModels = res.base_models;
+        $("bmNameInput").value = "";
+        $("bmAliasesInput").value = "";
+        renderBaseModels();
+        toast(t("settings_base_added", { name }), "ok");
+      } else {
+        toast(res.error || "Error", "err");
+      }
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Bootstrap
+  // ------------------------------------------------------------------
+  async function init() {
+    bindEvents();
+    const res = await api().get_bootstrap();
+    if (!res || !res.ok) {
+      toast("Failed to initialize backend API", "err");
+      return;
+    }
+    state.mode = res.mode;
+    state.paths = res.paths || {};
+    state.config = res.config || {};
+    state.prefs = res.prefs || {};
+    state.lang = state.prefs.ui_lang || "zh";
+    state.theme = state.prefs.ui_theme || "dark";
+    state.loraStatus = res.lora_status || {};
+    state.modelStatus = res.model_status || {};
+    state.baseModels = res.base_models || { builtin: [], custom: [] };
+
+    applyTheme();
+    populateSettings();
+    applyI18n();
+    switchTab(state.prefs.last_tab || "lora", false);
+
+    // Re-attach any active tasks
+    const tasks = res.tasks || {};
+    ["lora", "model"].forEach((tool) => {
+      if (tasks[tool] && tasks[tool].status === "running") {
+        startTaskPolling(tool, tasks[tool].task_id, tasks[tool].action);
+      }
+    });
+  }
+
+  if (window.pywebview && window.pywebview.api) {
+    init();
+  } else {
+    window.addEventListener("pywebviewready", init, { once: true });
+  }
+})();

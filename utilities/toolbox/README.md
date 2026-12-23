@@ -1,0 +1,39 @@
+# Alchemist Toolbox
+
+Unified desktop GUI (`pywebview` + lightweight HTML/CSS/JS) combining all three utilities in one `--onedir` app with live **Chinese / English** switching and **Dark / Light** themes:
+
+- **LoRA Organizer**: build/update index, inspect mirror sync status (`.pairing_catalog.json` / `.categories.json`), preview moves in a searchable/filterable table, apply moves with confirmation, undo, and safe stop with resume support.
+- **Model Organizer**: index diffusion models (SHA-256, Civitai, semantic hash, optional LLM fallback), verify integrity (fast edge check or full SHA-256), preview & organize by base model, and undo.
+- **Workflow Profile Wizard**: import an exported ComfyUI API workflow JSON, visually pick prompt/latent/output/sampler/LoRA/LoadImage nodes, auto-scan LoRA routes from your configured `LORA_DIR`, live-preview the `=== start === ... === end ===` block, copy to clipboard, or save to `workspace/`.
+- **Settings**: shared config (`config/shared_config.local.json`), LLM connection tester (with model picker), Civitai API key management, and shared custom base model manager (`config/base_models.local.json`).
+
+## Dual-Mode Path Behavior
+
+- **Repo mode** (launched inside this repository): automatically reuses the existing `config/` and `utilities/*/workspace/` directories so existing catalogs, custom base models, and rollback logs are preserved.
+- **Standalone mode** (copied elsewhere): automatically creates `config/` and `workspace/` next to `alchemist_toolbox.exe`.
+
+On first run, missing values in `shared_config.local.json` are automatically imported from legacy `workspace/user_config.bat` files if present.
+
+## Run From Source
+
+```powershell
+python -m pip install -r utilities\toolbox\requirements.txt
+python -B utilities\toolbox\src\app.py
+```
+
+## Build `--onedir` Executable (Windows)
+
+Double-click `utilities\toolbox\build_toolbox.bat`, or run:
+
+```powershell
+cd utilities\toolbox
+python -m PyInstaller --clean --noconfirm alchemist_toolbox.spec
+```
+
+Output directory:
+
+```
+utilities\toolbox\dist\alchemist_toolbox\alchemist_toolbox.exe
+```
+
+Keep the entire `alchemist_toolbox\` folder together (it contains `_internal\` alongside the `.exe`). Compiled `build/` and `dist/` outputs are gitignored and should not be committed.

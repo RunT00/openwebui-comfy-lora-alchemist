@@ -1192,6 +1192,7 @@ def build_model_catalog(
     use_llm: bool = True,
     verify_hashes: bool = False,
     refresh_civitai: bool = False,
+    stop_event: Any = None,
 ) -> dict[str, Any]:
     """
     Scan diffusion models, verify SHA-256 and semantic hashes, query Civitai by hash,
@@ -1369,7 +1370,12 @@ def build_model_catalog(
         and isinstance(old_v.get("card"), dict)
     }
 
+    stopped_early = False
     for model_path, rel_path, stat, source_fp, part_hashes, edge_sha in to_process:
+        if stop_event is not None and stop_event.is_set():
+            stopped_early = True
+            print("[Stopped] Stop requested. Saving completed progress for resume...")
+            break
         is_new_path = rel_path not in old_catalog
         print(f"[Hashing SHA-256] {rel_path}")
         sha256 = compute_sha256(model_path)
@@ -1572,6 +1578,16 @@ def build_model_catalog(
         dirty = True
         save_ops += 1
         maybe_checkpoint()
+
+    if stopped_early:
+        partial_catalog = {k: v for k, v in sorted({**pending_old, **new_catalog}.items())}
+        save_catalog_files(partial_catalog)
+        print(
+            f"[Stopped] Partial progress saved ({len(partial_catalog)} entries, "
+            f"indexed={rebuilt_count}, verified_unchanged={verified_unchanged_count}, "
+            f"skipped={skipped_count}, sha256_changed={changed_hash_count}) -> {cat_file}"
+        )
+        return partial_catalog
 
     removed_keys = [
         old_k

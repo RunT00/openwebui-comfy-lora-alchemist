@@ -22,7 +22,8 @@
 ├── models/           # Ready-to-import Model Presets (English & Chinese)
 ├── prompts/          # Slash-command prompt presets (/handoff, /handoff_zh)
 ├── userscripts/      # Optional Tampermonkey / Violentmonkey browser helpers
-├── utilities/        # Local Windows .bat utilities (not imported into Open WebUI)
+├── utilities/        # Local Windows utilities (not imported into Open WebUI)
+│   ├── toolbox/                 # Unified pywebview GUI combining all three utilities
 │   ├── lora_organizer/          # LoRA metadata indexer & optional folder organizer
 │   ├── model_organizer/         # Diffusion model SHA-256 / Civitai indexer & organizer
 │   └── workflow_profile_wizard/ # Interactive API workflow -> WORKFLOW_PROFILES wizard
@@ -32,7 +33,7 @@
 └── LICENSE
 ```
 
-Indexes: [tools](tools/README.md) · [functions](functions/README.md) · [models](models/README.md) · [prompts](prompts/README.md) · [userscripts](userscripts/README.md)
+Indexes: [tools](tools/README.md) · [functions](functions/README.md) · [models](models/README.md) · [prompts](prompts/README.md) · [userscripts](userscripts/README.md) · [toolbox](utilities/toolbox/README.md)
 
 ---
 

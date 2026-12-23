@@ -22,7 +22,8 @@
 ├── models/           # 开箱即用的模型预设（英文 & 简体中文）
 ├── prompts/          # 快捷斜杠指令预设（/handoff、/handoff_zh）
 ├── userscripts/      # 可选 Tampermonkey / Violentmonkey 浏览器辅助脚本
-├── utilities/        # 本地 Windows .bat 工具（无需导入 Open WebUI）
+├── utilities/        # 本地 Windows 工具（无需导入 Open WebUI）
+│   ├── toolbox/                 # 三合一 pywebview 桌面集成工具箱
 │   ├── lora_organizer/          # 本地 LoRA 索引器（可选物理整理）
 │   ├── model_organizer/         # 大模型 SHA-256 / Civitai 索引与整理器
 │   └── workflow_profile_wizard/ # 交互式 API 工作流 → WORKFLOW_PROFILES 向导
@@ -32,7 +33,7 @@
 └── LICENSE
 ```
 
-子目录索引：[tools](tools/README_zh.md) · [functions](functions/README_zh.md) · [models](models/README_zh.md) · [prompts](prompts/README_zh.md) · [userscripts](userscripts/README_zh.md)
+子目录索引：[tools](tools/README_zh.md) · [functions](functions/README_zh.md) · [models](models/README_zh.md) · [prompts](prompts/README_zh.md) · [userscripts](userscripts/README_zh.md) · [toolbox](utilities/toolbox/README_zh.md)
 
 ---
 

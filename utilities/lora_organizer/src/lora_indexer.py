@@ -1224,6 +1224,7 @@ def build_pairing_catalog(
     api_delay: float = 0.35,
     force: bool = False,
     reclassify_other: bool = False,
+    stop_event: Any = None,
 ) -> dict[str, Any]:
     root = Path(lora_dir).resolve()
 
@@ -1401,7 +1402,12 @@ def build_pairing_catalog(
     }
 
     # Pass 2 & Pass 3: Track moved/duplicated new paths when compatible, otherwise rebuild.
+    stopped_early = False
     for sf_path, rel_path, stat, source_fp, part_hashes in to_process:
+        if stop_event is not None and stop_event.is_set():
+            stopped_early = True
+            print("[Stopped] Stop requested. Saving completed progress for resume...")
+            break
         sha256: str | None = None
         is_new_path = rel_path not in old_catalog
 
@@ -1543,6 +1549,15 @@ def build_pairing_catalog(
         dirty = True
         save_ops += 1
         maybe_checkpoint()
+
+    if stopped_early:
+        partial_catalog = {k: v for k, v in sorted({**pending_old, **new_catalog}.items())}
+        save_catalog_files(partial_catalog)
+        print(
+            f"[Stopped] Partial progress saved ({len(partial_catalog)} entries, "
+            f"rebuilt={rebuilt_count}, skipped={skipped_count}, failed={failed_count}) -> {cat_file}"
+        )
+        return partial_catalog
 
     removed_keys = [
         old_k for old_k in old_catalog

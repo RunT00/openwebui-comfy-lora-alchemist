@@ -1,0 +1,39 @@
+# Alchemist Toolbox（桌面集成工具箱）
+
+基于 `pywebview` + 轻量 HTML/CSS/JS 的统一桌面界面，将 `utilities/` 下的三个工具合并为一个 `--onedir` 应用，支持**中 / EN 实时切换**与**深 / 浅色主题**：
+
+- **LoRA 整理助手**：生成/更新索引、查看镜像同步状态（`.pairing_catalog.json` / `.categories.json`）、可搜索/筛选的归类预览表格、带确认弹窗的物理移动、一键撤销，以及安全停止并保留断点进度。
+- **底模整理助手**：计算 SHA-256 / 语义 Hash、反查 Civitai、可选启用本地 LLM、快速/全量完整性校验、按底模归档预览与执行、一键撤销。
+- **工作流向导**：导入 ComfyUI `Export (API)` 工作流 JSON，可视化勾选提示词 / Latent / 输出 / KSampler / LoRA / LoadImage 节点，自动扫描 `LORA_DIR` 路由，实时预览 `=== start === ... === end ===` 配置块，一键复制或保存到 `workspace/`。
+- **全局设置**：统一管理共享配置（`config/shared_config.local.json`）、LLM 接口测试与模型快速选择、Civitai Key，以及共享自定义底模库（`config/base_models.local.json`）。
+
+## 双模式路径兼容
+
+- **仓库模式**（在仓库目录内运行或打包后放在仓库里）：自动识别并复用现有的 `config/` 和 `utilities/*/workspace/`，无缝继承已有索引、自定义底模和回滚记录。
+- **独立模式**（将打包目录单独复制到其他位置）：自动在 `alchemist_toolbox.exe` 同级创建 `config/` 和 `workspace/`。
+
+首次启动时，若 `shared_config.local.json` 缺少某项配置，会自动从旧版 `workspace/user_config.bat` 中导入。
+
+## 从源码运行
+
+```powershell
+python -m pip install -r utilities\toolbox\requirements.txt
+python -B utilities\toolbox\src\app.py
+```
+
+## 打包 `--onedir` 版本（Windows）
+
+双击运行 `utilities\toolbox\build_toolbox.bat`，或手动执行：
+
+```powershell
+cd utilities\toolbox
+python -m PyInstaller --clean --noconfirm alchemist_toolbox.spec
+```
+
+输出路径：
+
+```
+utilities\toolbox\dist\alchemist_toolbox\alchemist_toolbox.exe
+```
+
+分发时请保留整个 `alchemist_toolbox\` 文件夹（`.exe` 与 `_internal\` 需放在同一目录）。`build/` 与 `dist/` 已加入 `.gitignore`，不会提交进仓库。

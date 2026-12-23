@@ -1,0 +1,881 @@
+"""
+Python <-> JS Bridge API for Alchemist Toolbox (pywebview).
+Wraps existing lora_organizer, model_organizer, workflow_profile_wizard, and shared_config
+without breaking any standalone CLI or .bat behavior.
+"""
+
+import json
+import os
+import sys
+
+sys.dont_write_bytecode = True
+
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List
+
+from paths import ToolboxPaths, ensure_module_paths, parse_legacy_user_config_bat, resolve_paths
+from task_runner import TaskRunner
+
+SUPPORTED_CONFIG_KEYS = (
+    "LORA_DIR",
+    "MODEL_DIR",
+    "LLM_URL",
+    "LLM_MODEL",
+    "CIVITAI_API_KEY",
+)
+
+DEFAULT_PREFS: Dict[str, Any] = {
+    "ui_lang": "zh",
+    "ui_theme": "dark",
+    "last_tab": "lora",
+    "lora_group_by_base": True,
+    "lora_separate_nsfw": True,
+    "model_skip_unknown": False,
+    "model_use_llm": True,
+    "verify_fast": True,
+}
+
+
+def _configure_core_modules(paths: ToolboxPaths) -> None:
+    """Point core modules at resolved config/workspace paths (repo or standalone)."""
+    ensure_module_paths(paths)
+    import lora_indexer
+    import lora_organizer
+    import model_indexer
+    import model_organizer
+
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    paths.lora_workspace.mkdir(parents=True, exist_ok=True)
+    paths.model_workspace.mkdir(parents=True, exist_ok=True)
+    paths.wizard_workspace.mkdir(parents=True, exist_ok=True)
+
+    lora_indexer.WORKSPACE_DIR = paths.lora_workspace
+    lora_indexer.CONFIG_DIR = paths.config_dir
+    lora_indexer.DEFAULT_BASE_MODELS_PATH = paths.default_base_models_file
+    lora_indexer.LOCAL_BASE_MODELS_PATH = paths.local_base_models_file
+    lora_indexer.USER_BASE_MODELS_PATH = paths.lora_workspace / "base_models.json"
+    lora_indexer.reload_base_model_config(
+        override_path=lora_indexer.USER_BASE_MODELS_PATH,
+        local_path=lora_indexer.LOCAL_BASE_MODELS_PATH,
+    )
+
+    lora_organizer.WORKSPACE_DIR = paths.lora_workspace
+
+    model_indexer.WORKSPACE_DIR = paths.model_workspace
+    model_indexer.CONFIG_DIR = paths.config_dir
+    model_indexer.DEFAULT_BASE_MODELS_PATH = paths.default_base_models_file
+    model_indexer.LOCAL_BASE_MODELS_PATH = paths.local_base_models_file
+    model_indexer.USER_BASE_MODELS_PATH = paths.model_workspace / "base_models.json"
+    model_indexer.reload_base_model_config(
+        override_path=model_indexer.USER_BASE_MODELS_PATH,
+        local_path=model_indexer.LOCAL_BASE_MODELS_PATH,
+    )
+
+    model_organizer.WORKSPACE_DIR = paths.model_workspace
+
+
+def _read_json_dict(path: Path) -> Dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _format_mtime(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))
+    except OSError:
+        return ""
+
+
+class ToolboxAPI:
+    """Exposed to JavaScript via pywebview js_api."""
+
+    def __init__(self) -> None:
+        self._paths = resolve_paths()
+        self._runner = TaskRunner()
+        self._window: Any = None
+        self._config_lock = threading.Lock()
+        _configure_core_modules(self._paths)
+        self._sync_env_civitai_key()
+
+    def bind_window(self, window: Any) -> None:
+        self._window = window
+
+    # ------------------------------------------------------------------
+    # Config & Preferences
+    # ------------------------------------------------------------------
+    def _load_config_raw(self) -> Dict[str, str]:
+        import shared_config
+
+        cfg = shared_config.load_shared_config(self._paths.shared_config_file)
+        # First-run convenience: import missing values from legacy user_config.bat files.
+        migrated = False
+        for bat_file in (
+            self._paths.lora_workspace / "user_config.bat",
+            self._paths.model_workspace / "user_config.bat",
+        ):
+            legacy = parse_legacy_user_config_bat(bat_file)
+            for k in SUPPORTED_CONFIG_KEYS:
+                if not cfg.get(k) and legacy.get(k):
+                    cfg[k] = legacy[k]
+                    migrated = True
+        if migrated and not self._paths.shared_config_file.is_file():
+            shared_config.save_shared_config(cfg, self._paths.shared_config_file)
+        return {k: str(cfg.get(k) or "").strip() for k in SUPPORTED_CONFIG_KEYS}
+
+    def _sync_env_civitai_key(self) -> None:
+        cfg = self._load_config_raw()
+        key = cfg.get("CIVITAI_API_KEY", "")
+        if key:
+            os.environ["CIVITAI_API_KEY"] = key
+        else:
+            os.environ.pop("CIVITAI_API_KEY", None)
+
+    def _load_prefs_raw(self) -> Dict[str, Any]:
+        raw = _read_json_dict(self._paths.prefs_file)
+        out = dict(DEFAULT_PREFS)
+        for k, default_val in DEFAULT_PREFS.items():
+            if k in raw and isinstance(raw[k], type(default_val)):
+                out[k] = raw[k]
+        return out
+
+    def get_bootstrap(self) -> Dict[str, Any]:
+        cfg = self._load_config_raw()
+        prefs = self._load_prefs_raw()
+        return {
+            "ok": True,
+            "mode": self._paths.mode,
+            "paths": {
+                "app_dir": str(self._paths.app_dir),
+                "config_dir": str(self._paths.config_dir),
+                "shared_config": str(self._paths.shared_config_file),
+                "lora_workspace": str(self._paths.lora_workspace),
+                "model_workspace": str(self._paths.model_workspace),
+                "wizard_workspace": str(self._paths.wizard_workspace),
+            },
+            "config": cfg,
+            "prefs": prefs,
+            "lora_status": self._build_lora_status(cfg.get("LORA_DIR", "")),
+            "model_status": self._build_model_status(cfg.get("MODEL_DIR", "")),
+            "base_models": self._build_base_models_info(),
+            "tasks": self._runner.get_active_summary(),
+        }
+
+    def save_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        import shared_config
+
+        with self._config_lock:
+            cfg = self._load_config_raw()
+            for k in SUPPORTED_CONFIG_KEYS:
+                if k in updates:
+                    cfg[k] = str(updates[k] or "").strip()
+            shared_config.save_shared_config(cfg, self._paths.shared_config_file)
+            key = cfg.get("CIVITAI_API_KEY", "")
+            if key:
+                os.environ["CIVITAI_API_KEY"] = key
+            else:
+                os.environ.pop("CIVITAI_API_KEY", None)
+        return {
+            "ok": True,
+            "config": cfg,
+            "lora_status": self._build_lora_status(cfg.get("LORA_DIR", "")),
+            "model_status": self._build_model_status(cfg.get("MODEL_DIR", "")),
+        }
+
+    def save_prefs(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        with self._config_lock:
+            prefs = self._load_prefs_raw()
+            for k, default_val in DEFAULT_PREFS.items():
+                if k in updates and isinstance(updates[k], type(default_val)):
+                    prefs[k] = updates[k]
+            _write_json_atomic(self._paths.prefs_file, prefs)
+        return {"ok": True, "prefs": prefs}
+
+    def test_llm_connection(self, url: str) -> Dict[str, Any]:
+        base = str(url or "").strip().rstrip("/")
+        if not base:
+            return {"ok": False, "error": "URL is empty"}
+        endpoint = base + "/models" if base.endswith("/v1") else base + "/v1/models"
+        req = urllib.request.Request(endpoint, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                models: List[str] = []
+                try:
+                    data = json.loads(body)
+                    if isinstance(data, dict) and isinstance(data.get("data"), list):
+                        for item in data["data"]:
+                            if isinstance(item, dict) and item.get("id"):
+                                models.append(str(item["id"]))
+                except Exception:
+                    pass
+                return {"ok": True, "status": resp.status, "models": models[:20]}
+        except urllib.error.HTTPError as e:
+            return {"ok": True, "status": e.code, "models": []}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Native File / Folder Dialogs & OS helpers
+    # ------------------------------------------------------------------
+    def pick_folder(self, title: str = "Select folder", initial_dir: str = "") -> Dict[str, Any]:
+        if self._window is None:
+            return {"ok": False, "path": ""}
+        import webview
+
+        start_dir = initial_dir if initial_dir and Path(initial_dir).is_dir() else ""
+        try:
+            result = self._window.create_file_dialog(
+                webview.FOLDER_DIALOG,
+                directory=start_dir,
+            )
+        except TypeError:
+            result = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=start_dir)
+        if result and len(result) > 0:
+            return {"ok": True, "path": str(result[0])}
+        return {"ok": False, "path": ""}
+
+    def pick_json_file(self, initial_dir: str = "") -> Dict[str, Any]:
+        if self._window is None:
+            return {"ok": False, "path": ""}
+        import webview
+
+        start_dir = initial_dir if initial_dir and Path(initial_dir).is_dir() else ""
+        file_types = ("JSON Files (*.json)", "All Files (*.*)")
+        try:
+            result = self._window.create_file_dialog(
+                webview.OPEN_DIALOG,
+                directory=start_dir,
+                allow_multiple=False,
+                file_types=file_types,
+            )
+        except TypeError:
+            result = self._window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                directory=start_dir,
+                allow_multiple=False,
+                file_types=file_types,
+            )
+        if result and len(result) > 0:
+            return {"ok": True, "path": str(result[0])}
+        return {"ok": False, "path": ""}
+
+    def open_in_explorer(self, path_str: str) -> Dict[str, Any]:
+        target = Path(str(path_str or "").strip())
+        if not target.exists():
+            return {"ok": False, "error": "Path does not exist"}
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(target))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                import subprocess
+                subprocess.Popen(["open", str(target)])
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open", str(target)])
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def copy_to_clipboard(self, text: str) -> Dict[str, Any]:
+        import wizard
+
+        ok = wizard._copy_to_clipboard(str(text or ""))
+        return {"ok": bool(ok)}
+
+    # ------------------------------------------------------------------
+    # Custom Base Models (shared across lora_organizer & model_organizer)
+    # ------------------------------------------------------------------
+    def _build_base_models_info(self) -> Dict[str, Any]:
+        defaults_raw = _read_json_dict(self._paths.default_base_models_file)
+        local_raw = _read_json_dict(self._paths.local_base_models_file)
+        builtins: List[str] = []
+        raw_aliases = defaults_raw.get("aliases")
+        if isinstance(raw_aliases, dict):
+            seen = set()
+            for v in raw_aliases.values():
+                s = str(v).strip()
+                if s and s.lower() not in seen:
+                    seen.add(s.lower())
+                    builtins.append(s)
+        custom_entries: List[Dict[str, Any]] = []
+        raw_custom = local_raw.get("custom_base_models")
+        if isinstance(raw_custom, list):
+            for item in raw_custom:
+                if isinstance(item, str) and item.strip():
+                    custom_entries.append({"name": item.strip(), "aliases": []})
+                elif isinstance(item, dict) and item.get("name"):
+                    al = item.get("aliases") if isinstance(item.get("aliases"), list) else []
+                    custom_entries.append(
+                        {"name": str(item["name"]).strip(), "aliases": [str(a).strip() for a in al if str(a).strip()]}
+                    )
+        return {
+            "builtin": sorted(builtins, key=str.lower),
+            "custom": custom_entries,
+            "local_file": str(self._paths.local_base_models_file),
+        }
+
+    def add_custom_base_model(self, name: str, aliases_csv: str = "") -> Dict[str, Any]:
+        import lora_indexer
+        import model_indexer
+
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return {"ok": False, "error": "Base model name cannot be empty."}
+        extra = [
+            a.strip()
+            for a in str(aliases_csv or "").replace("，", ",").split(",")
+            if a.strip()
+        ]
+        target = lora_indexer.register_custom_base_model(
+            clean_name,
+            extra_aliases=extra,
+            config_path=self._paths.local_base_models_file,
+        )
+        model_indexer.reload_base_model_config(
+            override_path=self._paths.model_workspace / "base_models.json",
+            local_path=target,
+        )
+        return {"ok": True, "path": str(target), "base_models": self._build_base_models_info()}
+
+    def remove_custom_base_model(self, name: str) -> Dict[str, Any]:
+        import lora_indexer
+        import model_indexer
+
+        target = self._paths.local_base_models_file
+        if not target.is_file():
+            return {"ok": False, "error": "Local config file not found."}
+        data = _read_json_dict(target)
+        raw_custom = data.get("custom_base_models")
+        if not isinstance(raw_custom, list):
+            return {"ok": False, "error": "No custom base models to remove."}
+        needle = str(name or "").strip().lower()
+        new_list = []
+        for item in raw_custom:
+            ename = item.strip() if isinstance(item, str) else str((item or {}).get("name") or "").strip()
+            if ename.lower() != needle:
+                new_list.append(item)
+        data["custom_base_models"] = new_list
+        _write_json_atomic(target, data)
+        lora_indexer.reload_base_model_config(
+            override_path=self._paths.lora_workspace / "base_models.json",
+            local_path=target,
+        )
+        model_indexer.reload_base_model_config(
+            override_path=self._paths.model_workspace / "base_models.json",
+            local_path=target,
+        )
+        return {"ok": True, "base_models": self._build_base_models_info()}
+
+    # ------------------------------------------------------------------
+    # Status Helpers
+    # ------------------------------------------------------------------
+    def _build_lora_status(self, lora_dir_str: str) -> Dict[str, Any]:
+        lora_dir = Path(lora_dir_str) if lora_dir_str else None
+        dir_ok = bool(lora_dir and lora_dir.is_dir())
+        cat_file = self._paths.lora_catalog
+        mirror_file = lora_dir / ".pairing_catalog.json" if dir_ok and lora_dir else None
+        cats_mirror = lora_dir / ".categories.json" if dir_ok and lora_dir else None
+        manifest_file = self._paths.lora_manifest
+
+        cat_data = _read_json_dict(cat_file)
+        mirror_synced = False
+        if mirror_file and cat_file.is_file() and mirror_file.is_file():
+            try:
+                mirror_synced = cat_file.read_bytes() == mirror_file.read_bytes()
+            except OSError:
+                mirror_synced = False
+
+        cat_counts: Dict[str, int] = {}
+        base_counts: Dict[str, int] = {}
+        for entry in cat_data.values():
+            if not isinstance(entry, dict):
+                continue
+            card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+            c = str(card.get("category") or "Concept_Other")
+            b = str(card.get("base_model") or "Unknown")
+            cat_counts[c] = cat_counts.get(c, 0) + 1
+            base_counts[b] = base_counts.get(b, 0) + 1
+
+        return {
+            "dir_ok": dir_ok,
+            "catalog_exists": cat_file.is_file(),
+            "catalog_count": len(cat_data),
+            "catalog_updated": _format_mtime(cat_file),
+            "mirror_synced": mirror_synced,
+            "categories_synced": bool(cats_mirror and cats_mirror.is_file()),
+            "has_manifest": manifest_file.is_file(),
+            "category_counts": dict(sorted(cat_counts.items(), key=lambda x: (-x[1], x[0]))),
+            "base_counts": dict(sorted(base_counts.items(), key=lambda x: (-x[1], x[0]))),
+        }
+
+    def _build_model_status(self, model_dir_str: str) -> Dict[str, Any]:
+        model_dir = Path(model_dir_str) if model_dir_str else None
+        dir_ok = bool(model_dir and model_dir.is_dir())
+        cat_file = self._paths.model_catalog
+        mirror_file = model_dir / ".model_catalog.json" if dir_ok and model_dir else None
+        manifest_file = self._paths.model_manifest
+
+        cat_data = _read_json_dict(cat_file)
+        mirror_synced = False
+        if mirror_file and cat_file.is_file() and mirror_file.is_file():
+            try:
+                mirror_synced = cat_file.read_bytes() == mirror_file.read_bytes()
+            except OSError:
+                mirror_synced = False
+
+        base_counts: Dict[str, int] = {}
+        for entry in cat_data.values():
+            if not isinstance(entry, dict):
+                continue
+            card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+            b = str(card.get("base_model") or "Unknown")
+            base_counts[b] = base_counts.get(b, 0) + 1
+
+        return {
+            "dir_ok": dir_ok,
+            "catalog_exists": cat_file.is_file(),
+            "catalog_count": len(cat_data),
+            "catalog_updated": _format_mtime(cat_file),
+            "mirror_synced": mirror_synced,
+            "has_manifest": manifest_file.is_file(),
+            "base_counts": dict(sorted(base_counts.items(), key=lambda x: (-x[1], x[0]))),
+        }
+
+    def refresh_statuses(self) -> Dict[str, Any]:
+        cfg = self._load_config_raw()
+        return {
+            "ok": True,
+            "lora_status": self._build_lora_status(cfg.get("LORA_DIR", "")),
+            "model_status": self._build_model_status(cfg.get("MODEL_DIR", "")),
+            "tasks": self._runner.get_active_summary(),
+        }
+
+    # ------------------------------------------------------------------
+    # Task Polling & Stop
+    # ------------------------------------------------------------------
+    def poll_task(self, task_id: str, cursor: int = 0) -> Dict[str, Any]:
+        return self._runner.poll_task(task_id, cursor)
+
+    def stop_task(self, task_id: str) -> Dict[str, Any]:
+        return self._runner.stop_task(task_id)
+
+    # ------------------------------------------------------------------
+    # Tool 1: LoRA Organizer
+    # ------------------------------------------------------------------
+    def run_lora_index(self, options: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        import lora_indexer
+
+        opts = options or {}
+        cfg = self._load_config_raw()
+        lora_dir = cfg.get("LORA_DIR", "")
+        if not lora_dir or not Path(lora_dir).is_dir():
+            return {"ok": False, "error": "LoRA directory is not configured or does not exist."}
+        llm_url = cfg.get("LLM_URL") or "http://127.0.0.1:11434/v1"
+        llm_model = cfg.get("LLM_MODEL") or "qwen4"
+        lang = str(opts.get("lang") or self._load_prefs_raw().get("ui_lang") or "zh")
+        force = bool(opts.get("force", False))
+        reclassify_other = bool(opts.get("reclassify_other", False))
+
+        def _job(stop_event: threading.Event) -> Dict[str, Any]:
+            self._sync_env_civitai_key()
+            res = lora_indexer.build_pairing_catalog(
+                lora_dir=lora_dir,
+                catalog_path=self._paths.lora_catalog,
+                llm_base_url=llm_url,
+                llm_model=llm_model,
+                categories_path=self._paths.lora_categories,
+                lang=lang,
+                force=force,
+                reclassify_other=reclassify_other,
+                stop_event=stop_event,
+            )
+            return {
+                "total": len(res),
+                "lora_status": self._build_lora_status(lora_dir),
+            }
+
+        return self._runner.start_task("lora", "index", _job)
+
+    def preview_lora_organize(
+        self,
+        group_by_base_model: bool = True,
+        separate_nsfw: bool = True,
+    ) -> Dict[str, Any]:
+        import lora_organizer
+
+        cfg = self._load_config_raw()
+        lora_dir_str = cfg.get("LORA_DIR", "")
+        if not lora_dir_str or not Path(lora_dir_str).is_dir():
+            return {"ok": False, "error": "LoRA directory is not configured or does not exist."}
+        root = Path(lora_dir_str).resolve()
+        cat_file = self._paths.lora_catalog
+        mirror_file = root / ".pairing_catalog.json"
+        source = cat_file if cat_file.is_file() else mirror_file
+        if not source.is_file():
+            return {"ok": False, "error": "Index file not found. Run Index first."}
+
+        catalog = _read_json_dict(source)
+        items: List[Dict[str, Any]] = []
+        stats = {"move": 0, "same": 0, "conflict": 0, "missing": 0}
+        for old_rel, entry in sorted(catalog.items()):
+            if not isinstance(entry, dict):
+                continue
+            src_sf = (root / old_rel).resolve()
+            card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+            base_raw = str(card.get("base_model") or "Unknown")
+            cat_raw = str(card.get("category") or "Concept_Other")
+            is_nsfw = bool(card.get("is_nsfw", False))
+            base_folder = lora_organizer.sanitize_folder_name(base_raw, "Unknown")
+            cat_folder = lora_organizer.sanitize_folder_name(cat_raw, "Concept_Other")
+
+            parts: List[str] = []
+            if group_by_base_model:
+                parts.append(base_folder)
+            if separate_nsfw and is_nsfw:
+                parts.append("NSFW")
+            parts.append(cat_folder)
+            target_dir = root.joinpath(*parts)
+            dst_sf = target_dir / src_sf.name
+            new_rel = dst_sf.relative_to(root).as_posix()
+
+            if not src_sf.exists():
+                status = "missing"
+                sidecars = 0
+            elif src_sf == dst_sf:
+                status = "same"
+                sidecars = len(lora_organizer.find_sidecar_files(src_sf))
+            elif dst_sf.exists():
+                status = "conflict"
+                sidecars = len(lora_organizer.find_sidecar_files(src_sf))
+            else:
+                status = "move"
+                sidecars = len(lora_organizer.find_sidecar_files(src_sf))
+            stats[status] += 1
+            items.append(
+                {
+                    "src": old_rel,
+                    "dst": new_rel,
+                    "base_model": base_raw,
+                    "category": cat_raw,
+                    "is_nsfw": is_nsfw,
+                    "sidecars": sidecars,
+                    "status": status,
+                }
+            )
+        return {"ok": True, "items": items, "stats": stats}
+
+    def run_lora_organize(
+        self,
+        group_by_base_model: bool = True,
+        separate_nsfw: bool = True,
+    ) -> Dict[str, Any]:
+        import lora_organizer
+
+        cfg = self._load_config_raw()
+        lora_dir = cfg.get("LORA_DIR", "")
+        if not lora_dir or not Path(lora_dir).is_dir():
+            return {"ok": False, "error": "LoRA directory is not configured or does not exist."}
+
+        def _job(_stop_event: threading.Event) -> Dict[str, Any]:
+            records = lora_organizer.organize_loras(
+                lora_dir=lora_dir,
+                catalog_path=self._paths.lora_catalog,
+                manifest_path=self._paths.lora_manifest,
+                group_by_base_model=bool(group_by_base_model),
+                separate_nsfw=bool(separate_nsfw),
+                dry_run=False,
+            )
+            return {
+                "moved": len(records),
+                "lora_status": self._build_lora_status(lora_dir),
+            }
+
+        return self._runner.start_task("lora", "organize", _job)
+
+    def run_lora_undo(self) -> Dict[str, Any]:
+        import lora_organizer
+
+        cfg = self._load_config_raw()
+        lora_dir = cfg.get("LORA_DIR", "")
+        if not lora_dir or not Path(lora_dir).is_dir():
+            return {"ok": False, "error": "LoRA directory is not configured or does not exist."}
+
+        def _job(_stop_event: threading.Event) -> Dict[str, Any]:
+            lora_organizer.undo_organize(
+                lora_dir=lora_dir,
+                catalog_path=self._paths.lora_catalog,
+                manifest_path=self._paths.lora_manifest,
+            )
+            return {"lora_status": self._build_lora_status(lora_dir)}
+
+        return self._runner.start_task("lora", "undo", _job)
+
+    # ------------------------------------------------------------------
+    # Tool 2: Model Organizer
+    # ------------------------------------------------------------------
+    def run_model_index(self, options: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        import model_indexer
+
+        opts = options or {}
+        cfg = self._load_config_raw()
+        model_dir = cfg.get("MODEL_DIR", "")
+        if not model_dir or not Path(model_dir).is_dir():
+            return {"ok": False, "error": "Model directory is not configured or does not exist."}
+        llm_url = cfg.get("LLM_URL") or "http://127.0.0.1:11434/v1"
+        llm_model = cfg.get("LLM_MODEL") or "qwen4"
+        lang = str(opts.get("lang") or self._load_prefs_raw().get("ui_lang") or "zh")
+        use_llm = bool(opts.get("use_llm", True)) and bool(cfg.get("LLM_URL", ""))
+        force = bool(opts.get("force", False))
+        verify_hashes = bool(opts.get("verify_hashes", False))
+        refresh_civitai = bool(opts.get("refresh_civitai", False))
+
+        def _job(stop_event: threading.Event) -> Dict[str, Any]:
+            self._sync_env_civitai_key()
+            res = model_indexer.build_model_catalog(
+                model_dir=model_dir,
+                catalog_path=self._paths.model_catalog,
+                llm_base_url=llm_url,
+                llm_model=llm_model,
+                lang=lang,
+                force=force,
+                use_llm=use_llm,
+                verify_hashes=verify_hashes,
+                refresh_civitai=refresh_civitai,
+                stop_event=stop_event,
+            )
+            return {
+                "total": len(res),
+                "model_status": self._build_model_status(model_dir),
+            }
+
+        return self._runner.start_task("model", "index", _job)
+
+    def run_model_verify(self, fast: bool = True) -> Dict[str, Any]:
+        import model_indexer
+
+        cfg = self._load_config_raw()
+        model_dir = cfg.get("MODEL_DIR", "")
+        if not model_dir or not Path(model_dir).is_dir():
+            return {"ok": False, "error": "Model directory is not configured or does not exist."}
+
+        def _job(_stop_event: threading.Event) -> Dict[str, Any]:
+            report = model_indexer.verify_model_catalog(
+                model_dir=model_dir,
+                catalog_path=self._paths.model_catalog,
+                fast=bool(fast),
+            )
+            return {"report": report}
+
+        return self._runner.start_task("model", "verify", _job)
+
+    def preview_model_organize(self, skip_unknown: bool = False) -> Dict[str, Any]:
+        import model_organizer
+
+        cfg = self._load_config_raw()
+        model_dir_str = cfg.get("MODEL_DIR", "")
+        if not model_dir_str or not Path(model_dir_str).is_dir():
+            return {"ok": False, "error": "Model directory is not configured or does not exist."}
+        root = Path(model_dir_str).resolve()
+        cat_file = self._paths.model_catalog
+        mirror_file = root / ".model_catalog.json"
+        source = cat_file if cat_file.is_file() else mirror_file
+        if not source.is_file():
+            return {"ok": False, "error": "Model catalog not found. Run Index first."}
+
+        catalog = _read_json_dict(source)
+        items: List[Dict[str, Any]] = []
+        stats = {"move": 0, "same": 0, "conflict": 0, "missing": 0, "skipped": 0}
+        for old_rel, entry in sorted(catalog.items()):
+            if not isinstance(entry, dict):
+                continue
+            src_file = (root / old_rel).resolve()
+            card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+            base_raw = str(card.get("base_model") or "Unknown")
+            base_folder = model_organizer.sanitize_folder_name(base_raw, "Unknown")
+            dst_file = root / base_folder / src_file.name
+            new_rel = dst_file.relative_to(root).as_posix()
+
+            if not src_file.exists():
+                status = "missing"
+                sidecars = 0
+            elif skip_unknown and base_folder == "Unknown":
+                status = "skipped"
+                new_rel = old_rel
+                sidecars = 0
+            elif src_file == dst_file:
+                status = "same"
+                sidecars = len(model_organizer.find_sidecar_files(src_file))
+            elif dst_file.exists():
+                status = "conflict"
+                sidecars = len(model_organizer.find_sidecar_files(src_file))
+            else:
+                status = "move"
+                sidecars = len(model_organizer.find_sidecar_files(src_file))
+            stats[status] += 1
+            items.append(
+                {
+                    "src": old_rel,
+                    "dst": new_rel,
+                    "base_model": base_raw,
+                    "sidecars": sidecars,
+                    "status": status,
+                }
+            )
+        return {"ok": True, "items": items, "stats": stats}
+
+    def run_model_organize(self, skip_unknown: bool = False) -> Dict[str, Any]:
+        import model_organizer
+
+        cfg = self._load_config_raw()
+        model_dir = cfg.get("MODEL_DIR", "")
+        if not model_dir or not Path(model_dir).is_dir():
+            return {"ok": False, "error": "Model directory is not configured or does not exist."}
+
+        def _job(_stop_event: threading.Event) -> Dict[str, Any]:
+            records = model_organizer.organize_models(
+                model_dir=model_dir,
+                catalog_path=self._paths.model_catalog,
+                manifest_path=self._paths.model_manifest,
+                skip_unknown=bool(skip_unknown),
+                dry_run=False,
+            )
+            return {
+                "moved": len(records),
+                "model_status": self._build_model_status(model_dir),
+            }
+
+        return self._runner.start_task("model", "organize", _job)
+
+    def run_model_undo(self) -> Dict[str, Any]:
+        import model_organizer
+
+        cfg = self._load_config_raw()
+        model_dir = cfg.get("MODEL_DIR", "")
+        if not model_dir or not Path(model_dir).is_dir():
+            return {"ok": False, "error": "Model directory is not configured or does not exist."}
+
+        def _job(_stop_event: threading.Event) -> Dict[str, Any]:
+            model_organizer.undo_organize(
+                model_dir=model_dir,
+                catalog_path=self._paths.model_catalog,
+                manifest_path=self._paths.model_manifest,
+            )
+            return {"model_status": self._build_model_status(model_dir)}
+
+        return self._runner.start_task("model", "undo", _job)
+
+    # ------------------------------------------------------------------
+    # Tool 3: Workflow Profile Wizard
+    # ------------------------------------------------------------------
+    def scan_workflow_file(self, wf_path_str: str) -> Dict[str, Any]:
+        import wizard
+
+        raw = wizard.strip_wrapping_quotes(str(wf_path_str or ""))
+        if not raw:
+            return {"ok": False, "code": "empty", "error": "No file path provided."}
+        wf_path = Path(raw)
+        if not wf_path.is_file():
+            return {"ok": False, "code": "missing", "error": f"File not found: {wf_path}"}
+        try:
+            data = json.loads(wf_path.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            return {"ok": False, "code": "bad_json", "error": str(exc)}
+        if isinstance(data, dict) and "nodes" in data and "links" in data:
+            return {"ok": False, "code": "not_api", "error": "Canvas UI JSON detected instead of API JSON."}
+        if not wizard.is_api_workflow(data):
+            return {"ok": False, "code": "empty_wf", "error": "No valid ComfyUI API nodes found."}
+
+        candidates = wizard.scan_workflow(data)
+        profile_name = wizard.sanitize_profile_name(wf_path.stem)
+        container_path = wizard.infer_container_workflow_path(wf_path)
+        return {
+            "ok": True,
+            "path": str(wf_path),
+            "profile_name": profile_name,
+            "workflow_path": container_path,
+            "candidates": candidates,
+        }
+
+    def scan_lora_routes(self, lora_dir_str: str = "") -> Dict[str, Any]:
+        import wizard
+
+        target = str(lora_dir_str or "").strip() or self._load_config_raw().get("LORA_DIR", "")
+        if not target:
+            return {"ok": True, "dir": "", "folders": [], "base_models": []}
+        lora_dir = Path(wizard.strip_wrapping_quotes(target))
+        if not lora_dir.is_dir():
+            return {"ok": False, "dir": str(lora_dir), "error": "LoRA directory not found.", "folders": [], "base_models": []}
+        folders, base_models = wizard.scan_lora_directory(lora_dir)
+        return {
+            "ok": True,
+            "dir": str(lora_dir),
+            "folders": folders,
+            "base_models": base_models,
+        }
+
+    def render_workflow_profile(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        import wizard
+
+        name = wizard.sanitize_profile_name(str(payload.get("profile_name") or "MyWorkflow"))
+        desc = str(payload.get("desc") or "").strip() or "Default text-to-image workflow"
+        wf_path = str(payload.get("workflow_path") or "").strip()
+        pos_entries = [str(x).strip() for x in (payload.get("positive_entries") or []) if str(x).strip()]
+        neg_entries = [str(x).strip() for x in (payload.get("negative_entries") or []) if str(x).strip()]
+        latent_id = str(payload.get("latent_id") or "").strip()
+        output_ids = [str(x).strip() for x in (payload.get("output_ids") or []) if str(x).strip()]
+        load_image_ids = [str(x).strip() for x in (payload.get("load_image_ids") or []) if str(x).strip()]
+        sampler_entries = [
+            (str(s.get("alias") or "main").strip(), str(s.get("node_id") or "").strip(), str(s.get("desc") or "").strip())
+            for s in (payload.get("sampler_entries") or [])
+            if isinstance(s, dict) and str(s.get("node_id") or "").strip()
+        ]
+        lora_entries = [
+            (str(l.get("route") or "").strip(), str(l.get("node_id") or "").strip(), str(l.get("desc") or "").strip())
+            for l in (payload.get("lora_entries") or [])
+            if isinstance(l, dict) and str(l.get("route") or "").strip() and str(l.get("node_id") or "").strip()
+        ]
+        include_loaders = bool(payload.get("include_loaders", False))
+        block = wizard.build_profile_block(
+            profile_name=name,
+            desc=desc,
+            workflow_path=wf_path,
+            positive_entries=pos_entries,
+            negative_entries=neg_entries,
+            latent_id=latent_id,
+            output_ids=output_ids,
+            sampler_entries=sampler_entries,
+            lora_entries=lora_entries,
+            load_image_ids=load_image_ids,
+            load_model=list(payload.get("load_model") or []),
+            load_clip=list(payload.get("load_clip") or []),
+            load_vae=list(payload.get("load_vae") or []),
+            include_loaders=include_loaders,
+        )
+        return {"ok": True, "profile_name": name, "block": block}
+
+    def save_workflow_profile(self, profile_name: str, block: str) -> Dict[str, Any]:
+        import wizard
+
+        safe_name = wizard.sanitize_profile_name(str(profile_name or "MyWorkflow"))
+        self._paths.wizard_workspace.mkdir(parents=True, exist_ok=True)
+        out_file = self._paths.wizard_workspace / f"{safe_name}.profile.txt"
+        out_file.write_text(str(block or "").rstrip() + "\n", encoding="utf-8")
+        return {"ok": True, "path": str(out_file)}
