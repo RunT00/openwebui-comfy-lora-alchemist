@@ -682,9 +682,15 @@
     if (!items.length && !manualArr.length) {
       htmlParts.push(`<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`);
     }
-    items.forEach(([nid, cls, key]) => {
+    const roleMeta = {
+      pos: ["badge-ok", "wizard_role_pos"],
+      neg: ["badge-err", "wizard_role_neg"],
+      unknown: ["badge-warn", "wizard_role_unknown"],
+    };
+    items.forEach(({ tuple: [nid, cls, key], role }) => {
       const entry = `${nid}.${key}`;
       const checked = selectedSet.has(entry) ? "checked" : "";
+      const [rCls, rKey] = roleMeta[role] || roleMeta.unknown;
       htmlParts.push(`<label class="node-item">
         <input type="checkbox" data-prompt-entry="${esc(entry)}" ${checked} />
         <div class="node-item-body">
@@ -692,6 +698,7 @@
             <span class="badge badge-accent">#${esc(nid)}</span>
             <strong>${esc(cls)}</strong>
             <span class="mono" style="color:var(--text-muted)">.${esc(key)}</span>
+            <span class="badge ${rCls}">${esc(t(rKey))}</span>
           </div>
         </div>
       </label>`);
@@ -748,8 +755,14 @@
   function renderWizardLists() {
     const c = state.wizard.candidates;
     if (!c) return;
-    const posPool = [...(c.positive || []), ...(c.other_prompts || [])];
-    const negPool = [...(c.negative || []), ...(c.other_prompts || [])];
+    const posPool = [
+      ...(c.positive || []).map((tuple) => ({ tuple, role: "pos" })),
+      ...(c.other_prompts || []).map((tuple) => ({ tuple, role: "unknown" })),
+    ];
+    const negPool = [
+      ...(c.negative || []).map((tuple) => ({ tuple, role: "neg" })),
+      ...(c.other_prompts || []).map((tuple) => ({ tuple, role: "unknown" })),
+    ];
     renderPromptList("wizPosList", posPool, state.wizard.posSelected, state.wizard.posManual);
     renderPromptList("wizNegList", negPool, state.wizard.negSelected, state.wizard.negManual);
     renderSimpleNodeList("wizLatentList", c.latents || [], state.wizard.latentSelected);
