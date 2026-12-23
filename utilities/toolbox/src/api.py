@@ -6,6 +6,7 @@ without breaking any standalone CLI or .bat behavior.
 
 import json
 import os
+import re
 import sys
 
 sys.dont_write_bytecode = True
@@ -1180,7 +1181,205 @@ class ToolboxAPI:
             load_vae=list(payload.get("load_vae") or []),
             include_loaders=include_loaders,
         )
+        extra_lines = [str(x).rstrip() for x in (payload.get("extra_lines") or []) if str(x).strip()]
+        if extra_lines and block.endswith("=== end ==="):
+            block = block[: -len("=== end ===")] + "\n".join(extra_lines) + "\n=== end ==="
         return {"ok": True, "profile_name": name, "block": block}
+
+    def parse_workflow_profiles_text(self, raw_text: str) -> Dict[str, Any]:
+        """Parse one or more WORKFLOW_PROFILES INI blocks pasted from Open WebUI Valves (lossless for extra lines)."""
+        text = str(raw_text or "").strip()
+        if not text:
+            return {"ok": False, "error": "Input text is empty."}
+
+        def _split_top_commas(s: str) -> List[str]:
+            parts: List[str] = []
+            buf: List[str] = []
+            depth = 0
+            for ch in s:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")" and depth > 0:
+                    depth -= 1
+                if ch == "," and depth == 0:
+                    tok = "".join(buf).strip()
+                    if tok:
+                        parts.append(tok)
+                    buf = []
+                else:
+                    buf.append(ch)
+            tail = "".join(buf).strip()
+            if tail:
+                parts.append(tail)
+            return parts
+
+        def _new_profile(sec_name: str) -> Dict[str, Any]:
+            return {
+                "profile_name": sec_name,
+                "desc": "",
+                "workflow_path": "",
+                "positive_entries": [],
+                "negative_entries": [],
+                "latent_entries": [],
+                "output_ids": [],
+                "load_image_ids": [],
+                "samplers": [],
+                "loras": [],
+                "load_model": [],
+                "load_clip": [],
+                "load_vae": [],
+                "include_loaders": False,
+                "extra_lines": [],
+            }
+
+        profiles: List[Dict[str, Any]] = []
+        current: Dict[str, Any] | None = None
+        allowed_sampler_keys = ("steps", "cfg", "denoise", "sampler_name", "scheduler")
+
+        def _flush() -> None:
+            nonlocal current
+            if current is not None:
+                profiles.append(current)
+                current = None
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            low = line.lower()
+            if low == "=== start ===":
+                _flush()
+                continue
+            if low == "=== end ===":
+                _flush()
+                continue
+
+            sec_match = re.match(r"^\[([^\[\]{}:\"',]+)\]$", line)
+            if sec_match:
+                _flush()
+                current = _new_profile(sec_match.group(1).strip())
+                continue
+
+            if current is None:
+                # Ignore stray lines before the first section.
+                continue
+
+            # Detect commented loader lines vs arbitrary comments.
+            is_commented = line.startswith("#") or line.startswith(";")
+            check_line = line.lstrip("#;").strip() if is_commented else line
+            if "=" not in check_line:
+                current["extra_lines"].append(line)
+                continue
+
+            raw_k, raw_v = check_line.split("=", 1)
+            norm_k = raw_k.strip().lower().replace("-", "_")
+            val = raw_v.strip()
+
+            if is_commented:
+                if norm_k in ("load_model", "load_clip", "load_vae"):
+                    if val and ":" in val:
+                        nid, _, spec = val.partition(":")
+                        nid = nid.strip()
+                        spec = spec.strip()
+                        if norm_k == "load_model":
+                            current["load_model"].append({"node_id": nid, "value": spec})
+                        elif norm_k == "load_clip":
+                            current["load_clip"].append({"node_id": nid, "values": [x.strip() for x in spec.split("|") if x.strip()]})
+                        else:
+                            current["load_vae"].append({"node_id": nid, "value": spec})
+                else:
+                    current["extra_lines"].append(line)
+                continue
+
+            if norm_k in ("desc", "description"):
+                current["desc"] = val
+            elif norm_k in ("workflow_path", "path"):
+                current["workflow_path"] = val.strip().strip('"').strip("'")
+            elif norm_k in ("positive_node_id_and_key", "positive_node", "positive"):
+                current["positive_entries"] = [x.strip() for x in val.split(",") if x.strip()]
+            elif norm_k in ("negative_node_id_and_key", "negative_node", "negative"):
+                current["negative_entries"] = [x.strip() for x in val.split(",") if x.strip()]
+            elif norm_k in ("latent_node_id", "latent_node", "latent"):
+                current["latent_entries"] = [x.strip() for x in val.split(",") if x.strip()]
+            elif norm_k in ("output_node_whitelist", "output_node", "output"):
+                current["output_ids"] = [x.strip() for x in val.split(",") if x.strip()]
+            elif norm_k in ("load_image_node_id", "load_image_node", "load_image"):
+                current["load_image_ids"] = [x.strip() for x in val.split(",") if x.strip()]
+            elif norm_k in ("ksampler_nodes", "ksampler", "ksamplers", "sampler", "samplers"):
+                for item in _split_top_commas(val):
+                    main_part, _, sdesc = item.partition("|")
+                    main_part = main_part.strip()
+                    sdesc = sdesc.strip()
+                    params: Dict[str, str] = {}
+                    m_params = re.search(r"\(([^)]*)\)\s*$", main_part)
+                    if m_params:
+                        for pair in re.split(r"[,;]", m_params.group(1)):
+                            tok = pair.strip()
+                            if "=" in tok:
+                                pk, _, pv = tok.partition("=")
+                                pkn = pk.strip().lower()
+                                if pkn in allowed_sampler_keys and pv.strip():
+                                    params[pkn] = pv.strip()
+                        main_part = main_part[: m_params.start()].strip()
+                    if ":" in main_part:
+                        alias, _, nid = main_part.rpartition(":")
+                        alias = alias.strip() or "main"
+                        nid = nid.strip()
+                    else:
+                        alias = "main"
+                        nid = main_part
+                    if nid:
+                        current["samplers"].append(
+                            {
+                                "alias": alias,
+                                "node_id": nid,
+                                "desc": sdesc,
+                                "params": params,
+                                "defaults": {},
+                                "upstream_models": [],
+                                "enabled": True,
+                            }
+                        )
+            elif norm_k in ("lora", "loras", "lora_node_map"):
+                for chunk in val.split(","):
+                    item = chunk.strip()
+                    if not item:
+                        continue
+                    main_part, _, ldesc = item.partition("|")
+                    main_part = main_part.strip()
+                    ldesc = ldesc.strip()
+                    if ":" in main_part:
+                        route, _, nid = main_part.rpartition(":")
+                        route = route.strip()
+                        nid = nid.strip()
+                        if route and nid:
+                            current["loras"].append(
+                                {
+                                    "route": route,
+                                    "node_id": nid,
+                                    "desc": ldesc,
+                                    "enabled": True,
+                                }
+                            )
+            elif norm_k in ("load_model", "load_clip", "load_vae"):
+                current["include_loaders"] = True
+                if val and ":" in val:
+                    nid, _, spec = val.partition(":")
+                    nid = nid.strip()
+                    spec = spec.strip()
+                    if norm_k == "load_model":
+                        current["load_model"].append({"node_id": nid, "value": spec})
+                    elif norm_k == "load_clip":
+                        current["load_clip"].append({"node_id": nid, "values": [x.strip() for x in spec.split("|") if x.strip()]})
+                    else:
+                        current["load_vae"].append({"node_id": nid, "value": spec})
+            else:
+                current["extra_lines"].append(line)
+
+        _flush()
+        if not profiles:
+            return {"ok": False, "error": "No valid [profile_name] section found."}
+        return {"ok": True, "profiles": profiles}
 
     def save_workflow_profile(self, profile_name: str, block: str) -> Dict[str, Any]:
         import wizard
