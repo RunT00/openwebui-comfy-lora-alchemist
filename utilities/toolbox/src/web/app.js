@@ -1008,6 +1008,11 @@
       );
       return `<span class="hl-punct">(</span>${coloredInner}<span class="hl-punct">)</span>`;
     });
+    // Highlight node_id:key tokens like "818:text_a" or "197:1024x1568"
+    mainHtml = mainHtml.replace(
+      /(^|\s|, )([0-9]+)(:)([A-Za-z_][A-Za-z0-9_]*|[0-9]+x[0-9]+)/g,
+      `$1<span class="hl-param">$2</span><span class="hl-punct">$3</span><span class="hl-route">$4</span>`
+    );
     // Highlight route/alias:node_id tokens like "Krea2/:870" or "main:8"
     mainHtml = mainHtml.replace(
       /(^|\s|, )([^,:()\s]+)(:)([0-9]+(?:\.[A-Za-z0-9_]+|x[0-9]+)?)/g,
@@ -1118,7 +1123,7 @@
       unknown: ["badge-warn", "wizard_role_unknown"],
     };
     items.forEach(({ tuple: [nid, cls, key], role }) => {
-      const entry = `${nid}.${key}`;
+      const entry = `${nid}:${key}`;
       const checked = selectedSet.has(entry) ? "checked" : "";
       const [rCls, rKey] = roleMeta[role] || roleMeta.unknown;
       htmlParts.push(`<label class="node-item">
@@ -1127,7 +1132,7 @@
           <div class="node-item-meta">
             <span class="badge badge-accent">#${esc(nid)}</span>
             <strong>${esc(cls)}</strong>
-            <span class="mono" style="color:var(--text-muted)">.${esc(key)}</span>
+            <span class="mono" style="color:var(--text-muted)">:${esc(key)}</span>
             <span class="badge ${rCls}">${esc(t(rKey))}</span>
           </div>
         </div>
@@ -1487,8 +1492,8 @@
     const c = res.candidates;
     state.wizard.loaded = true;
     state.wizard.candidates = c;
-    state.wizard.posSelected = new Set((c.positive || []).slice(0, 1).map(([nid, , key]) => `${nid}.${key}`));
-    state.wizard.negSelected = new Set((c.negative || []).slice(0, 1).map(([nid, , key]) => `${nid}.${key}`));
+    state.wizard.posSelected = new Set((c.positive || []).slice(0, 1).map(([nid, , key]) => `${nid}:${key}`));
+    state.wizard.negSelected = new Set((c.negative || []).slice(0, 1).map(([nid, , key]) => `${nid}:${key}`));
     state.wizard.posManual = [];
     state.wizard.negManual = [];
     state.wizard.latentSelected = new Set((c.latents || []).slice(0, 1).map((x) => x.node_id));
@@ -1535,8 +1540,8 @@
       desc: state.lang === "zh" ? "默认文生图工作流" : "Default text-to-image workflow",
       workflow_path: res.workflow_path,
       candidates: c,
-      posSelected: new Set((c.positive || []).slice(0, 1).map(([nid, , key]) => `${nid}.${key}`)),
-      negSelected: new Set((c.negative || []).slice(0, 1).map(([nid, , key]) => `${nid}.${key}`)),
+      posSelected: new Set((c.positive || []).slice(0, 1).map(([nid, , key]) => `${nid}:${key}`)),
+      negSelected: new Set((c.negative || []).slice(0, 1).map(([nid, , key]) => `${nid}:${key}`)),
       posManual: [],
       negManual: [],
       latentSelected: new Set((c.latents || []).slice(0, 1).map((x) => x.node_id)),
