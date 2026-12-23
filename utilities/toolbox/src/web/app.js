@@ -29,6 +29,7 @@
       posManual: [],
       negManual: [],
       latentSelected: new Set(),
+      latentPins: {},
       outputSelected: new Set(),
       loadImageSelected: new Set(),
       samplers: [],
@@ -650,7 +651,13 @@
     if (!state.wizard.loaded) return;
     const c = state.wizard.candidates;
     const latentOverride = ($("wizLatentOverride").value || "").trim();
-    const latentId = latentOverride || Array.from(state.wizard.latentSelected).join(", ");
+    const latentId = latentOverride || Array.from(state.wizard.latentSelected).map((nid) => {
+      const pin = state.wizard.latentPins[nid];
+      if (pin && pin.enabled && pin.w && pin.h) {
+        return `${nid}:${pin.w}x${pin.h}`;
+      }
+      return nid;
+    }).join(", ");
     const payload = {
       profile_name: $("wizProfileName").value,
       desc: $("wizDesc").value,
@@ -660,7 +667,12 @@
       latent_id: latentId,
       output_ids: Array.from(state.wizard.outputSelected),
       load_image_ids: Array.from(state.wizard.loadImageSelected),
-      sampler_entries: state.wizard.samplers.filter((s) => s.enabled),
+      sampler_entries: state.wizard.samplers.filter((s) => s.enabled).map((s) => ({
+        node_id: s.node_id,
+        alias: s.alias,
+        desc: s.desc,
+        params: s.params || {},
+      })),
       lora_entries: state.wizard.loras.filter((l) => l.enabled && l.route.trim()),
       load_model: c.load_model || [],
       load_clip: c.load_clip || [],
@@ -752,6 +764,68 @@
     });
   }
 
+  function renderLatentNodeList(items) {
+    const box = $("wizLatentList");
+    if (!items.length) {
+      box.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
+      return;
+    }
+    box.innerHTML = items.map((it) => {
+      const nid = it.node_id;
+      const checked = state.wizard.latentSelected.has(nid) ? "checked" : "";
+      const pin = state.wizard.latentPins[nid] || { enabled: false, w: it.width ? String(it.width) : "", h: it.height ? String(it.height) : "" };
+      const pinControls = pin.enabled
+        ? `<div class="latent-pin-box">
+             <input type="number" min="64" step="8" data-lat-w="${esc(nid)}" value="${esc(pin.w)}" placeholder="W" />
+             <span style="color:var(--text-dim)">×</span>
+             <input type="number" min="64" step="8" data-lat-h="${esc(nid)}" value="${esc(pin.h)}" placeholder="H" />
+             <button type="button" class="param-chip-btn" data-lat-toggle="${esc(nid)}">${esc(t("wizard_latent_unpin_btn"))}</button>
+           </div>`
+        : `<button type="button" class="param-chip-btn" style="margin-left:auto" data-lat-toggle="${esc(nid)}">${esc(t("wizard_latent_pin_btn"))}</button>`;
+      return `<div class="node-item" style="align-items:center;">
+        <input type="checkbox" data-lat-cb="${esc(nid)}" ${checked} />
+        <div class="node-item-meta" style="flex:1; min-width:0;">
+          <span class="badge badge-accent">#${esc(nid)}</span>
+          <strong>${esc(it.class_type)}</strong>
+          ${(it.width && it.height) ? `<span class="mono" style="color:var(--text-dim); font-size:11px;">(${esc(it.width)}×${esc(it.height)})</span>` : ""}
+        </div>
+        ${pinControls}
+      </div>`;
+    }).join("");
+    box.querySelectorAll("[data-lat-cb]").forEach((cb) => {
+      cb.onchange = () => {
+        if (cb.checked) state.wizard.latentSelected.add(cb.dataset.latCb);
+        else state.wizard.latentSelected.delete(cb.dataset.latCb);
+        scheduleWizardRender();
+      };
+    });
+    box.querySelectorAll("[data-lat-toggle]").forEach((btn) => {
+      btn.onclick = () => {
+        const nid = btn.dataset.latToggle;
+        const item = items.find((x) => x.node_id === nid) || {};
+        const cur = state.wizard.latentPins[nid] || { enabled: false, w: item.width ? String(item.width) : "", h: item.height ? String(item.height) : "" };
+        state.wizard.latentPins[nid] = { ...cur, enabled: !cur.enabled };
+        if (!cur.enabled) state.wizard.latentSelected.add(nid);
+        renderLatentNodeList(items);
+        scheduleWizardRender();
+      };
+    });
+    box.querySelectorAll("[data-lat-w]").forEach((inp) => {
+      inp.oninput = () => {
+        const nid = inp.dataset.latW;
+        state.wizard.latentPins[nid] = { ...(state.wizard.latentPins[nid] || { enabled: true }), w: inp.value.trim() };
+        scheduleWizardRender();
+      };
+    });
+    box.querySelectorAll("[data-lat-h]").forEach((inp) => {
+      inp.oninput = () => {
+        const nid = inp.dataset.latH;
+        state.wizard.latentPins[nid] = { ...(state.wizard.latentPins[nid] || { enabled: true }), h: inp.value.trim() };
+        scheduleWizardRender();
+      };
+    });
+  }
+
   function renderWizardLists() {
     const c = state.wizard.candidates;
     if (!c) return;
@@ -765,16 +839,38 @@
     ];
     renderPromptList("wizPosList", posPool, state.wizard.posSelected, state.wizard.posManual);
     renderPromptList("wizNegList", negPool, state.wizard.negSelected, state.wizard.negManual);
-    renderSimpleNodeList("wizLatentList", c.latents || [], state.wizard.latentSelected);
+    renderLatentNodeList(c.latents || []);
     renderSimpleNodeList("wizOutputList", c.outputs || [], state.wizard.outputSelected);
     renderSimpleNodeList("wizLoadImageList", c.load_images || [], state.wizard.loadImageSelected);
 
+    const SAMPLER_KEYS = ["steps", "cfg", "denoise", "sampler_name", "scheduler"];
     const sampBox = $("wizSamplerList");
     if (!state.wizard.samplers.length) {
       sampBox.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
     } else {
-      sampBox.innerHTML = state.wizard.samplers.map((s, i) => `
-        <div class="node-item">
+      sampBox.innerHTML = state.wizard.samplers.map((s, i) => {
+        const params = s.params || {};
+        const defs = s.defaults || {};
+        const activeKeys = SAMPLER_KEYS.filter((k) => k in params);
+        const unusedKeys = SAMPLER_KEYS.filter((k) => !(k in params));
+        const activeHtml = activeKeys.length
+          ? `<div class="param-edit-grid">${activeKeys.map((k) => `
+              <div class="param-edit-item">
+                <label>${esc(k)}=</label>
+                <input data-samp-p="${i}:${esc(k)}" value="${esc(params[k])}" placeholder="${esc(defs[k] ?? "")}" />
+                <button type="button" class="param-rm-btn" data-samp-prm="${i}:${esc(k)}" title="Remove">×</button>
+              </div>`).join("")}</div>`
+          : "";
+        const unusedHtml = unusedKeys.length
+          ? `<div class="param-placeholder-row">
+              ${!activeKeys.length ? `<span class="field-hint">${esc(t("wizard_sampler_add_param"))}:</span>` : ""}
+              ${unusedKeys.map((k) => {
+                const hint = defs[k] !== undefined && defs[k] !== "" ? ` (${defs[k]})` : "";
+                return `<button type="button" class="param-chip-btn" data-samp-padd="${i}:${esc(k)}">+ ${esc(k)}${esc(hint)}</button>`;
+              }).join("")}
+            </div>`
+          : "";
+        return `<div class="node-item">
           <input type="checkbox" data-samp-en="${i}" ${s.enabled ? "checked" : ""} />
           <div class="node-item-body">
             <div class="node-item-meta">
@@ -785,8 +881,11 @@
               <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
               <input class="input" data-samp-desc="${i}" value="${esc(s.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
             </div>
+            ${activeHtml}
+            ${unusedHtml}
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
       sampBox.querySelectorAll("[data-samp-en]").forEach((cb) => {
         cb.onchange = () => { state.wizard.samplers[cb.dataset.sampEn].enabled = cb.checked; scheduleWizardRender(); };
       });
@@ -795,6 +894,34 @@
       });
       sampBox.querySelectorAll("[data-samp-desc]").forEach((inp) => {
         inp.oninput = () => { state.wizard.samplers[inp.dataset.sampDesc].desc = inp.value; scheduleWizardRender(); };
+      });
+      sampBox.querySelectorAll("[data-samp-padd]").forEach((btn) => {
+        btn.onclick = () => {
+          const [idx, key] = btn.dataset.sampPadd.split(":");
+          const s = state.wizard.samplers[Number(idx)];
+          if (!s.params) s.params = {};
+          s.params[key] = s.defaults && s.defaults[key] !== undefined ? String(s.defaults[key]) : "";
+          renderWizardLists();
+          scheduleWizardRender();
+        };
+      });
+      sampBox.querySelectorAll("[data-samp-prm]").forEach((btn) => {
+        btn.onclick = () => {
+          const [idx, key] = btn.dataset.sampPrm.split(":");
+          const s = state.wizard.samplers[Number(idx)];
+          if (s.params) delete s.params[key];
+          renderWizardLists();
+          scheduleWizardRender();
+        };
+      });
+      sampBox.querySelectorAll("[data-samp-p]").forEach((inp) => {
+        inp.oninput = () => {
+          const [idx, key] = inp.dataset.sampP.split(":");
+          const s = state.wizard.samplers[Number(idx)];
+          if (!s.params) s.params = {};
+          s.params[key] = inp.value.trim();
+          scheduleWizardRender();
+        };
       });
     }
 
@@ -859,6 +986,7 @@
     state.wizard.posManual = [];
     state.wizard.negManual = [];
     state.wizard.latentSelected = new Set((c.latents || []).slice(0, 1).map((x) => x.node_id));
+    state.wizard.latentPins = {};
     state.wizard.outputSelected = new Set((c.outputs || []).slice(0, 1).map((x) => x.node_id));
     state.wizard.loadImageSelected = new Set();
     state.wizard.samplers = (c.samplers || []).map((s, i) => ({
@@ -866,6 +994,8 @@
       class_type: s.class_type,
       alias: (c.samplers.length === 1) ? "main" : `stage${i + 1}`,
       desc: "",
+      defaults: s.defaults || {},
+      params: {},
       enabled: true,
     }));
 

@@ -909,6 +909,24 @@ class ToolboxAPI:
             return {"ok": False, "code": "empty_wf", "error": "No valid ComfyUI API nodes found."}
 
         candidates = wizard.scan_workflow(data)
+        # Enrich samplers and latents with their current JSON values for UI placeholders.
+        if isinstance(data, dict):
+            for s in candidates.get("samplers") or []:
+                node = data.get(str(s.get("node_id")))
+                inp = node.get("inputs") if isinstance(node, dict) and isinstance(node.get("inputs"), dict) else {}
+                defaults: Dict[str, Any] = {}
+                for pk in ("steps", "cfg", "denoise", "sampler_name", "scheduler"):
+                    val = inp.get(pk)
+                    if isinstance(val, (int, float, str)) and not isinstance(val, bool) and str(val).strip():
+                        defaults[pk] = val
+                s["defaults"] = defaults
+            for lt in candidates.get("latents") or []:
+                node = data.get(str(lt.get("node_id")))
+                inp = node.get("inputs") if isinstance(node, dict) and isinstance(node.get("inputs"), dict) else {}
+                for lk in ("width", "height"):
+                    val = inp.get(lk)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        lt[lk] = int(val)
         stem = wf_path.stem if wf_path is not None else Path(display_name).stem
         profile_name = wizard.sanitize_profile_name(stem or "MyWorkflow")
         if wf_path is not None:
@@ -977,11 +995,24 @@ class ToolboxAPI:
         latent_id = str(payload.get("latent_id") or "").strip()
         output_ids = [str(x).strip() for x in (payload.get("output_ids") or []) if str(x).strip()]
         load_image_ids = [str(x).strip() for x in (payload.get("load_image_ids") or []) if str(x).strip()]
-        sampler_entries = [
-            (str(s.get("alias") or "main").strip(), str(s.get("node_id") or "").strip(), str(s.get("desc") or "").strip())
-            for s in (payload.get("sampler_entries") or [])
-            if isinstance(s, dict) and str(s.get("node_id") or "").strip()
-        ]
+        allowed_sampler_keys = ("steps", "cfg", "denoise", "sampler_name", "scheduler")
+        sampler_entries = []
+        for s in payload.get("sampler_entries") or []:
+            if not isinstance(s, dict):
+                continue
+            nid = str(s.get("node_id") or "").strip()
+            if not nid:
+                continue
+            alias = str(s.get("alias") or "main").strip() or "main"
+            sdesc = str(s.get("desc") or "").strip()
+            raw_params = s.get("params") if isinstance(s.get("params"), dict) else {}
+            kv_pairs = []
+            for pk in allowed_sampler_keys:
+                pv = str(raw_params.get(pk) or "").strip()
+                if pv:
+                    kv_pairs.append(f"{pk}={pv}")
+            nid_with_params = f"{nid} ({', '.join(kv_pairs)})" if kv_pairs else nid
+            sampler_entries.append((alias, nid_with_params, sdesc))
         lora_entries = [
             (str(l.get("route") or "").strip(), str(l.get("node_id") or "").strip(), str(l.get("desc") or "").strip())
             for l in (payload.get("lora_entries") or [])
