@@ -18,11 +18,14 @@ jobs:
         shell: pwsh
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
+      - name: Checkout repository (supports SHA-256 Git repos)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repoUrl = "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git"
+          git clone --depth 1 --branch "$env:GITHUB_REF_NAME" $repoUrl .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git log --oneline -n 1
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
