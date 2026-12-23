@@ -188,19 +188,32 @@
   // ------------------------------------------------------------------
   // Render helpers
   // ------------------------------------------------------------------
+  function setStatusTone(el, tone) {
+    if (!el) return;
+    el.classList.remove("status-ok", "status-warn", "status-err");
+    if (tone === "ok" || tone === "warn" || tone === "err") {
+      el.classList.add(`status-${tone}`);
+    }
+  }
+
   function renderSidebarPills() {
     const hasLlm = Boolean((state.config.LLM_URL || "").trim());
     const hasKey = Boolean((state.config.CIVITAI_API_KEY || "").trim());
     $("pillLlm").classList.toggle("ok", hasLlm);
+    $("pillLlm").classList.toggle("warn", !hasLlm);
     $("pillLlmText").textContent = hasLlm ? t("nav_status_llm_ok") : t("nav_status_llm_off");
     $("pillKey").classList.toggle("ok", hasKey);
+    $("pillKey").classList.toggle("warn", !hasKey);
     $("pillKeyText").textContent = hasKey ? t("nav_status_key_ok") : t("nav_status_key_off");
   }
 
-  function badgeHtml(ok, okText, badText) {
-    return ok
-      ? `<span class="badge badge-ok">${esc(okText)}</span>`
-      : `<span class="badge badge-warn">${esc(badText)}</span>`;
+  function syncBadgeHtml(dirOk, catalogExists, synced) {
+    if (!dirOk || !catalogExists) {
+      return `<span class="badge badge-warn">${esc(t("lora_status_unknown"))}</span>`;
+    }
+    return synced
+      ? `<span class="badge badge-ok">${esc(t("lora_synced"))}</span>`
+      : `<span class="badge badge-err">${esc(t("lora_unsynced"))}</span>`;
   }
 
   function renderChips(container, mapObj) {
@@ -220,8 +233,8 @@
     $("loraDirBanner").classList.toggle("hidden", Boolean(s.dir_ok));
     $("loraKpiCount").textContent = s.catalog_count ?? 0;
     $("loraKpiUpdated").textContent = s.catalog_updated || "—";
-    $("loraKpiMirror").innerHTML = badgeHtml(s.mirror_synced, t("lora_synced"), t("lora_unsynced"));
-    $("loraKpiCats").innerHTML = badgeHtml(s.categories_synced, t("lora_synced"), t("lora_unsynced"));
+    $("loraKpiMirror").innerHTML = syncBadgeHtml(s.dir_ok, s.catalog_exists, s.mirror_synced);
+    $("loraKpiCats").innerHTML = syncBadgeHtml(s.dir_ok, s.catalog_exists, s.categories_synced);
     $("loraKpiRollback").innerHTML = s.has_manifest
       ? `<span class="badge badge-info">${esc(t("lora_available"))}</span>`
       : `<span class="badge badge-muted">${esc(t("lora_none"))}</span>`;
@@ -234,7 +247,7 @@
     $("modelDirBanner").classList.toggle("hidden", Boolean(s.dir_ok));
     $("modelKpiCount").textContent = s.catalog_count ?? 0;
     $("modelKpiUpdated").textContent = s.catalog_updated || "—";
-    $("modelKpiMirror").innerHTML = badgeHtml(s.mirror_synced, t("lora_synced"), t("lora_unsynced"));
+    $("modelKpiMirror").innerHTML = syncBadgeHtml(s.dir_ok, s.catalog_exists, s.mirror_synced);
     $("modelKpiBases").textContent = Object.keys(s.base_counts || {}).length;
     $("modelKpiRollback").innerHTML = s.has_manifest
       ? `<span class="badge badge-info">${esc(t("lora_available"))}</span>`
@@ -402,6 +415,7 @@
     if (!box || !meta) return;
     if (!data) {
       meta.textContent = "";
+      setStatusTone(meta, null);
       box.innerHTML = `<div class="empty-state">${esc(t("common_tree_empty"))}</div>`;
       return;
     }
@@ -412,6 +426,9 @@
       indexed: s.indexed ?? 0,
       size: formatBytes(s.total_bytes || 0),
     }) + (s.truncated ? t("common_tree_truncated") : "");
+    if ((s.files ?? 0) === 0) setStatusTone(meta, "warn");
+    else if ((s.indexed ?? 0) >= (s.files ?? 0)) setStatusTone(meta, "ok");
+    else setStatusTone(meta, "warn");
 
     const searchEl = $(kind === "lora" ? "loraTreeSearchInput" : "modelTreeSearchInput");
     const q = (searchEl?.value || "").trim().toLowerCase();
@@ -493,8 +510,9 @@
     stopBtn.disabled = stopping;
     stopBtn.textContent = stopping ? t("common_stopping") : t("common_stop");
     if (running) {
-      badge.classList.remove("hidden");
-      badge.textContent = `${t("common_running")}${elapsed != null ? ` · ${elapsed}s` : ""}`;
+      badge.classList.remove("hidden", "badge-info", "badge-warn");
+      badge.classList.add(stopping ? "badge-warn" : "badge-info");
+      badge.textContent = `${stopping ? t("common_stopping") : t("common_running")}${elapsed != null ? ` · ${elapsed}s` : ""}`;
     } else {
       badge.classList.add("hidden");
     }
@@ -1098,10 +1116,12 @@
       const scanRes = await api().scan_lora_routes(loraDir);
       if (scanRes.ok) {
         state.wizard.loraRoutes = { folders: scanRes.folders, base_models: scanRes.base_models };
-        $("wizLoraScanMeta").textContent = t("wizard_lora_scan_ok", {
+        const metaEl = $("wizLoraScanMeta");
+        metaEl.textContent = t("wizard_lora_scan_ok", {
           folders: scanRes.folders.length,
           bases: scanRes.base_models.length,
         });
+        setStatusTone(metaEl, (scanRes.folders.length || scanRes.base_models.length) ? "ok" : "warn");
         updateLoraRouteSuggestions();
       }
     }
@@ -1444,15 +1464,22 @@
     };
     $("wizScanLoraBtn").onclick = async () => {
       const dir = ($("wizLoraDir").value || "").trim();
+      const metaEl = $("wizLoraScanMeta");
       const res = await api().scan_lora_routes(dir);
-      if (!res.ok) return toast(res.error || "Failed", "err");
+      if (!res.ok) {
+        metaEl.textContent = res.error || "Failed";
+        setStatusTone(metaEl, "err");
+        return toast(res.error || "Failed", "err");
+      }
       state.wizard.loraRoutes = { folders: res.folders, base_models: res.base_models };
       const msg = t("wizard_lora_scan_ok", {
         folders: res.folders.length,
         bases: res.base_models.length,
       });
-      $("wizLoraScanMeta").textContent = msg;
-      toast(msg, "ok");
+      metaEl.textContent = msg;
+      const hasRoutes = Boolean(res.folders.length || res.base_models.length);
+      setStatusTone(metaEl, hasRoutes ? "ok" : "warn");
+      toast(msg, hasRoutes ? "ok" : "warn");
       updateLoraRouteSuggestions();
       state.wizard.loras.forEach((l) => {
         if (!l.route) {
@@ -1532,12 +1559,15 @@
       const statusEl = $("cfgLlmTestStatus");
       const modelsRow = $("cfgLlmModelsRow");
       statusEl.textContent = t("settings_llm_testing");
+      setStatusTone(statusEl, "warn");
       modelsRow.style.display = "none";
       const res = await api().test_llm_connection(url);
       if (res.ok) {
+        const httpOk = res.status >= 200 && res.status < 300;
         const msg = t("settings_llm_ok", { status: res.status });
         statusEl.textContent = msg;
-        toast(msg, "ok");
+        setStatusTone(statusEl, httpOk ? "ok" : "warn");
+        toast(msg, httpOk ? "ok" : "warn");
         if (res.models && res.models.length) {
           modelsRow.style.display = "flex";
           modelsRow.innerHTML = `<span class="field-hint" style="width:100%">${esc(t("settings_llm_models_tip"))}</span>` +
@@ -1552,6 +1582,7 @@
       } else {
         const msg = t("settings_llm_fail", { err: res.error || "Unknown" });
         statusEl.textContent = msg;
+        setStatusTone(statusEl, "err");
         toast(msg, "err");
       }
     };

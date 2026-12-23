@@ -238,6 +238,24 @@ html, body {
   background: var(--ok);
 }
 
+.mini-pill.ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.mini-pill.warn .dot {
+  background: var(--warn);
+}
+
+.mini-pill.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.status-ok { color: var(--ok) !important; font-weight: 600; }
+.status-warn { color: var(--warn) !important; font-weight: 600; }
+.status-err { color: #f87171 !important; font-weight: 600; }
+
 .footer-controls {
   display: flex;
   align-items: center;
