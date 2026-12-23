@@ -154,6 +154,12 @@
     if (persist) {
       api().save_prefs({ last_tab: tabName }).catch(() => {});
     }
+    if ((tabName === "lora" || tabName === "model") && !state.trees[tabName]) {
+      const panel = $(`panel-${tabName}-tree`);
+      if (panel && panel.classList.contains("active")) {
+        loadTree(tabName);
+      }
+    }
   }
 
   function switchSubtab(target) {
@@ -919,11 +925,13 @@
         const upModels = s.upstream_models || [];
         let upHtml = "";
         if (upModels.length === 1) {
-          const shortName = upModels[0].split("/").pop();
-          upHtml = `<span class="badge badge-info" title="${esc(upModels[0])}">${esc(shortName)}</span>`;
+          const fullNorm = upModels[0].replaceAll("\\", "/");
+          const shortName = fullNorm.split("/").pop();
+          upHtml = `<span class="badge badge-info" title="${esc(fullNorm)}">${esc(t("wizard_lora_upstream"))}: ${esc(shortName)}</span>`;
         } else if (upModels.length > 1) {
-          const shortNames = upModels.map((m) => m.split("/").pop()).join(" / ");
-          upHtml = `<span class="badge badge-warn" title="${esc(upModels.join("\n"))}">${esc(t("wizard_sampler_multi_model"))}: ${esc(shortNames)}</span>`;
+          const normList = upModels.map((m) => m.replaceAll("\\", "/"));
+          const shortNames = normList.map((m) => m.split("/").pop()).join(" / ");
+          upHtml = `<span class="badge badge-warn" title="${esc(normList.join("\n"))}">${esc(t("wizard_sampler_multi_model"))}: ${esc(shortNames)}</span>`;
         }
         return `<div class="node-item">
           <input type="checkbox" data-samp-en="${i}" ${s.enabled ? "checked" : ""} />
@@ -986,7 +994,11 @@
       loraBox.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
     } else {
       loraBox.innerHTML = state.wizard.loras.map((l, i) => {
-        const up = l.upstream_model ? `<span class="badge badge-info">${esc(t("wizard_lora_upstream"))}: ${esc(l.upstream_model)}</span>` : "";
+        const upNorm = String(l.upstream_model || "").replaceAll("\\", "/");
+        const upShort = upNorm ? upNorm.split("/").pop() : "";
+        const up = upShort
+          ? `<span class="badge badge-info" title="${esc(upNorm)}">${esc(t("wizard_lora_upstream"))}: ${esc(upShort)}</span>`
+          : "";
         const cur = l.lora_folder ? `<span class="badge badge-muted">${esc(t("wizard_lora_current"))}: ${esc(l.lora_folder)}</span>` : "";
         const matched = l.upstream_model && l.route && routeMatchesUpstream(l.upstream_model, l.route)
           ? `<span class="badge badge-ok">${esc(t("wizard_lora_recommended"))}</span>` : "";
