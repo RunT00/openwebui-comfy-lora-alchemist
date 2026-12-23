@@ -5,7 +5,7 @@
 - **LoRA 整理助手**：生成/更新索引（带实时进度条）、查看镜像同步状态（`.pairing_catalog.json` / `.categories.json`）、浏览「LoRA 目录」树（点击分布标签保持目录结构筛选；点击任意文件查看详情卡片/触发词并定位到资源管理器）、归类预览、确认执行移动、一键撤销，以及安全停止断点续跑。
 - **底模整理助手**：计算 SHA-256 / 语义 Hash（带实时进度条）、反查 Civitai、可选启用本地 LLM、快速/全量完整性校验、浏览「底模目录」树（支持标签筛选与详情弹窗）、按底模归档预览与执行、一键撤销。
 - **工作流向导**：支持直接拖拽/浏览导入 ComfyUI `Export (API)` 工作流 JSON（应用内拦截解析），**也支持直接粘贴已有的 `WORKFLOW_PROFILES` Valve 文本（单档/多档）**并无损保留高级字段与注释行；支持多配置档标签切换（新建/复制/删除）、带彩色标签的节点编辑、Latent 固定宽高、KSampler 参数覆盖、自动扫描 `LORA_DIR` 路由、右侧切换「当前 / 全部」实时预览并一键复制全部或保存。
-- **全局设置**：统一管理共享配置（`config/shared_config.local.json`，带未保存更改提醒）、LLM 接口测试与模型快速选择、Civitai Key，以及共享自定义底模库（`config/base_models.local.json`）；后台有任务运行时关闭窗口会弹出防误关确认。
+- **全局设置**：统一管理共享配置（`config/shared_config.local.json`，带字段级未保存标记与撤销更改）、LLM 接口测试与模型快速选择、Civitai Key、共享自定义底模库（`config/base_models.local.json`），以及**导出 / 导入配置备份**（可选不含 API 密钥，零污染 `AppData`）；后台有任务运行时关闭窗口会弹出防误关确认。
 
 ## 下载使用（Windows 推荐）
 

@@ -2322,6 +2322,35 @@
         toast(res.error || "Save failed", "err");
       }
     };
+    $("cfgExportBtn").onclick = async () => {
+      const includeKey = Boolean($("cfgExportKeyChk").checked);
+      const res = await api().export_config_bundle(includeKey);
+      if (res && res.ok) {
+        toast(t("settings_exported_toast", { path: res.path }), "ok");
+      } else if (res && !res.cancelled) {
+        toast(res.error || "Export failed", "err");
+      }
+    };
+    $("cfgImportBtn").onclick = async () => {
+      const res = await api().import_config_bundle("");
+      if (res && res.ok) {
+        state.config = res.config || {};
+        state.prefs = res.prefs || state.prefs;
+        state.lang = state.prefs.ui_lang || state.lang;
+        state.theme = state.prefs.ui_theme || state.theme;
+        state.loraStatus = res.lora_status || {};
+        state.modelStatus = res.model_status || {};
+        state.baseModels = res.base_models || state.baseModels;
+        state.trees.lora = null;
+        state.trees.model = null;
+        applyTheme();
+        populateSettings();
+        applyI18n();
+        toast(t("settings_imported_toast"), "ok");
+      } else if (res && !res.cancelled) {
+        toast(t("settings_import_fail_toast", { err: res.error || "Unknown" }), "err");
+      }
+    };
     $("bmAddBtn").onclick = async () => {
       const name = ($("bmNameInput").value || "").trim();
       const aliases = ($("bmAliasesInput").value || "").trim();

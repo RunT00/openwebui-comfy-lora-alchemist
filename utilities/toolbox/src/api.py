@@ -311,6 +311,131 @@ class ToolboxAPI:
     def has_running_tasks(self) -> bool:
         return self._runner.has_running_tasks()
 
+    def export_config_bundle(self, include_api_key: bool = False) -> Dict[str, Any]:
+        """Export shared config, UI preferences, and custom base models to a portable JSON file."""
+        if self._window is None:
+            return {"ok": False, "cancelled": True}
+        import webview
+
+        file_types = ("JSON Files (*.json)", "All Files (*.*)")
+        try:
+            result = self._window.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename="alchemist_toolbox_config.json",
+                file_types=file_types,
+            )
+        except TypeError:
+            result = self._window.create_file_dialog(
+                webview.FileDialog.SAVE,
+                save_filename="alchemist_toolbox_config.json",
+                file_types=file_types,
+            )
+        if not result:
+            return {"ok": False, "cancelled": True}
+        out_path = Path(result[0] if isinstance(result, (list, tuple)) else str(result))
+        if not out_path.suffix:
+            out_path = out_path.with_suffix(".json")
+
+        cfg = self._load_config_raw()
+        if not include_api_key:
+            cfg.pop("CIVITAI_API_KEY", None)
+        prefs = self._load_prefs_raw()
+        bm_local = _read_json_dict(self._paths.local_base_models_file)
+        custom_bm = bm_local.get("custom_base_models") if isinstance(bm_local.get("custom_base_models"), list) else []
+
+        bundle = {
+            "format": "alchemist_toolbox_config",
+            "version": 1,
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
+            "includes_api_key": bool(include_api_key and cfg.get("CIVITAI_API_KEY")),
+            "config": cfg,
+            "prefs": prefs,
+            "custom_base_models": custom_bm,
+        }
+        try:
+            _write_json_atomic(out_path, bundle)
+            return {"ok": True, "path": str(out_path), "includes_api_key": bundle["includes_api_key"]}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def import_config_bundle(self, file_path: str = "") -> Dict[str, Any]:
+        """Import a portable config JSON bundle into local config files."""
+        import shared_config
+        import lora_indexer
+        import model_indexer
+
+        target_str = str(file_path or "").strip()
+        if not target_str:
+            picked = self.pick_json_file("")
+            if not picked.get("ok") or not picked.get("path"):
+                return {"ok": False, "cancelled": True}
+            target_str = picked["path"]
+
+        src = Path(target_str)
+        if not src.is_file():
+            return {"ok": False, "error": f"File not found: {src}"}
+        try:
+            raw = json.loads(src.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            return {"ok": False, "error": f"Invalid JSON: {exc}"}
+        if not isinstance(raw, dict):
+            return {"ok": False, "error": "Invalid config file format."}
+
+        # Support both full bundle format and plain shared_config.local.json dict.
+        raw_cfg = raw.get("config") if isinstance(raw.get("config"), dict) else (
+            raw if any(k in raw for k in SUPPORTED_CONFIG_KEYS) else {}
+        )
+        raw_prefs = raw.get("prefs") if isinstance(raw.get("prefs"), dict) else {}
+        raw_bm = raw.get("custom_base_models")
+
+        with self._config_lock:
+            cfg = self._load_config_raw()
+            for k in SUPPORTED_CONFIG_KEYS:
+                if k in raw_cfg:
+                    val = str(raw_cfg[k] or "").strip()
+                    # Do not wipe an existing API key when importing a bundle exported without keys.
+                    if k == "CIVITAI_API_KEY" and not val and not raw.get("includes_api_key", False):
+                        continue
+                    cfg[k] = val
+            shared_config.save_shared_config(cfg, self._paths.shared_config_file)
+            key = cfg.get("CIVITAI_API_KEY", "")
+            if key:
+                os.environ["CIVITAI_API_KEY"] = key
+            else:
+                os.environ.pop("CIVITAI_API_KEY", None)
+
+            if raw_prefs:
+                prefs = self._load_prefs_raw()
+                for k, default_val in DEFAULT_PREFS.items():
+                    if k in raw_prefs and isinstance(raw_prefs[k], type(default_val)):
+                        prefs[k] = raw_prefs[k]
+                _write_json_atomic(self._paths.prefs_file, prefs)
+            else:
+                prefs = self._load_prefs_raw()
+
+            if isinstance(raw_bm, list):
+                bm_data = _read_json_dict(self._paths.local_base_models_file)
+                bm_data["custom_base_models"] = raw_bm
+                _write_json_atomic(self._paths.local_base_models_file, bm_data)
+                lora_indexer.reload_base_model_config(
+                    override_path=self._paths.lora_workspace / "base_models.json",
+                    local_path=self._paths.local_base_models_file,
+                )
+                model_indexer.reload_base_model_config(
+                    override_path=self._paths.model_workspace / "base_models.json",
+                    local_path=self._paths.local_base_models_file,
+                )
+
+        return {
+            "ok": True,
+            "path": str(src),
+            "config": cfg,
+            "prefs": prefs,
+            "lora_status": self._build_lora_status(cfg.get("LORA_DIR", "")),
+            "model_status": self._build_model_status(cfg.get("MODEL_DIR", "")),
+            "base_models": self._build_base_models_info(),
+        }
+
     def copy_to_clipboard(self, text: str) -> Dict[str, Any]:
         import wizard
 

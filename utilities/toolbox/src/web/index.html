@@ -617,6 +617,21 @@
 
         <div class="card">
           <div class="card-header">
+            <h2 class="card-title" data-i18n="settings_sec_backup"></h2>
+          </div>
+          <p class="field-hint" style="margin-top:0;" data-i18n="settings_backup_desc"></p>
+          <div class="action-bar" style="margin-top:12px;">
+            <button class="btn" id="cfgExportBtn" data-i18n="settings_btn_export"></button>
+            <button class="btn" id="cfgImportBtn" data-i18n="settings_btn_import"></button>
+            <label class="check-label" style="margin-left:8px;">
+              <input type="checkbox" id="cfgExportKeyChk" />
+              <span data-i18n="settings_backup_include_key"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
             <h2 class="card-title" data-i18n="settings_sec_info"></h2>
           </div>
           <div class="info-grid" id="settingsInfoGrid"></div>
