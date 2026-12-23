@@ -540,7 +540,7 @@
           </div>
 
           <div class="field">
-            <label class="field-label" data-i18n="settings_lora_dir"></label>
+            <label class="field-label"><span data-i18n="settings_lora_dir"></span> <span class="field-dirty-tag hidden" data-dirty-tag="LORA_DIR" data-i18n="settings_field_unsaved"></span></label>
             <div class="input-row">
               <input class="input mono" id="cfgLoraDir" />
               <button class="btn" id="cfgPickLoraDir" data-i18n="common_browse"></button>
@@ -549,7 +549,7 @@
           </div>
 
           <div class="field">
-            <label class="field-label" data-i18n="settings_model_dir"></label>
+            <label class="field-label"><span data-i18n="settings_model_dir"></span> <span class="field-dirty-tag hidden" data-dirty-tag="MODEL_DIR" data-i18n="settings_field_unsaved"></span></label>
             <div class="input-row">
               <input class="input mono" id="cfgModelDir" />
               <button class="btn" id="cfgPickModelDir" data-i18n="common_browse"></button>
@@ -559,7 +559,7 @@
 
           <div class="inline-fields">
             <div class="field">
-              <label class="field-label" data-i18n="settings_llm_url"></label>
+              <label class="field-label"><span data-i18n="settings_llm_url"></span> <span class="field-dirty-tag hidden" data-dirty-tag="LLM_URL" data-i18n="settings_field_unsaved"></span></label>
               <div class="input-row">
                 <input class="input mono" id="cfgLlmUrl" placeholder="http://127.0.0.1:11434/v1" />
                 <button class="btn" id="cfgTestLlmBtn" data-i18n="settings_btn_test_llm"></button>
@@ -567,7 +567,7 @@
               <span class="field-hint" id="cfgLlmTestStatus"></span>
             </div>
             <div class="field">
-              <label class="field-label" data-i18n="settings_llm_model"></label>
+              <label class="field-label"><span data-i18n="settings_llm_model"></span> <span class="field-dirty-tag hidden" data-dirty-tag="LLM_MODEL" data-i18n="settings_field_unsaved"></span></label>
               <input class="input mono" id="cfgLlmModel" placeholder="qwen4-35b-a3b" />
             </div>
           </div>
@@ -575,7 +575,7 @@
           <div class="chip-row" id="cfgLlmModelsRow" style="margin-bottom:13px; display:none;"></div>
 
           <div class="field">
-            <label class="field-label" data-i18n="settings_civitai_key"></label>
+            <label class="field-label"><span data-i18n="settings_civitai_key"></span> <span class="field-dirty-tag hidden" data-dirty-tag="CIVITAI_API_KEY" data-i18n="settings_field_unsaved"></span></label>
             <div class="input-row">
               <input class="input mono" type="password" id="cfgCivitaiKey" data-i18n-ph="settings_civitai_ph" />
               <button class="btn" id="cfgToggleKeyBtn" data-i18n="settings_show_key"></button>
@@ -585,7 +585,8 @@
 
           <div class="action-bar" style="margin-top:16px;">
             <button class="btn btn-primary" id="cfgSaveBtn" data-i18n="settings_btn_save"></button>
-            <span class="badge badge-warn hidden" id="cfgUnsavedBadge" data-i18n="settings_unsaved_badge"></span>
+            <button class="btn hidden" id="cfgRevertBtn" data-i18n="settings_btn_revert"></button>
+            <span class="badge badge-warn hidden" id="cfgUnsavedBadge"></span>
           </div>
         </div>
 

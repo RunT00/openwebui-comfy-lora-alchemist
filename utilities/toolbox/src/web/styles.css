@@ -398,6 +398,28 @@ html, body {
   box-shadow: 0 0 0 2px var(--warn), 0 4px 14px rgba(245, 158, 11, 0.35) !important;
 }
 
+.field-dirty-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 7px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--warn-soft);
+  color: var(--warn);
+  vertical-align: middle;
+}
+
+.field-dirty-tag.hidden {
+  display: none;
+}
+
+.input-dirty {
+  border-color: var(--warn) !important;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.14);
+}
+
 /* Multi-Profile Bar */
 .profile-bar {
   display: flex;

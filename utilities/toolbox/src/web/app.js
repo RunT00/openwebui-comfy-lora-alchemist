@@ -144,6 +144,7 @@
     renderTree("model");
     renderBaseModels();
     renderInfoGrid();
+    refreshSettingsDirtyState();
     renderLogs("lora");
     renderLogs("model");
     if (state.wizard.loaded) {
@@ -773,12 +774,36 @@
   // ------------------------------------------------------------------
   // Settings & Base Models
   // ------------------------------------------------------------------
-  function setSettingsDirty(dirty) {
-    state.settingsDirty = Boolean(dirty);
+  const CFG_FIELD_MAP = [
+    ["LORA_DIR", "cfgLoraDir"],
+    ["MODEL_DIR", "cfgModelDir"],
+    ["LLM_URL", "cfgLlmUrl"],
+    ["LLM_MODEL", "cfgLlmModel"],
+    ["CIVITAI_API_KEY", "cfgCivitaiKey"],
+  ];
+
+  function refreshSettingsDirtyState() {
+    let dirtyCount = 0;
+    for (const [key, inputId] of CFG_FIELD_MAP) {
+      const inp = $(inputId);
+      const saved = String(state.config[key] || "").trim();
+      const cur = inp ? inp.value.trim() : "";
+      const isDirty = cur !== saved;
+      if (isDirty) dirtyCount += 1;
+      if (inp) inp.classList.toggle("input-dirty", isDirty);
+      const tag = document.querySelector(`[data-dirty-tag="${key}"]`);
+      if (tag) tag.classList.toggle("hidden", !isDirty);
+    }
+    state.settingsDirty = dirtyCount > 0;
     const badge = $("cfgUnsavedBadge");
     const saveBtn = $("cfgSaveBtn");
-    if (badge) badge.classList.toggle("hidden", !state.settingsDirty);
-    if (saveBtn) saveBtn.classList.toggle("btn-dirty", state.settingsDirty);
+    const revertBtn = $("cfgRevertBtn");
+    if (badge) {
+      badge.classList.toggle("hidden", dirtyCount === 0);
+      if (dirtyCount > 0) badge.textContent = t("settings_unsaved_badge", { n: dirtyCount });
+    }
+    if (saveBtn) saveBtn.classList.toggle("btn-dirty", dirtyCount > 0);
+    if (revertBtn) revertBtn.classList.toggle("hidden", dirtyCount === 0);
   }
 
   function populateSettings() {
@@ -788,7 +813,7 @@
     $("cfgLlmModel").value = state.config.LLM_MODEL || "";
     $("cfgCivitaiKey").value = state.config.CIVITAI_API_KEY || "";
     if (!$("wizLoraDir").value) $("wizLoraDir").value = state.config.LORA_DIR || "";
-    setSettingsDirty(false);
+    refreshSettingsDirtyState();
     renderSidebarPills();
     renderBaseModels();
     renderInfoGrid();
@@ -2210,18 +2235,22 @@
 
     // Settings dirty tracking
     ["cfgLoraDir", "cfgModelDir", "cfgLlmUrl", "cfgLlmModel", "cfgCivitaiKey"].forEach((id) => {
-      $(id).addEventListener("input", () => setSettingsDirty(true));
+      $(id).addEventListener("input", refreshSettingsDirtyState);
     });
+    $("cfgRevertBtn").onclick = () => {
+      populateSettings();
+      toast(t("settings_reverted_toast"), "info");
+    };
 
     // Settings
     $("cfgPickLoraDir").onclick = async () => {
       const res = await api().pick_folder("LoRA Directory", $("cfgLoraDir").value);
-      if (res.ok && res.path) { $("cfgLoraDir").value = res.path; setSettingsDirty(true); }
+      if (res.ok && res.path) { $("cfgLoraDir").value = res.path; refreshSettingsDirtyState(); }
     };
     $("cfgOpenLoraDir").onclick = () => openFolderWithToast($("cfgLoraDir").value);
     $("cfgPickModelDir").onclick = async () => {
       const res = await api().pick_folder("Model Directory", $("cfgModelDir").value);
-      if (res.ok && res.path) { $("cfgModelDir").value = res.path; setSettingsDirty(true); }
+      if (res.ok && res.path) { $("cfgModelDir").value = res.path; refreshSettingsDirtyState(); }
     };
     $("cfgOpenModelDir").onclick = () => openFolderWithToast($("cfgModelDir").value);
     $("cfgToggleKeyBtn").onclick = () => {
@@ -2231,7 +2260,7 @@
     };
     $("cfgClearKeyBtn").onclick = () => {
       $("cfgCivitaiKey").value = "";
-      setSettingsDirty(true);
+      refreshSettingsDirtyState();
       toast(t("toast_key_cleared_hint"), "info");
     };
     $("cfgTestLlmBtn").onclick = async () => {
@@ -2255,7 +2284,7 @@
           modelsRow.querySelectorAll("[data-pick-model]").forEach((b) => {
             b.onclick = () => {
               $("cfgLlmModel").value = b.dataset.pickModel;
-              setSettingsDirty(true);
+              refreshSettingsDirtyState();
               toast(t("toast_item_added", { item: b.dataset.pickModel }), "info");
             };
           });
@@ -2282,7 +2311,7 @@
         state.modelStatus = res.model_status;
         state.trees.lora = null;
         state.trees.model = null;
-        setSettingsDirty(false);
+        refreshSettingsDirtyState();
         renderSidebarPills();
         renderLoraStatus();
         renderModelStatus();
