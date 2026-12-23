@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Review generated images for anatomy, cross-limb grafting, disconnected hands, POV contradictions, melting, and prop defects using original-resolution topology tracing.
 required_open_webui_version: 0.4.0
 requirements: requests,Pillow,pydantic
-version: 1.5.0
+version: 1.5.1
 license: MIT
 """
 
@@ -51,11 +51,85 @@ class Tools:
             description="Maximum number of automatic regeneration retries allowed per user turn when inspection fails (0 = inspect only without regenerating; 1 = default).",
         )
 
+    _FALLBACK_TURN_IDLE_SEC = 300
+    _NONE_TURN_IDLE_SEC = 120
+    _MAX_TRACKED_TURNS = 64
+
     def __init__(self):
         self.valves = self.Valves()
-        self._current_turn_key: Optional[tuple] = None
-        self._turn_inspect_count: int = 0
-        self._last_inspect_ts: float = 0.0
+        self._turn_states: Dict[Optional[tuple], Dict[str, Any]] = {}
+
+    @staticmethod
+    def _build_turn_key(
+        __user__: Optional[Dict[str, Any]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[tuple], bool]:
+        """Return (turn_key, has_unique_id) scoped to the active conversation turn."""
+        meta = __metadata__ if isinstance(__metadata__, dict) else {}
+        raw_chat_id = str(__chat_id__ or meta.get("chat_id") or "").strip()
+        chat_id = (
+            raw_chat_id
+            if raw_chat_id and raw_chat_id.lower() not in ("none", "null", "local")
+            else None
+        )
+        raw_message_id = str(__message_id__ or meta.get("message_id") or "").strip()
+        message_id = (
+            raw_message_id
+            if raw_message_id and raw_message_id.lower() not in ("none", "null")
+            else None
+        )
+        user_id = (
+            str(
+                (__user__.get("id") if isinstance(__user__, dict) else None)
+                or meta.get("user_id")
+                or ""
+            ).strip()
+            or None
+        )
+
+        msg_sig = None
+        if __messages__:
+            user_msgs = [
+                m.get("content", "")
+                for m in __messages__
+                if isinstance(m, dict) and m.get("role") == "user"
+            ]
+            if user_msgs:
+                msg_sig = (len(user_msgs), str(user_msgs[-1]))
+
+        if chat_id or message_id:
+            return (user_id, chat_id, message_id, msg_sig), True
+        if msg_sig is not None:
+            return (user_id, None, None, msg_sig), False
+        return None, False
+
+    def _get_turn_state(
+        self, turn_key: Optional[tuple], has_unique_id: bool
+    ) -> Dict[str, Any]:
+        """Fetch or initialize per-turn inspection tracking state with bounded LRU storage."""
+        now = time.time()
+        state = self._turn_states.pop(turn_key, None)
+        should_reset = state is None
+        if state is not None and not has_unique_id:
+            idle_limit = (
+                self._NONE_TURN_IDLE_SEC
+                if turn_key is None
+                else self._FALLBACK_TURN_IDLE_SEC
+            )
+            last_ts = float(state.get("last_inspect_ts") or 0.0)
+            if last_ts > 0.0 and now - last_ts > idle_limit:
+                should_reset = True
+
+        if should_reset:
+            state = {"count": 0, "last_inspect_ts": 0.0}
+
+        self._turn_states[turn_key] = state
+        while len(self._turn_states) > self._MAX_TRACKED_TURNS:
+            self._turn_states.pop(next(iter(self._turn_states)))
+        return state
 
     def _normalize_strictness(self) -> str:
         raw = str(getattr(self.valves, "strictness", "balanced") or "").strip().lower()
@@ -277,8 +351,12 @@ class Tools:
         image_path: str,
         criteria: str,
         is_retry: bool = False,
+        __user__: Optional[Dict[str, Any]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Inspect a generated image with backward limb-origin tracing and POV verification for anatomy distortion, cross-limb grafting, disconnected off-frame hands, limb/hand fusion or melting, abnormal blur, and prop/reflection defects.
@@ -321,24 +399,20 @@ class Tools:
             )
 
         # Track inspections per turn to prevent repeated regeneration.
-        turn_key = None
-        if __messages__:
-            user_msgs = [
-                m.get("content", "") for m in __messages__ if m.get("role") == "user"
-            ]
-            if user_msgs:
-                turn_key = (len(user_msgs), str(user_msgs[-1]))
+        turn_key, has_unique_turn_id = self._build_turn_key(
+            __user__=__user__,
+            __messages__=__messages__,
+            __chat_id__=__chat_id__,
+            __message_id__=__message_id__,
+            __metadata__=__metadata__,
+        )
+        turn_state = self._get_turn_state(turn_key, has_unique_turn_id)
 
-        if turn_key != self._current_turn_key or (
-            turn_key is None and time.time() - self._last_inspect_ts > 120
-        ):
-            self._current_turn_key = turn_key
-            self._turn_inspect_count = 0
-
-        self._turn_inspect_count += 1
-        self._last_inspect_ts = time.time()
-        retries_used = max(0, self._turn_inspect_count - 1)
-        retry_limit_reached = self._turn_inspect_count > max_retries
+        turn_state["count"] += 1
+        turn_state["last_inspect_ts"] = time.time()
+        inspect_count = turn_state["count"]
+        retries_used = max(0, inspect_count - 1)
+        retry_limit_reached = inspect_count > max_retries
         retries_remaining = 0 if retry_limit_reached else max(0, max_retries - retries_used)
 
         if __event_emitter__:
@@ -346,7 +420,7 @@ class Tools:
                 {
                     "type": "status",
                     "data": {
-                        "description": f"Running region-by-region visual inspection {self._turn_inspect_count} ({strictness})...",
+                        "description": f"Running region-by-region visual inspection {inspect_count} ({strictness})...",
                         "done": False,
                     },
                 }

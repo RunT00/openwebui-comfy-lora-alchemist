@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.8.0
+version: 2.8.1
 license: MIT
 """
 
@@ -647,16 +647,93 @@ class Tools:
             description="Optional per-user workflow profile key. Leave blank to use the requested or default workflow.",
         )
 
+    _FALLBACK_TURN_IDLE_SEC = 300
+    _NONE_TURN_IDLE_SEC = 120
+    _MAX_TRACKED_TURNS = 64
+
     def __init__(self):
         self.valves = self.Valves()
         self._is_generating: bool = False
-        self._current_turn_key: Optional[tuple] = None
-        self._last_served_sig: Optional[tuple] = None
-        self._turn_gen_count: int = 0
-        self._last_finish_ts: float = 0.0
-        self._consecutive_blocks: int = 0
+        self._turn_states: Dict[Optional[tuple], Dict[str, Any]] = {}
         self._last_generation_snapshot: Optional[Dict[str, Any]] = None
-        self._megapixel_nudged_key: Optional[tuple] = None
+
+    @staticmethod
+    def _build_turn_key(
+        __user__: Optional[Dict[str, Any]] = None,
+        __messages__: Optional[List[Dict[str, Any]]] = None,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[tuple], bool]:
+        """Return (turn_key, has_unique_id) scoped to the active conversation turn."""
+        meta = __metadata__ if isinstance(__metadata__, dict) else {}
+        raw_chat_id = str(__chat_id__ or meta.get("chat_id") or "").strip()
+        chat_id = (
+            raw_chat_id
+            if raw_chat_id and raw_chat_id.lower() not in ("none", "null", "local")
+            else None
+        )
+        raw_message_id = str(__message_id__ or meta.get("message_id") or "").strip()
+        message_id = (
+            raw_message_id
+            if raw_message_id and raw_message_id.lower() not in ("none", "null")
+            else None
+        )
+        user_id = (
+            str(
+                (__user__.get("id") if isinstance(__user__, dict) else None)
+                or meta.get("user_id")
+                or ""
+            ).strip()
+            or None
+        )
+
+        msg_sig = None
+        if __messages__:
+            user_msgs = [
+                m.get("content", "")
+                for m in __messages__
+                if isinstance(m, dict) and m.get("role") == "user"
+            ]
+            if user_msgs:
+                msg_sig = (len(user_msgs), str(user_msgs[-1]))
+
+        if chat_id or message_id:
+            return (user_id, chat_id, message_id, msg_sig), True
+        if msg_sig is not None:
+            return (user_id, None, None, msg_sig), False
+        return None, False
+
+    def _get_turn_state(
+        self, turn_key: Optional[tuple], has_unique_id: bool
+    ) -> Dict[str, Any]:
+        """Fetch or initialize per-turn generation tracking state with bounded LRU storage."""
+        now = time.time()
+        state = self._turn_states.pop(turn_key, None)
+        should_reset = state is None
+        if state is not None and not has_unique_id:
+            idle_limit = (
+                self._NONE_TURN_IDLE_SEC
+                if turn_key is None
+                else self._FALLBACK_TURN_IDLE_SEC
+            )
+            last_ts = float(state.get("last_finish_ts") or 0.0)
+            if last_ts > 0.0 and now - last_ts > idle_limit:
+                should_reset = True
+
+        if should_reset:
+            state = {
+                "last_served_sig": None,
+                "gen_count": 0,
+                "last_finish_ts": 0.0,
+                "consecutive_blocks": 0,
+                "megapixel_nudged_key": None,
+            }
+
+        self._turn_states[turn_key] = state
+        while len(self._turn_states) > self._MAX_TRACKED_TURNS:
+            self._turn_states.pop(next(iter(self._turn_states)))
+        return state
 
     def _http_get_json(self, url: str, timeout: int = 10) -> Dict[str, Any]:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -5653,6 +5730,9 @@ class Tools:
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
         __files__: Optional[List[Dict[str, Any]]] = None,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Step 3: Generate images through ComfyUI using the selected workflow profile, prompt, and LoRAs.
@@ -5696,20 +5776,14 @@ class Tools:
         except ValueError as e:
             return str(e)
 
-        turn_key = None
-        if __messages__:
-            user_msgs = [
-                m.get("content", "") for m in __messages__ if m.get("role") == "user"
-            ]
-            if user_msgs:
-                turn_key = (len(user_msgs), str(user_msgs[-1]))
-
-        if turn_key != self._current_turn_key or (
-            turn_key is None and time.time() - self._last_finish_ts > 120
-        ):
-            self._current_turn_key = turn_key
-            self._turn_gen_count = 0
-            self._megapixel_nudged_key = None
+        turn_key, has_unique_turn_id = self._build_turn_key(
+            __user__=__user__,
+            __messages__=__messages__,
+            __chat_id__=__chat_id__,
+            __message_id__=__message_id__,
+            __metadata__=__metadata__,
+        )
+        turn_state = self._get_turn_state(turn_key, has_unique_turn_id)
 
         loras_sig = json.dumps(selected_loras or [], sort_keys=True, ensure_ascii=False)
         prompt_sig = prompt if verbatim else prompt.strip()
@@ -5731,17 +5805,18 @@ class Tools:
         )
 
         if not allow_regenerate:
-            if req_sig == self._last_served_sig and (
-                turn_key is not None or time.time() - self._last_finish_ts < 20
+            if req_sig == turn_state["last_served_sig"] and (
+                turn_key is not None
+                or time.time() - float(turn_state["last_finish_ts"] or 0.0) < 20
             ):
-                self._consecutive_blocks += 1
+                turn_state["consecutive_blocks"] += 1
                 return (
-                    f"TASK_STATE: 100% COMPLETED (Blocked duplicate attempt #{self._consecutive_blocks}). "
+                    f"TASK_STATE: 100% COMPLETED (Blocked duplicate attempt #{turn_state['consecutive_blocks']}). "
                     "An image with THIS exact prompt and LoRA set has ALREADY been generated in this turn. "
                     "If you still need to generate a DIFFERENT LoRA set or prompt for the user, change selected_loras/prompt; "
                     "otherwise reply briefly in the user's language now with ZERO tool calls."
                 )
-            if self._turn_gen_count >= 5:
+            if turn_state["gen_count"] >= 5:
                 return (
                     "TASK_STATE: LIMIT REACHED. Maximum 5 sequential generations per user message reached. "
                     "Stop calling any tools and reply directly to the user in the user's language."
@@ -5753,8 +5828,8 @@ class Tools:
         ):
             mp_val = live_res_policy.get("megapixel")
             nudge_key = (turn_key, wf_name, mp_val)
-            if nudge_key != self._megapixel_nudged_key:
-                self._megapixel_nudged_key = nudge_key
+            if nudge_key != turn_state["megapixel_nudged_key"]:
+                turn_state["megapixel_nudged_key"] = nudge_key
                 return (
                     f"ACTION_REQUIRED: The active resolution_policy is now mode='megapixel' (~{mp_val} MP, 1024x1024 base). "
                     "No image was queued yet because both width and height were omitted. "
@@ -5762,7 +5837,7 @@ class Tools:
                     f"{self._MEGAPIXEL_RATIO_HINT}"
                 )
 
-        self._consecutive_blocks = 0
+        turn_state["consecutive_blocks"] = 0
         self._is_generating = True
         submitted = False
 
@@ -6931,9 +7006,13 @@ class Tools:
             # 4. Send the images from this call once all serial jobs finish.
             if all_native_files:
                 total_elapsed = int(time.time() - total_start_ts)
-                self._last_served_sig = req_sig
-                self._turn_gen_count += 1
-                self._last_finish_ts = time.time()
+                turn_state["last_served_sig"] = req_sig
+                turn_state["gen_count"] += 1
+                turn_state["last_finish_ts"] = time.time()
+                self._turn_states.pop(turn_key, None)
+                self._turn_states[turn_key] = turn_state
+                while len(self._turn_states) > self._MAX_TRACKED_TURNS:
+                    self._turn_states.pop(next(iter(self._turn_states)))
 
                 # Cache this generation snapshot for a later export_lora_recipe call.
                 primary_seed = used_seeds[0] if used_seeds else last_used_seed
