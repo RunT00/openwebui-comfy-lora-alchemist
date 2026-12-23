@@ -65,15 +65,25 @@
 
   function toast(msg, kind = "info") {
     const box = $("toastContainer");
+    while (box.children.length >= 3) {
+      box.firstElementChild.remove();
+    }
     const el = document.createElement("div");
     el.className = `toast ${kind}`;
     el.textContent = msg;
     box.appendChild(el);
+    const ms = kind === "err" ? 3800 : 2600;
     setTimeout(() => {
       el.style.opacity = "0";
       el.style.transition = "opacity 200ms";
       setTimeout(() => el.remove(), 220);
-    }, 3200);
+    }, ms);
+  }
+
+  async function openFolderWithToast(pathStr) {
+    const res = await api().open_in_explorer(pathStr || "");
+    if (res && res.ok) toast(t("toast_folder_opened"), "info");
+    else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
   }
 
   function confirmDialog(title, body) {
@@ -419,7 +429,7 @@
     });
   }
 
-  async function loadTree(kind) {
+  async function loadTree(kind, showToast = false) {
     const res = await api().get_directory_tree(kind);
     if (!res.ok) {
       state.trees[kind] = null;
@@ -429,6 +439,7 @@
     }
     state.trees[kind] = res;
     renderTree(kind);
+    if (showToast) toast(t("toast_tree_refreshed"), "ok");
   }
 
   function setAllTreeDirs(kind, open) {
@@ -616,7 +627,7 @@
       <div>${openPath ? `<button class="btn btn-sm btn-ghost" data-open-path="${esc(openPath)}">${esc(t("common_open_dir"))}</button>` : ""}</div>
     `).join("");
     $("settingsInfoGrid").querySelectorAll("[data-open-path]").forEach((btn) => {
-      btn.onclick = () => api().open_in_explorer(btn.dataset.openPath);
+      btn.onclick = () => openFolderWithToast(btn.dataset.openPath);
     });
   }
 
@@ -1112,6 +1123,7 @@
     $("wizEditorBody").style.display = "block";
     renderWizardLists();
     await doWizardRender();
+    toast(t("toast_wiz_scanned", { name: res.profile_name }), "ok");
   }
 
   async function scanWizardWorkflow() {
@@ -1234,8 +1246,10 @@
     });
     document.querySelectorAll(".lang-btn").forEach((btn) => {
       btn.onclick = () => {
+        if (state.lang === btn.dataset.lang) return;
         state.lang = btn.dataset.lang;
         applyI18n();
+        toast(t("toast_lang_switched"), "info");
         api().save_prefs({ ui_lang: state.lang }).catch(() => {});
       };
     });
@@ -1246,12 +1260,15 @@
     };
 
     // LoRA actions
-    $("loraOpenDirBtn").onclick = () => api().open_in_explorer(state.config.LORA_DIR || "");
+    $("loraOpenDirBtn").onclick = () => openFolderWithToast(state.config.LORA_DIR || "");
     $("loraRefreshBtn").onclick = async () => {
       const res = await api().refresh_statuses();
       if (res.ok) {
         state.loraStatus = res.lora_status;
         renderLoraStatus();
+        toast(t("toast_refreshed"), "ok");
+      } else {
+        toast(res.error || "Refresh failed", "err");
       }
     };
     $("loraIndexBtn").onclick = async () => {
@@ -1261,6 +1278,7 @@
         reclassify_other: $("loraReclassifyChk").checked,
       });
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("lora_btn_index") }), "info");
       startTaskPolling("lora", res.task_id, "index");
     };
     $("loraPreviewBtn").onclick = async () => {
@@ -1272,6 +1290,13 @@
       state.loraPreview = res.items || [];
       switchSubtab("lora-preview");
       renderLoraPreview();
+      const st = res.stats || {};
+      toast(t("toast_preview_summary", {
+        move: st.move ?? 0,
+        same: st.same ?? 0,
+        conflict: st.conflict ?? 0,
+        missing: st.missing ?? 0,
+      }), (st.conflict || st.missing) ? "warn" : "ok");
     };
     $("loraOrganizeBtn").onclick = async () => {
       const ok = await confirmDialog(t("lora_confirm_org_title"), t("lora_confirm_org_body"));
@@ -1281,6 +1306,7 @@
         $("loraSepNsfwChk").checked
       );
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("lora_btn_organize") }), "info");
       startTaskPolling("lora", res.task_id, "organize");
     };
     $("loraUndoBtn").onclick = async () => {
@@ -1288,14 +1314,19 @@
       if (!ok) return;
       const res = await api().run_lora_undo();
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("lora_btn_undo") }), "info");
       startTaskPolling("lora", res.task_id, "undo");
     };
     $("loraStopBtn").onclick = () => {
-      if (state.tasks.lora.id) api().stop_task(state.tasks.lora.id);
+      if (state.tasks.lora.id) {
+        api().stop_task(state.tasks.lora.id);
+        toast(t("toast_stop_requested"), "warn");
+      }
     };
     $("loraClearLogBtn").onclick = () => {
       state.tasks.lora.lines = [];
       renderLogs("lora");
+      toast(t("toast_log_cleared"), "info");
     };
     $("loraFilterPills").querySelectorAll(".filter-pill").forEach((pill) => {
       pill.onclick = () => {
@@ -1305,18 +1336,21 @@
       };
     });
     $("loraSearchInput").oninput = renderLoraPreview;
-    $("loraTreeRefreshBtn").onclick = () => loadTree("lora");
+    $("loraTreeRefreshBtn").onclick = () => loadTree("lora", true);
     $("loraTreeExpandBtn").onclick = () => setAllTreeDirs("lora", true);
     $("loraTreeCollapseBtn").onclick = () => setAllTreeDirs("lora", false);
     $("loraTreeSearchInput").oninput = () => renderTree("lora");
 
     // Model actions
-    $("modelOpenDirBtn").onclick = () => api().open_in_explorer(state.config.MODEL_DIR || "");
+    $("modelOpenDirBtn").onclick = () => openFolderWithToast(state.config.MODEL_DIR || "");
     $("modelRefreshBtn").onclick = async () => {
       const res = await api().refresh_statuses();
       if (res.ok) {
         state.modelStatus = res.model_status;
         renderModelStatus();
+        toast(t("toast_refreshed"), "ok");
+      } else {
+        toast(res.error || "Refresh failed", "err");
       }
     };
     $("modelIndexBtn").onclick = async () => {
@@ -1328,12 +1362,14 @@
         refresh_civitai: $("modelRefreshCivChk").checked,
       });
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("model_btn_index") }), "info");
       startTaskPolling("model", res.task_id, "index");
     };
     $("modelVerifyBtn").onclick = async () => {
       const mode = document.querySelector('input[name="verifyMode"]:checked')?.value || "fast";
       const res = await api().run_model_verify(mode === "fast");
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("model_btn_verify") }), "info");
       startTaskPolling("model", res.task_id, "verify");
     };
     $("modelPreviewBtn").onclick = async () => {
@@ -1342,12 +1378,20 @@
       state.modelPreview = res.items || [];
       switchSubtab("model-preview");
       renderModelPreview();
+      const st = res.stats || {};
+      toast(t("toast_preview_summary", {
+        move: st.move ?? 0,
+        same: st.same ?? 0,
+        conflict: st.conflict ?? 0,
+        missing: st.missing ?? 0,
+      }), (st.conflict || st.missing) ? "warn" : "ok");
     };
     $("modelOrganizeBtn").onclick = async () => {
       const ok = await confirmDialog(t("model_confirm_org_title"), t("model_confirm_org_body"));
       if (!ok) return;
       const res = await api().run_model_organize($("modelSkipUnknownChk").checked);
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("model_btn_organize") }), "info");
       startTaskPolling("model", res.task_id, "organize");
     };
     $("modelUndoBtn").onclick = async () => {
@@ -1355,14 +1399,19 @@
       if (!ok) return;
       const res = await api().run_model_undo();
       if (!res.ok) return toast(res.error, "err");
+      toast(t("toast_task_started", { action: t("model_btn_undo") }), "info");
       startTaskPolling("model", res.task_id, "undo");
     };
     $("modelStopBtn").onclick = () => {
-      if (state.tasks.model.id) api().stop_task(state.tasks.model.id);
+      if (state.tasks.model.id) {
+        api().stop_task(state.tasks.model.id);
+        toast(t("toast_stop_requested"), "warn");
+      }
     };
     $("modelClearLogBtn").onclick = () => {
       state.tasks.model.lines = [];
       renderLogs("model");
+      toast(t("toast_log_cleared"), "info");
     };
     $("modelFilterPills").querySelectorAll(".filter-pill").forEach((pill) => {
       pill.onclick = () => {
@@ -1372,7 +1421,7 @@
       };
     });
     $("modelSearchInput").oninput = renderModelPreview;
-    $("modelTreeRefreshBtn").onclick = () => loadTree("model");
+    $("modelTreeRefreshBtn").onclick = () => loadTree("model", true);
     $("modelTreeExpandBtn").onclick = () => setAllTreeDirs("model", true);
     $("modelTreeCollapseBtn").onclick = () => setAllTreeDirs("model", false);
     $("modelTreeSearchInput").oninput = () => renderTree("model");
@@ -1398,10 +1447,12 @@
       const res = await api().scan_lora_routes(dir);
       if (!res.ok) return toast(res.error || "Failed", "err");
       state.wizard.loraRoutes = { folders: res.folders, base_models: res.base_models };
-      $("wizLoraScanMeta").textContent = t("wizard_lora_scan_ok", {
+      const msg = t("wizard_lora_scan_ok", {
         folders: res.folders.length,
         bases: res.base_models.length,
       });
+      $("wizLoraScanMeta").textContent = msg;
+      toast(msg, "ok");
       updateLoraRouteSuggestions();
       state.wizard.loras.forEach((l) => {
         if (!l.route) {
@@ -1413,27 +1464,30 @@
     };
     $("wizPosAddBtn").onclick = () => {
       const v = ($("wizPosManual").value || "").trim();
-      if (!v) return;
+      if (!v) return toast(t("toast_input_empty"), "warn");
       state.wizard.posManual.push(v);
       $("wizPosManual").value = "";
       renderWizardLists();
       scheduleWizardRender();
+      toast(t("toast_item_added", { item: v }), "ok");
     };
     $("wizNegAddBtn").onclick = () => {
       const v = ($("wizNegManual").value || "").trim();
-      if (!v) return;
+      if (!v) return toast(t("toast_input_empty"), "warn");
       state.wizard.negManual.push(v);
       $("wizNegManual").value = "";
       renderWizardLists();
       scheduleWizardRender();
+      toast(t("toast_item_added", { item: v }), "ok");
     };
     $("wizLatentAddBtn").onclick = () => {
       const v = ($("wizLatentManual").value || "").trim();
-      if (!v) return;
+      if (!v) return toast(t("toast_input_empty"), "warn");
       state.wizard.latentManual.push(v);
       $("wizLatentManual").value = "";
       renderWizardLists();
       scheduleWizardRender();
+      toast(t("toast_item_added", { item: v }), "ok");
     };
     ["wizProfileName", "wizDesc", "wizContainerPath"].forEach((id) => {
       $(id).oninput = scheduleWizardRender;
@@ -1443,7 +1497,7 @@
       if (!state.wizard.lastBlock) return;
       const res = await api().copy_to_clipboard(state.wizard.lastBlock);
       if (res.ok) toast(t("common_copied"), "ok");
-      else toast("Copy failed", "err");
+      else toast(t("toast_copy_fail"), "err");
     };
     $("wizSaveBtn").onclick = async () => {
       if (!state.wizard.lastBlock) return;
@@ -1451,25 +1505,28 @@
       if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
       else toast(res.error || "Save failed", "err");
     };
-    $("wizOpenWsBtn").onclick = () => api().open_in_explorer(state.paths.wizard_workspace || "");
+    $("wizOpenWsBtn").onclick = () => openFolderWithToast(state.paths.wizard_workspace || "");
 
     // Settings
     $("cfgPickLoraDir").onclick = async () => {
       const res = await api().pick_folder("LoRA Directory", $("cfgLoraDir").value);
       if (res.ok && res.path) $("cfgLoraDir").value = res.path;
     };
-    $("cfgOpenLoraDir").onclick = () => api().open_in_explorer($("cfgLoraDir").value);
+    $("cfgOpenLoraDir").onclick = () => openFolderWithToast($("cfgLoraDir").value);
     $("cfgPickModelDir").onclick = async () => {
       const res = await api().pick_folder("Model Directory", $("cfgModelDir").value);
       if (res.ok && res.path) $("cfgModelDir").value = res.path;
     };
-    $("cfgOpenModelDir").onclick = () => api().open_in_explorer($("cfgModelDir").value);
+    $("cfgOpenModelDir").onclick = () => openFolderWithToast($("cfgModelDir").value);
     $("cfgToggleKeyBtn").onclick = () => {
       state.keyVisible = !state.keyVisible;
       $("cfgCivitaiKey").type = state.keyVisible ? "text" : "password";
       $("cfgToggleKeyBtn").textContent = state.keyVisible ? t("settings_hide_key") : t("settings_show_key");
     };
-    $("cfgClearKeyBtn").onclick = () => { $("cfgCivitaiKey").value = ""; };
+    $("cfgClearKeyBtn").onclick = () => {
+      $("cfgCivitaiKey").value = "";
+      toast(t("toast_key_cleared_hint"), "info");
+    };
     $("cfgTestLlmBtn").onclick = async () => {
       const url = ($("cfgLlmUrl").value || "").trim();
       const statusEl = $("cfgLlmTestStatus");
@@ -1478,17 +1535,24 @@
       modelsRow.style.display = "none";
       const res = await api().test_llm_connection(url);
       if (res.ok) {
-        statusEl.textContent = t("settings_llm_ok", { status: res.status });
+        const msg = t("settings_llm_ok", { status: res.status });
+        statusEl.textContent = msg;
+        toast(msg, "ok");
         if (res.models && res.models.length) {
           modelsRow.style.display = "flex";
           modelsRow.innerHTML = `<span class="field-hint" style="width:100%">${esc(t("settings_llm_models_tip"))}</span>` +
             res.models.map((m) => `<button class="chip" style="cursor:pointer" data-pick-model="${esc(m)}">${esc(m)}</button>`).join("");
           modelsRow.querySelectorAll("[data-pick-model]").forEach((b) => {
-            b.onclick = () => { $("cfgLlmModel").value = b.dataset.pickModel; };
+            b.onclick = () => {
+              $("cfgLlmModel").value = b.dataset.pickModel;
+              toast(t("toast_item_added", { item: b.dataset.pickModel }), "info");
+            };
           });
         }
       } else {
-        statusEl.textContent = t("settings_llm_fail", { err: res.error || "Unknown" });
+        const msg = t("settings_llm_fail", { err: res.error || "Unknown" });
+        statusEl.textContent = msg;
+        toast(msg, "err");
       }
     };
     $("cfgSaveBtn").onclick = async () => {
@@ -1519,7 +1583,7 @@
     $("bmAddBtn").onclick = async () => {
       const name = ($("bmNameInput").value || "").trim();
       const aliases = ($("bmAliasesInput").value || "").trim();
-      if (!name) return;
+      if (!name) return toast(t("toast_input_empty"), "warn");
       const res = await api().add_custom_base_model(name, aliases);
       if (res.ok) {
         state.baseModels = res.base_models;
