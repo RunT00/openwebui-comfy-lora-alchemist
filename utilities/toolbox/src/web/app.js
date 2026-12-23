@@ -17,6 +17,7 @@
     modelPreview: [],
     modelFilter: "all",
     trees: { lora: null, model: null },
+    treeDistFilter: { lora: "", model: "" },
     tasks: {
       lora: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
       model: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
@@ -216,15 +217,36 @@
       : `<span class="badge badge-err">${esc(t("lora_unsynced"))}</span>`;
   }
 
-  function renderChips(container, mapObj) {
+  function renderChips(container, mapObj, kind = null) {
     const entries = Object.entries(mapObj || {});
     if (!entries.length) {
       container.innerHTML = "";
       return false;
     }
+    const activeVal = kind ? (state.treeDistFilter[kind] || "") : "";
+    if (!kind) {
+      container.innerHTML = entries
+        .map(([k, v]) => `<span class="chip">${esc(k)} <strong>${esc(v)}</strong></span>`)
+        .join("");
+      return true;
+    }
     container.innerHTML = entries
-      .map(([k, v]) => `<span class="chip">${esc(k)} <strong>${esc(v)}</strong></span>`)
+      .map(([k, v]) => `<button type="button" class="chip chip-btn ${activeVal === k ? "active" : ""}" data-dist-val="${esc(k)}" title="${esc(t("common_tree_chip_tip"))}">${esc(k)} <strong>${esc(v)}</strong></button>`)
       .join("");
+    container.querySelectorAll("[data-dist-val]").forEach((btn) => {
+      btn.onclick = async () => {
+        const val = btn.dataset.distVal;
+        state.treeDistFilter[kind] = (state.treeDistFilter[kind] === val) ? "" : val;
+        if (kind === "lora") renderLoraStatus();
+        else renderModelStatus();
+        switchSubtab(`${kind}-tree`);
+        if (!state.trees[kind]) {
+          await loadTree(kind);
+        } else {
+          renderTree(kind);
+        }
+      };
+    });
     return true;
   }
 
@@ -238,7 +260,7 @@
     $("loraKpiRollback").innerHTML = s.has_manifest
       ? `<span class="badge badge-info">${esc(t("lora_available"))}</span>`
       : `<span class="badge badge-muted">${esc(t("lora_none"))}</span>`;
-    const hasDist = renderChips($("loraDistChips"), s.category_counts);
+    const hasDist = renderChips($("loraDistChips"), s.category_counts, "lora");
     $("loraDistCard").style.display = hasDist ? "block" : "none";
   }
 
@@ -252,7 +274,7 @@
     $("modelKpiRollback").innerHTML = s.has_manifest
       ? `<span class="badge badge-info">${esc(t("lora_available"))}</span>`
       : `<span class="badge badge-muted">${esc(t("lora_none"))}</span>`;
-    const hasDist = renderChips($("modelDistChips"), s.base_counts);
+    const hasDist = renderChips($("modelDistChips"), s.base_counts, "model");
     $("modelDistCard").style.display = hasDist ? "block" : "none";
   }
 
@@ -350,22 +372,41 @@
     return `${val >= 100 || i === 0 ? Math.round(val) : val.toFixed(1)} ${units[i]}`;
   }
 
-  function filterTreeNodes(nodes, q) {
-    if (!q) return nodes;
+  function filterTreeNodes(nodes, q, kind = "", distFilter = "") {
+    if (!q && !distFilter) return nodes;
+    const targetLower = distFilter.toLowerCase();
     const out = [];
     for (const n of nodes || []) {
       if (n.type === "dir") {
-        const selfHit = n.name.toLowerCase().includes(q) || n.rel_path.toLowerCase().includes(q);
-        const kids = selfHit ? n.children : filterTreeNodes(n.children, q);
+        // When filtering by category/base model tag, only keep folders that contain matching files.
+        const selfHit = !distFilter && (n.name.toLowerCase().includes(q) || n.rel_path.toLowerCase().includes(q));
+        const kids = selfHit ? n.children : filterTreeNodes(n.children, q, kind, distFilter);
         if (selfHit || kids.length) {
-          out.push({ ...n, children: kids, _forceOpen: true });
+          const matchedCount = kids.reduce((acc, c) => acc + (c.type === "dir" ? (c._matched_count ?? c.file_count ?? 0) : 1), 0);
+          out.push({ ...n, children: kids, _forceOpen: true, _matched_count: matchedCount });
         }
       } else {
-        const hay = `${n.name} ${n.rel_path} ${n.base_model || ""} ${n.category || ""}`.toLowerCase();
-        if (hay.includes(q)) out.push(n);
+        if (distFilter) {
+          const fieldVal = kind === "lora" ? String(n.category || "") : String(n.base_model || "");
+          if (fieldVal.toLowerCase() !== targetLower) continue;
+        }
+        if (q) {
+          const hay = `${n.name} ${n.rel_path} ${n.base_model || ""} ${n.category || ""}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        out.push(n);
       }
     }
     return out;
+  }
+
+  function countTreeFiles(nodes) {
+    let n = 0;
+    for (const item of nodes || []) {
+      if (item.type === "dir") n += countTreeFiles(item.children);
+      else n += 1;
+    }
+    return n;
   }
 
   function renderTreeNodesHtml(nodes, kind, forceOpenAll) {
@@ -378,7 +419,7 @@
             <span class="tree-caret">▶</span>
             <span class="tree-icon">📁</span>
             <span class="tree-name">${esc(n.name)}</span>
-            <span class="badge badge-muted">${esc(n.file_count ?? 0)}</span>
+            <span class="badge badge-muted">${esc(n._matched_count ?? n.file_count ?? 0)}</span>
             <span class="tree-spacer"></span>
             <span class="tree-size">${esc(formatBytes(n.size))}</span>
           </div>
@@ -432,15 +473,41 @@
 
     const searchEl = $(kind === "lora" ? "loraTreeSearchInput" : "modelTreeSearchInput");
     const q = (searchEl?.value || "").trim().toLowerCase();
-    const filtered = filterTreeNodes(data.children || [], q);
+    const distFilter = state.treeDistFilter[kind] || "";
+    const filtered = filterTreeNodes(data.children || [], q, kind, distFilter);
+    const matchedFiles = (q || distFilter) ? countTreeFiles(filtered) : (s.files ?? 0);
+    const filterChipHtml = distFilter
+      ? `<span class="tree-active-filter" style="margin-left:auto;">${esc(t("common_tree_filter_active", { val: distFilter }))} · ${esc(t("common_tree_filter_matched", { n: matchedFiles }))}<button type="button" data-clear-dist="${esc(kind)}" title="Clear">×</button></span>`
+      : "";
     if (!filtered.length) {
-      box.innerHTML = `<div class="empty-state">${esc(t("common_tree_empty"))}</div>`;
+      box.innerHTML = `<div class="tree-wrap">
+        <div class="tree-root-label">📂 ${esc(data.root || data.root_name)}${filterChipHtml}</div>
+        <div class="empty-state" style="border:none;">${esc(t("common_tree_empty"))}</div>
+      </div>`;
+      const clr = box.querySelector("[data-clear-dist]");
+      if (clr) {
+        clr.onclick = () => {
+          state.treeDistFilter[kind] = "";
+          if (kind === "lora") renderLoraStatus();
+          else renderModelStatus();
+          renderTree(kind);
+        };
+      }
       return;
     }
     box.innerHTML = `<div class="tree-wrap">
-      <div class="tree-root-label">📂 ${esc(data.root || data.root_name)}</div>
-      <ul class="tree-node">${renderTreeNodesHtml(filtered, kind, Boolean(q))}</ul>
+      <div class="tree-root-label">📂 ${esc(data.root || data.root_name)}${filterChipHtml}</div>
+      <ul class="tree-node">${renderTreeNodesHtml(filtered, kind, Boolean(q || distFilter))}</ul>
     </div>`;
+    const clr = box.querySelector("[data-clear-dist]");
+    if (clr) {
+      clr.onclick = () => {
+        state.treeDistFilter[kind] = "";
+        if (kind === "lora") renderLoraStatus();
+        else renderModelStatus();
+        renderTree(kind);
+      };
+    }
     box.querySelectorAll(".tree-dir-row").forEach((row) => {
       row.onclick = () => row.parentElement.classList.toggle("open");
     });

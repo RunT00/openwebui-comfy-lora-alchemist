@@ -479,6 +479,55 @@ html, body {
   font-weight: 600;
 }
 
+.chip-btn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: all var(--transition);
+}
+
+.chip-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.chip-btn.active {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 3px 10px rgba(99, 102, 241, 0.3);
+}
+
+.chip-btn.active strong {
+  color: #eef2ff;
+}
+
+.tree-active-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.tree-active-filter button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.tree-active-filter button:hover {
+  color: #f87171;
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
