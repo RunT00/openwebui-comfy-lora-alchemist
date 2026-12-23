@@ -992,6 +992,57 @@
       .join("\n\n");
   }
 
+  function highlightProfileValue(val) {
+    if (!val) return "";
+    // Split inline "| note" tail first so comments stay cleanly colored.
+    const pipeIdx = val.indexOf("|");
+    let main = pipeIdx >= 0 ? val.slice(0, pipeIdx) : val;
+    const note = pipeIdx >= 0 ? val.slice(pipeIdx) : "";
+
+    let mainHtml = esc(main);
+    // Highlight parenthesized sampler parameters: (steps=8, cfg=1.0)
+    mainHtml = mainHtml.replace(/\(([^)]+)\)/g, (_m, inner) => {
+      const coloredInner = inner.replace(
+        /([A-Za-z_][A-Za-z0-9_]*)(=)([^,;]+)/g,
+        `<span class="hl-key">$1</span><span class="hl-eq">$2</span><span class="hl-param">$3</span>`
+      );
+      return `<span class="hl-punct">(</span>${coloredInner}<span class="hl-punct">)</span>`;
+    });
+    // Highlight route/alias:node_id tokens like "Krea2/:870" or "main:8"
+    mainHtml = mainHtml.replace(
+      /(^|\s|, )([^,:()\s]+)(:)([0-9]+(?:\.[A-Za-z0-9_]+|x[0-9]+)?)/g,
+      `$1<span class="hl-route">$2</span><span class="hl-punct">$3</span><span class="hl-param">$4</span>`
+    );
+
+    const noteHtml = note ? `<span class="hl-note">${esc(note)}</span>` : "";
+    return `${mainHtml}${noteHtml}`;
+  }
+
+  function highlightProfileBlock(text) {
+    if (!text) return "";
+    return String(text).split(/\r?\n/).map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return "";
+      const low = trimmed.toLowerCase();
+      if (low === "=== start ===" || low === "=== end ===") {
+        return `<span class="hl-marker">${esc(line)}</span>`;
+      }
+      if (/^\[[^\[\]]+\]$/.test(trimmed)) {
+        return `<span class="hl-section">${esc(line)}</span>`;
+      }
+      if (trimmed.startsWith("#") || trimmed.startsWith(";")) {
+        return `<span class="hl-comment">${esc(line)}</span>`;
+      }
+      const eqIdx = line.indexOf("=");
+      if (eqIdx > 0) {
+        const keyPart = line.slice(0, eqIdx);
+        const valPart = line.slice(eqIdx + 1);
+        return `<span class="hl-key">${esc(keyPart)}</span><span class="hl-eq">=</span><span class="hl-val">${highlightProfileValue(valPart)}</span>`;
+      }
+      return esc(line);
+    }).join("\n");
+  }
+
   function updatePreviewDisplay() {
     const multi = state.wizard.profiles.length > 1;
     $("wizPreviewSwitch").style.display = multi ? "inline-grid" : "none";
@@ -999,11 +1050,10 @@
     document.querySelectorAll("[data-pmode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.pmode === state.wizard.previewMode);
     });
-    if (multi && state.wizard.previewMode === "all") {
-      $("wizPreviewBlock").textContent = getAllRenderedText() || "=== start ===\n...\n=== end ===";
-    } else {
-      $("wizPreviewBlock").textContent = state.wizard.lastBlock || "=== start ===\n...\n=== end ===";
-    }
+    const rawText = (multi && state.wizard.previewMode === "all")
+      ? (getAllRenderedText() || "=== start ===\n...\n=== end ===")
+      : (state.wizard.lastBlock || "=== start ===\n...\n=== end ===");
+    $("wizPreviewBlock").innerHTML = highlightProfileBlock(rawText);
     const hasBlock = Boolean(state.wizard.lastBlock);
     $("wizCopyBtn").disabled = !hasBlock;
     $("wizSaveBtn").disabled = !hasBlock;
@@ -2259,6 +2309,9 @@
   // Bootstrap
   // ------------------------------------------------------------------
   async function init() {
+    document.querySelectorAll('input[type="text"], input:not([type]), textarea').forEach((el) => {
+      el.setAttribute("spellcheck", "false");
+    });
     bindEvents();
     bindDragAndDrop();
     const res = await api().get_bootstrap();

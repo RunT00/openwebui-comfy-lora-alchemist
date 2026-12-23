@@ -1243,7 +1243,7 @@ tbody tr:hover td {
   color: #e2e8f0;
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.62;
   padding: 14px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -1253,6 +1253,17 @@ tbody tr:hover td {
   overflow-y: auto;
   margin: 0 0 12px;
 }
+
+.hl-marker { color: #c084fc; font-weight: 700; }
+.hl-section { color: #fbbf24; font-weight: 700; }
+.hl-comment { color: #64748b; font-style: italic; }
+.hl-key { color: #60a5fa; font-weight: 600; }
+.hl-eq { color: #94a3b8; }
+.hl-val { color: #e2e8f0; }
+.hl-note { color: #6ee7b7; }
+.hl-param { color: #fdba74; }
+.hl-punct { color: #94a3b8; }
+.hl-route { color: #7dd3fc; }
 
 .node-section {
   border-top: 1px solid var(--border);
