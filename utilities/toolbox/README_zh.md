@@ -2,10 +2,10 @@
 
 基于 `pywebview` + 轻量 HTML/CSS/JS 的统一桌面界面，将 `utilities/` 下的三个工具合并为一个 `--onedir` 应用，支持**中 / EN 实时切换**与**深 / 浅色主题**：
 
-- **LoRA 整理助手**：生成/更新索引、查看镜像同步状态（`.pairing_catalog.json` / `.categories.json`）、可搜索/筛选的归类预览表格、实时查看「LoRA 目录」文件夹树结构、带确认弹窗的物理移动、一键撤销，以及安全停止并保留断点进度。
-- **底模整理助手**：计算 SHA-256 / 语义 Hash、反查 Civitai、可选启用本地 LLM、快速/全量完整性校验、实时查看「底模目录」文件夹树结构、按底模归档预览与执行、一键撤销。
-- **工作流向导**：支持直接拖拽或浏览导入 ComfyUI `Export (API)` 工作流 JSON（应用内拦截解析，不会再拉起 VS Code 等外部编辑器），可视化勾选提示词 / Latent / 输出 / KSampler / LoRA / LoadImage 节点，自动扫描 `LORA_DIR` 路由，实时预览 `=== start === ... === end ===` 配置块，一键复制或保存到 `workspace/`。
-- **全局设置**：统一管理共享配置（`config/shared_config.local.json`）、LLM 接口测试与模型快速选择、Civitai Key，以及共享自定义底模库（`config/base_models.local.json`）。
+- **LoRA 整理助手**：生成/更新索引（带实时进度条）、查看镜像同步状态（`.pairing_catalog.json` / `.categories.json`）、浏览「LoRA 目录」树（点击分布标签保持目录结构筛选；点击任意文件查看详情卡片/触发词并定位到资源管理器）、归类预览、确认执行移动、一键撤销，以及安全停止断点续跑。
+- **底模整理助手**：计算 SHA-256 / 语义 Hash（带实时进度条）、反查 Civitai、可选启用本地 LLM、快速/全量完整性校验、浏览「底模目录」树（支持标签筛选与详情弹窗）、按底模归档预览与执行、一键撤销。
+- **工作流向导**：支持直接拖拽或浏览导入 ComfyUI `Export (API)` 工作流 JSON（应用内拦截解析，不会拉起外部编辑器），可视化勾选节点（带正/负/未知及保存/预览彩色标签）、支持 Latent 固定宽高与 KSampler 参数覆盖、自动扫描 `LORA_DIR` 路由、实时预览配置块并一键复制/保存。
+- **全局设置**：统一管理共享配置（`config/shared_config.local.json`，带未保存更改提醒）、LLM 接口测试与模型快速选择、Civitai Key，以及共享自定义底模库（`config/base_models.local.json`）；后台有任务运行时关闭窗口会弹出防误关确认。
 
 ## 双模式路径兼容
 

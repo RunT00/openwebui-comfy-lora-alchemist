@@ -294,6 +294,22 @@ class ToolboxAPI:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def reveal_in_explorer(self, path_str: str) -> Dict[str, Any]:
+        target = Path(str(path_str or "").strip())
+        if not target.exists():
+            return {"ok": False, "error": "Path does not exist"}
+        try:
+            if sys.platform == "win32":
+                import subprocess
+                subprocess.Popen(["explorer", "/select,", str(target.resolve())])
+                return {"ok": True}
+            return self.open_in_explorer(str(target.parent if target.is_file() else target))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def has_running_tasks(self) -> bool:
+        return self._runner.has_running_tasks()
+
     def copy_to_clipboard(self, text: str) -> Dict[str, Any]:
         import wizard
 
@@ -594,6 +610,80 @@ class ToolboxAPI:
         norm = "lora" if str(kind or "").strip().lower() == "lora" else "model"
         return self._build_tree_payload(norm)
 
+    def get_entry_detail(self, kind: str, rel_path: str) -> Dict[str, Any]:
+        is_lora = str(kind or "").strip().lower() == "lora"
+        cfg = self._load_config_raw()
+        dir_str = cfg.get("LORA_DIR", "") if is_lora else cfg.get("MODEL_DIR", "")
+        if not dir_str or not Path(dir_str).is_dir():
+            return {"ok": False, "error": "Directory is not configured or does not exist."}
+        root = Path(dir_str).resolve()
+        rel_norm = str(rel_path or "").replace("\\", "/").strip("/")
+        file_path = (root / rel_norm).resolve()
+        if not file_path.is_file() or root not in file_path.parents:
+            return {"ok": False, "error": "File not found."}
+
+        if is_lora:
+            import lora_organizer
+            sidecar_fn = lora_organizer.find_sidecar_files
+            cat_file = self._paths.lora_catalog
+            mirror_file = root / ".pairing_catalog.json"
+        else:
+            import model_organizer
+            sidecar_fn = model_organizer.find_sidecar_files
+            cat_file = self._paths.model_catalog
+            mirror_file = root / ".model_catalog.json"
+
+        source = cat_file if cat_file.is_file() else mirror_file
+        catalog = _read_json_dict(source) if source.is_file() else {}
+        entry = catalog.get(rel_norm) if isinstance(catalog.get(rel_norm), dict) else None
+        card = entry.get("card") if entry and isinstance(entry.get("card"), dict) else {}
+        civitai = entry.get("civitai") if entry and isinstance(entry.get("civitai"), dict) else {}
+        try:
+            st = file_path.stat()
+            size_bytes = st.st_size
+            mtime_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        except OSError:
+            size_bytes = 0
+            mtime_str = ""
+        sidecars = sorted(p.name for p in sidecar_fn(file_path))
+
+        raw_triggers = card.get("triggers") or card.get("trigger_words") or []
+        if isinstance(raw_triggers, str):
+            triggers = [t.strip() for t in raw_triggers.split(",") if t.strip()]
+        elif isinstance(raw_triggers, list):
+            triggers = [str(t).strip() for t in raw_triggers if str(t).strip()]
+        else:
+            triggers = []
+
+        return {
+            "ok": True,
+            "kind": "lora" if is_lora else "model",
+            "name": file_path.name,
+            "rel_path": rel_norm,
+            "abs_path": str(file_path),
+            "size": size_bytes,
+            "mtime": mtime_str,
+            "sidecars": sidecars,
+            "indexed": entry is not None,
+            "meta_source": str(entry.get("meta_source") or "") if entry else "",
+            "sha256": str(entry.get("sha256") or "") if entry else "",
+            "semantic_hash": str(entry.get("semantic_hash") or "") if entry else "",
+            "card": {
+                "base_model": str(card.get("base_model") or ""),
+                "category": str(card.get("category") or ""),
+                "is_nsfw": bool(card.get("is_nsfw", False)),
+                "summary": str(card.get("summary") or card.get("description") or card.get("purpose") or ""),
+                "triggers": triggers,
+                "recommended_weight": str(card.get("recommended_weight") or card.get("weight") or ""),
+                "notes": str(card.get("notes") or card.get("usage_notes") or ""),
+            },
+            "civitai": {
+                "model_name": str(civitai.get("model_name") or civitai.get("name") or ""),
+                "version_name": str(civitai.get("version_name") or ""),
+                "url": str(civitai.get("url") or civitai.get("model_url") or ""),
+            },
+        }
+
     # ------------------------------------------------------------------
     # Tool 1: LoRA Organizer
     # ------------------------------------------------------------------
@@ -611,7 +701,7 @@ class ToolboxAPI:
         force = bool(opts.get("force", False))
         reclassify_other = bool(opts.get("reclassify_other", False))
 
-        def _job(stop_event: threading.Event) -> Dict[str, Any]:
+        def _job(stop_event: threading.Event, progress_cb: Any) -> Dict[str, Any]:
             self._sync_env_civitai_key()
             res = lora_indexer.build_pairing_catalog(
                 lora_dir=lora_dir,
@@ -623,6 +713,7 @@ class ToolboxAPI:
                 force=force,
                 reclassify_other=reclassify_other,
                 stop_event=stop_event,
+                progress_cb=progress_cb,
             )
             return {
                 "total": len(res),
@@ -764,7 +855,7 @@ class ToolboxAPI:
         verify_hashes = bool(opts.get("verify_hashes", False))
         refresh_civitai = bool(opts.get("refresh_civitai", False))
 
-        def _job(stop_event: threading.Event) -> Dict[str, Any]:
+        def _job(stop_event: threading.Event, progress_cb: Any) -> Dict[str, Any]:
             self._sync_env_civitai_key()
             res = model_indexer.build_model_catalog(
                 model_dir=model_dir,
@@ -777,6 +868,7 @@ class ToolboxAPI:
                 verify_hashes=verify_hashes,
                 refresh_civitai=refresh_civitai,
                 stop_event=stop_event,
+                progress_cb=progress_cb,
             )
             return {
                 "total": len(res),
@@ -793,11 +885,13 @@ class ToolboxAPI:
         if not model_dir or not Path(model_dir).is_dir():
             return {"ok": False, "error": "Model directory is not configured or does not exist."}
 
-        def _job(_stop_event: threading.Event) -> Dict[str, Any]:
+        def _job(stop_event: threading.Event, progress_cb: Any) -> Dict[str, Any]:
             report = model_indexer.verify_model_catalog(
                 model_dir=model_dir,
                 catalog_path=self._paths.model_catalog,
                 fast=bool(fast),
+                stop_event=stop_event,
+                progress_cb=progress_cb,
             )
             return {"report": report}
 

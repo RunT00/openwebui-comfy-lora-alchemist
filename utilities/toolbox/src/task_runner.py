@@ -57,6 +57,7 @@ class TaskState:
     partial: str = ""
     result: Any = None
     error: str = ""
+    progress: Dict[str, Any] = field(default_factory=dict)
     stop_event: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -112,11 +113,23 @@ class TaskRunner:
             task = self._tasks.get(tid)
             return task is not None and task.status == "running"
 
+    def has_running_tasks(self) -> bool:
+        with self._lock:
+            return any(t.status == "running" for t in self._tasks.values())
+
+    def set_progress(self, task_id: str, data: Dict[str, Any]) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+        if task is None:
+            return
+        with task.lock:
+            task.progress = dict(data)
+
     def start_task(
         self,
         tool: str,
         action: str,
-        fn: Callable[[threading.Event], Any],
+        fn: Callable[..., Any],
     ) -> Dict[str, Any]:
         with self._lock:
             existing_id = self._tool_active.get(tool)
@@ -139,7 +152,12 @@ class TaskRunner:
             with self._lock:
                 self._thread_to_task[ident] = task_id
             try:
-                res = fn(task.stop_event)
+                def _progress_cb(payload: Dict[str, Any]) -> None:
+                    self.set_progress(task_id, payload)
+                try:
+                    res = fn(task.stop_event, _progress_cb)
+                except TypeError:
+                    res = fn(task.stop_event)
                 self._flush_partial(task)
                 with task.lock:
                     task.result = res
@@ -192,6 +210,7 @@ class TaskRunner:
                 "partial": task.partial,
                 "cursor": next_cursor,
                 "elapsed": round((task.ended_at or time.time()) - task.started_at, 1),
+                "progress": dict(task.progress),
                 "result": task.result,
                 "error": task.error,
             }

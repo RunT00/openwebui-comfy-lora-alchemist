@@ -1225,6 +1225,7 @@ def build_pairing_catalog(
     force: bool = False,
     reclassify_other: bool = False,
     stop_event: Any = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     root = Path(lora_dir).resolve()
 
@@ -1403,11 +1404,16 @@ def build_pairing_catalog(
 
     # Pass 2 & Pass 3: Track moved/duplicated new paths when compatible, otherwise rebuild.
     stopped_early = False
-    for sf_path, rel_path, stat, source_fp, part_hashes in to_process:
+    total_to_process = len(to_process)
+    if progress_cb is not None:
+        progress_cb({"phase": "index", "current": 0, "total": total_to_process, "item": ""})
+    for idx_proc, (sf_path, rel_path, stat, source_fp, part_hashes) in enumerate(to_process, 1):
         if stop_event is not None and stop_event.is_set():
             stopped_early = True
             print("[Stopped] Stop requested. Saving completed progress for resume...")
             break
+        if progress_cb is not None:
+            progress_cb({"phase": "index", "current": idx_proc - 1, "total": total_to_process, "item": rel_path})
         sha256: str | None = None
         is_new_path = rel_path not in old_catalog
 
@@ -1621,6 +1627,8 @@ def build_pairing_catalog(
             print(f"[Open WebUI] Mirror categories synced to {categories_mirror_file}")
         else:
             print(f"[Warning] Could not sync mirror categories to {categories_mirror_file}: {categories_mirror_error}")
+    if progress_cb is not None and not stopped_early:
+        progress_cb({"phase": "done", "current": total_to_process, "total": total_to_process, "item": ""})
     return new_catalog
 
 

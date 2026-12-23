@@ -2,10 +2,10 @@
 
 Unified desktop GUI (`pywebview` + lightweight HTML/CSS/JS) combining all three utilities in one `--onedir` app with live **Chinese / English** switching and **Dark / Light** themes:
 
-- **LoRA Organizer**: build/update index, inspect mirror sync status (`.pairing_catalog.json` / `.categories.json`), preview moves in a searchable/filterable table, browse the live `LoRA Folder` directory tree, apply moves with confirmation, undo, and safe stop with resume support.
-- **Model Organizer**: index diffusion models (SHA-256, Civitai, semantic hash, optional LLM fallback), verify integrity (fast edge check or full SHA-256), browse the live `Model Folder` directory tree, preview & organize by base model, and undo.
-- **Workflow Profile Wizard**: drag & drop or browse an exported ComfyUI API workflow JSON (intercepted cleanly inside the app without opening an external editor), visually pick prompt/latent/output/sampler/LoRA/LoadImage nodes, auto-scan LoRA routes from your configured `LORA_DIR`, live-preview the `=== start === ... === end ===` block, copy to clipboard, or save to `workspace/`.
-- **Settings**: shared config (`config/shared_config.local.json`), LLM connection tester (with model picker), Civitai API key management, and shared custom base model manager (`config/base_models.local.json`).
+- **LoRA Organizer**: build/update index with live progress bar, inspect mirror sync status (`.pairing_catalog.json` / `.categories.json`), browse the live `LoRA Folder` directory tree (click distribution chips to filter while preserving folder structure; click any file to inspect metadata/triggers and reveal in Explorer), preview moves, apply with confirmation, undo, and safe stop with resume support.
+- **Model Organizer**: index diffusion models with live progress bar (SHA-256, Civitai, semantic hash, optional LLM fallback), verify integrity (fast edge check or full SHA-256), browse the live `Model Folder` directory tree (with chip filtering and detail modal), preview & organize by base model, and undo.
+- **Workflow Profile Wizard**: drag & drop or browse an exported ComfyUI API workflow JSON (intercepted cleanly inside the app without opening an external editor), visually pick prompt/latent/output/sampler/LoRA/LoadImage nodes with color role badges, pin latent WxH, override KSampler parameters, auto-scan LoRA routes from `LORA_DIR`, live-preview the `=== start === ... === end ===` block, copy to clipboard, or save to `workspace/`.
+- **Settings**: shared config (`config/shared_config.local.json`) with unsaved-change guard, LLM connection tester (with model picker), Civitai API key management, and shared custom base model manager (`config/base_models.local.json`). Closing the window warns if a background task is still running.
 
 ## Dual-Mode Path Behavior
 

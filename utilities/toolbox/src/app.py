@@ -3,6 +3,7 @@ Alchemist Toolbox - Unified desktop GUI for LoRA Organizer, Model Organizer,
 and ComfyUI Workflow Profile Wizard (pywebview + HTML/CSS/JS).
 """
 
+import ctypes
 import json
 import sys
 
@@ -45,6 +46,34 @@ def _bind_drop_handlers(window: webview.Window) -> None:
         pass
 
 
+def _confirm_close_if_busy(api: ToolboxAPI) -> bool:
+    """Return True to allow closing, False to keep the window open."""
+    if not api.has_running_tasks():
+        return True
+    lang = "zh"
+    try:
+        lang = str(api._load_prefs_raw().get("ui_lang") or "zh")
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        if lang == "zh":
+            title = "任务正在运行"
+            msg = "后台仍有正在执行的任务（索引 / 校验 / 文件移动）。\n确定要退出程序吗？"
+        else:
+            title = "Task Running"
+            msg = "A background task is still running (index / verify / organize).\nExit Alchemist Toolbox anyway?"
+        MB_YESNO = 0x00000004
+        MB_ICONWARNING = 0x00000030
+        MB_DEFBUTTON2 = 0x00000100
+        IDYES = 6
+        try:
+            res = ctypes.windll.user32.MessageBoxW(0, msg, title, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)
+            return res == IDYES
+        except Exception:
+            return True
+    return True
+
+
 def main() -> int:
     paths = resolve_paths()
     index_html = paths.web_dir / "index.html"
@@ -64,6 +93,7 @@ def main() -> int:
     )
     api.bind_window(window)
     window.events.loaded += lambda: _bind_drop_handlers(window)
+    window.events.closing += lambda: _confirm_close_if_busy(api)
     webview.start(debug=False)
     return 0
 

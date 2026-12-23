@@ -67,6 +67,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(SPEC_DIR / "assets" / "alchemist_toolbox.ico"),
+    version=str(SPEC_DIR / "version_info.txt"),
 )
 
 coll = COLLECT(

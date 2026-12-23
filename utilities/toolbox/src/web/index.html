@@ -154,6 +154,13 @@
             <label class="check-label"><input type="checkbox" id="loraGroupBaseChk" checked /> <span data-i18n="lora_opt_group_base"></span></label>
             <label class="check-label"><input type="checkbox" id="loraSepNsfwChk" checked /> <span data-i18n="lora_opt_sep_nsfw"></span></label>
           </div>
+          <div class="progress-wrap hidden" id="loraProgressWrap">
+            <div class="progress-meta">
+              <span class="progress-label" id="loraProgressLabel"></span>
+              <span class="mono" id="loraProgressPct"></span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="loraProgressFill"></div></div>
+          </div>
         </div>
 
         <div class="card" id="loraDistCard" style="display:none;">
@@ -275,6 +282,13 @@
           <div class="options-row" style="border-top:none; margin-top:4px; padding-top:4px;">
             <label class="check-label"><input type="radio" name="verifyMode" value="fast" checked /> <span data-i18n="model_opt_verify_fast"></span></label>
             <label class="check-label"><input type="radio" name="verifyMode" value="full" /> <span data-i18n="model_opt_verify_full"></span></label>
+          </div>
+          <div class="progress-wrap hidden" id="modelProgressWrap">
+            <div class="progress-meta">
+              <span class="progress-label" id="modelProgressLabel"></span>
+              <span class="mono" id="modelProgressPct"></span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="modelProgressFill"></div></div>
           </div>
         </div>
 
@@ -520,6 +534,7 @@
 
           <div class="action-bar" style="margin-top:16px;">
             <button class="btn btn-primary" id="cfgSaveBtn" data-i18n="settings_btn_save"></button>
+            <span class="badge badge-warn hidden" id="cfgUnsavedBadge" data-i18n="settings_unsaved_badge"></span>
           </div>
         </div>
 
@@ -556,6 +571,25 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Entry Detail Modal -->
+  <div class="modal-backdrop" id="detailModal">
+    <div class="modal-card detail-modal-card">
+      <div class="detail-header">
+        <div style="min-width:0;">
+          <span class="field-hint" id="detailKindLabel"></span>
+          <h3 class="detail-filename" id="detailFilename"></h3>
+          <div class="detail-badges" id="detailBadges"></div>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="detailCloseTopBtn">×</button>
+      </div>
+      <div id="detailBody"></div>
+      <div class="modal-actions" style="margin-top:16px;">
+        <button class="btn" id="detailRevealBtn" data-i18n="detail_reveal"></button>
+        <button class="btn btn-primary" id="detailCloseBtn" data-i18n="detail_close"></button>
+      </div>
+    </div>
   </div>
 
   <!-- Confirm Modal -->

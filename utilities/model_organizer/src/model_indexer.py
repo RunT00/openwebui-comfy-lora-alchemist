@@ -1193,6 +1193,7 @@ def build_model_catalog(
     verify_hashes: bool = False,
     refresh_civitai: bool = False,
     stop_event: Any = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     """
     Scan diffusion models, verify SHA-256 and semantic hashes, query Civitai by hash,
@@ -1371,11 +1372,16 @@ def build_model_catalog(
     }
 
     stopped_early = False
-    for model_path, rel_path, stat, source_fp, part_hashes, edge_sha in to_process:
+    total_to_process = len(to_process)
+    if progress_cb is not None:
+        progress_cb({"phase": "index", "current": 0, "total": total_to_process, "item": ""})
+    for idx_proc, (model_path, rel_path, stat, source_fp, part_hashes, edge_sha) in enumerate(to_process, 1):
         if stop_event is not None and stop_event.is_set():
             stopped_early = True
             print("[Stopped] Stop requested. Saving completed progress for resume...")
             break
+        if progress_cb is not None:
+            progress_cb({"phase": "index", "current": idx_proc - 1, "total": total_to_process, "item": rel_path})
         is_new_path = rel_path not in old_catalog
         print(f"[Hashing SHA-256] {rel_path}")
         sha256 = compute_sha256(model_path)
@@ -1630,6 +1636,8 @@ def build_model_catalog(
             print(f"[Mirror] Model catalog synced to {mirror_file}")
         else:
             print(f"[Warning] Could not sync mirror catalog to {mirror_file}: {mirror_error}")
+    if progress_cb is not None and not stopped_early:
+        progress_cb({"phase": "done", "current": total_to_process, "total": total_to_process, "item": ""})
     return new_catalog
 
 
@@ -1637,6 +1645,8 @@ def verify_model_catalog(
     model_dir: str | Path,
     catalog_path: str | Path = WORKSPACE_DIR / "model_catalog.json",
     fast: bool = False,
+    stop_event: Any = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     """
     Verify all indexed diffusion models on disk against stored hashes and semantic_hash values.
@@ -1669,7 +1679,16 @@ def verify_model_catalog(
         "semantic_changed": [],
     }
 
-    for rel_path, entry in sorted(catalog.items()):
+    catalog_items = sorted(catalog.items())
+    total_verify = len(catalog_items)
+    if progress_cb is not None:
+        progress_cb({"phase": "verify", "current": 0, "total": total_verify, "item": ""})
+    for idx_v, (rel_path, entry) in enumerate(catalog_items, 1):
+        if stop_event is not None and stop_event.is_set():
+            print("[Stopped] Verify stop requested.")
+            break
+        if progress_cb is not None:
+            progress_cb({"phase": "verify", "current": idx_v - 1, "total": total_verify, "item": rel_path})
         model_path = disk_rels.get(rel_path)
         if model_path is None:
             report["missing_on_disk"].append(rel_path)

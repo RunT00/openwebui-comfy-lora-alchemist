@@ -4,6 +4,14 @@ title Build Alchemist Toolbox (onedir)
 cd /d "%~dp0"
 set "PYTHONDONTWRITEBYTECODE=1"
 
+tasklist /FI "IMAGENAME eq alchemist_toolbox.exe" 2>nul | find /I "alchemist_toolbox.exe" >nul
+if %errorlevel%==0 (
+    echo [Warning] alchemist_toolbox.exe is currently running.
+    echo Please close it first so dist\alchemist_toolbox\ can be updated cleanly.
+    pause
+    exit /b 1
+)
+
 set "PYTHON_EXE="
 where python >nul 2>nul
 if %errorlevel%==0 (

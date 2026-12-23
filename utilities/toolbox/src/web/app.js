@@ -41,6 +41,8 @@
       lastBlock: "",
     },
     keyVisible: false,
+    settingsDirty: false,
+    detailAbsPath: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -159,6 +161,9 @@
   }
 
   function switchTab(tabName, persist = true) {
+    if (state.tab === "settings" && tabName !== "settings" && state.settingsDirty) {
+      toast(t("settings_unsaved_toast"), "warn");
+    }
     state.tab = tabName;
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tabName}`));
@@ -437,7 +442,7 @@
         ? `<span class="badge badge-muted" title="${esc(scTip)}">${esc(t("common_tree_sidecars_badge", { n: n.sidecars }))}</span>`
         : "";
       return `<li class="tree-node">
-        <div class="tree-row tree-file-row">
+        <div class="tree-row tree-file-row" data-tree-file="${esc(n.rel_path)}" title="${esc(t("common_tree_click_detail"))}">
           <span style="width:14px; flex-shrink:0;"></span>
           <span class="tree-icon">🧩</span>
           <span class="tree-name">${esc(n.name)}</span>
@@ -511,6 +516,70 @@
     box.querySelectorAll(".tree-dir-row").forEach((row) => {
       row.onclick = () => row.parentElement.classList.toggle("open");
     });
+    box.querySelectorAll("[data-tree-file]").forEach((row) => {
+      row.onclick = () => openEntryDetail(kind, row.dataset.treeFile);
+    });
+  }
+
+  async function openEntryDetail(kind, relPath) {
+    const res = await api().get_entry_detail(kind, relPath);
+    if (!res || !res.ok) {
+      toast((res && res.error) || "Failed to load details", "err");
+      return;
+    }
+    state.detailAbsPath = res.abs_path || "";
+    $("detailKindLabel").textContent = kind === "lora" ? t("detail_title_lora") : t("detail_title_model");
+    $("detailFilename").textContent = res.name || relPath;
+
+    const badges = [];
+    const card = res.card || {};
+    if (card.base_model) badges.push(`<span class="badge badge-accent">${esc(card.base_model)}</span>`);
+    if (kind === "lora" && card.category) badges.push(`<span class="badge badge-info">${esc(card.category)}</span>`);
+    if (kind === "lora" && card.is_nsfw) badges.push(`<span class="badge badge-err">NSFW</span>`);
+    if (!res.indexed) badges.push(`<span class="badge badge-warn">${esc(t("common_tree_unindexed"))}</span>`);
+    $("detailBadges").innerHTML = badges.join("");
+
+    const parts = [];
+    if (!res.indexed) {
+      parts.push(`<div class="alert-banner" style="margin:6px 0 10px;">${esc(t("detail_unindexed_hint"))}</div>`);
+    }
+    if (card.summary) {
+      parts.push(`<div class="detail-section"><div class="detail-section-label">${esc(t("detail_summary"))}</div><div class="detail-text">${esc(card.summary)}</div></div>`);
+    }
+    if (card.triggers && card.triggers.length) {
+      parts.push(`<div class="detail-section"><div class="detail-section-label">${esc(t("detail_triggers"))}</div><div class="chip-row">${card.triggers.map((tw) => `<button type="button" class="chip chip-btn" data-copy-trigger="${esc(tw)}">${esc(tw)}</button>`).join("")}</div></div>`);
+    }
+    if (card.notes) {
+      parts.push(`<div class="detail-section"><div class="detail-section-label">${esc(t("detail_notes"))}</div><div class="detail-text">${esc(card.notes)}</div></div>`);
+    }
+    const kvRows = [
+      [t("detail_path"), res.abs_path],
+      [t("detail_size"), formatBytes(res.size)],
+      [t("detail_mtime"), res.mtime || "—"],
+    ];
+    if (card.recommended_weight) kvRows.push([t("detail_weight"), card.recommended_weight]);
+    if (res.meta_source) kvRows.push([t("detail_source"), res.meta_source]);
+    if (res.sidecars && res.sidecars.length) kvRows.push([t("detail_sidecars"), res.sidecars.join(", ")]);
+    if (res.sha256) kvRows.push([t("detail_sha256"), res.sha256]);
+    if (res.semantic_hash) kvRows.push([t("detail_semantic"), res.semantic_hash]);
+    if (res.civitai && (res.civitai.model_name || res.civitai.version_name)) {
+      kvRows.push([t("detail_civitai"), [res.civitai.model_name, res.civitai.version_name].filter(Boolean).join(" / ")]);
+    }
+    parts.push(`<div class="detail-section"><div class="detail-kv">${kvRows.map(([k, v]) => `<div class="dk">${esc(k)}</div><div class="dv">${esc(v)}</div>`).join("")}</div></div>`);
+
+    const body = $("detailBody");
+    body.innerHTML = parts.join("");
+    body.querySelectorAll("[data-copy-trigger]").forEach((btn) => {
+      btn.onclick = async () => {
+        const ok = await api().copy_to_clipboard(btn.dataset.copyTrigger);
+        if (ok && ok.ok) toast(t("common_copied"), "ok");
+      };
+    });
+    $("detailModal").classList.add("open");
+  }
+
+  function closeDetailModal() {
+    $("detailModal").classList.remove("open");
   }
 
   async function loadTree(kind, showToast = false) {
@@ -585,6 +654,48 @@
     }
   }
 
+  function updateProgressUI(tool, running, progress = null, finishedStatus = "") {
+    const isLora = tool === "lora";
+    const wrap = $(isLora ? "loraProgressWrap" : "modelProgressWrap");
+    const label = $(isLora ? "loraProgressLabel" : "modelProgressLabel");
+    const pctEl = $(isLora ? "loraProgressPct" : "modelProgressPct");
+    const fill = $(isLora ? "loraProgressFill" : "modelProgressFill");
+    if (!wrap || !label || !pctEl || !fill) return;
+    if (!running && !finishedStatus) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    const p = progress || {};
+    const total = Number(p.total || 0);
+    const cur = Number(p.current || 0);
+    if (!running) {
+      fill.classList.remove("indeterminate");
+      fill.style.width = finishedStatus === "done" ? "100%" : `${total > 0 ? Math.round((cur / total) * 100) : 0}%`;
+      if (finishedStatus === "done" && total > 0) {
+        label.textContent = t("common_progress_done", { total });
+        pctEl.textContent = "100%";
+      } else if (finishedStatus === "stopped") {
+        label.textContent = t("common_task_stopped");
+        pctEl.textContent = total > 0 ? `${Math.round((cur / total) * 100)}%` : "";
+      } else {
+        wrap.classList.add("hidden");
+      }
+      return;
+    }
+    if (total > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round((cur / total) * 100)));
+      fill.classList.remove("indeterminate");
+      fill.style.width = `${pct}%`;
+      label.textContent = t("common_progress_item", { cur, total, item: p.item || "…" });
+      pctEl.textContent = `${pct}%`;
+    } else {
+      fill.classList.add("indeterminate");
+      label.textContent = t("common_progress_preparing");
+      pctEl.textContent = "";
+    }
+  }
+
   function startTaskPolling(tool, taskId, action) {
     const tState = state.tasks[tool];
     if (tState.timer) clearInterval(tState.timer);
@@ -595,6 +706,7 @@
     renderLogs(tool);
     switchSubtab(`${tool}-log`);
     setToolBusy(tool, true, false, 0);
+    updateProgressUI(tool, true, null);
 
     const metaEl = $(tool === "lora" ? "loraLogMeta" : "modelLogMeta");
     const poll = async () => {
@@ -610,11 +722,13 @@
         metaEl.textContent = `${action} · ${t("common_elapsed")} ${res.elapsed}s`;
         if (res.status === "running") {
           setToolBusy(tool, true, res.stopping, res.elapsed);
+          updateProgressUI(tool, true, res.progress);
           return;
         }
         clearInterval(tState.timer);
         tState.timer = null;
         setToolBusy(tool, false);
+        updateProgressUI(tool, false, res.progress, res.status);
 
         if (res.result && res.result.lora_status) {
           state.loraStatus = res.result.lora_status;
@@ -653,6 +767,14 @@
   // ------------------------------------------------------------------
   // Settings & Base Models
   // ------------------------------------------------------------------
+  function setSettingsDirty(dirty) {
+    state.settingsDirty = Boolean(dirty);
+    const badge = $("cfgUnsavedBadge");
+    const saveBtn = $("cfgSaveBtn");
+    if (badge) badge.classList.toggle("hidden", !state.settingsDirty);
+    if (saveBtn) saveBtn.classList.toggle("btn-dirty", state.settingsDirty);
+  }
+
   function populateSettings() {
     $("cfgLoraDir").value = state.config.LORA_DIR || "";
     $("cfgModelDir").value = state.config.MODEL_DIR || "";
@@ -660,6 +782,7 @@
     $("cfgLlmModel").value = state.config.LLM_MODEL || "";
     $("cfgCivitaiKey").value = state.config.CIVITAI_API_KEY || "";
     if (!$("wizLoraDir").value) $("wizLoraDir").value = state.config.LORA_DIR || "";
+    setSettingsDirty(false);
     renderSidebarPills();
     renderBaseModels();
     renderInfoGrid();
@@ -1601,15 +1724,56 @@
     };
     $("wizOpenWsBtn").onclick = () => openFolderWithToast(state.paths.wizard_workspace || "");
 
+    // Detail modal
+    $("detailCloseBtn").onclick = closeDetailModal;
+    $("detailCloseTopBtn").onclick = closeDetailModal;
+    $("detailModal").onclick = (e) => {
+      if (e.target === $("detailModal")) closeDetailModal();
+    };
+    $("detailRevealBtn").onclick = async () => {
+      if (!state.detailAbsPath) return;
+      const res = await api().reveal_in_explorer(state.detailAbsPath);
+      if (res && res.ok) toast(t("toast_folder_opened"), "info");
+      else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
+    };
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && $("detailModal").classList.contains("open")) {
+        closeDetailModal();
+      }
+    });
+
+    // Enter shortcuts
+    const bindEnter = (inputId, btnId) => {
+      const el = $(inputId);
+      if (!el) return;
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          $(btnId).click();
+        }
+      });
+    };
+    bindEnter("wizWfPathInput", "wizScanBtn");
+    bindEnter("wizPosManual", "wizPosAddBtn");
+    bindEnter("wizNegManual", "wizNegAddBtn");
+    bindEnter("wizLatentManual", "wizLatentAddBtn");
+    bindEnter("bmNameInput", "bmAddBtn");
+    bindEnter("bmAliasesInput", "bmAddBtn");
+
+    // Settings dirty tracking
+    ["cfgLoraDir", "cfgModelDir", "cfgLlmUrl", "cfgLlmModel", "cfgCivitaiKey"].forEach((id) => {
+      $(id).addEventListener("input", () => setSettingsDirty(true));
+    });
+
     // Settings
     $("cfgPickLoraDir").onclick = async () => {
       const res = await api().pick_folder("LoRA Directory", $("cfgLoraDir").value);
-      if (res.ok && res.path) $("cfgLoraDir").value = res.path;
+      if (res.ok && res.path) { $("cfgLoraDir").value = res.path; setSettingsDirty(true); }
     };
     $("cfgOpenLoraDir").onclick = () => openFolderWithToast($("cfgLoraDir").value);
     $("cfgPickModelDir").onclick = async () => {
       const res = await api().pick_folder("Model Directory", $("cfgModelDir").value);
-      if (res.ok && res.path) $("cfgModelDir").value = res.path;
+      if (res.ok && res.path) { $("cfgModelDir").value = res.path; setSettingsDirty(true); }
     };
     $("cfgOpenModelDir").onclick = () => openFolderWithToast($("cfgModelDir").value);
     $("cfgToggleKeyBtn").onclick = () => {
@@ -1619,6 +1783,7 @@
     };
     $("cfgClearKeyBtn").onclick = () => {
       $("cfgCivitaiKey").value = "";
+      setSettingsDirty(true);
       toast(t("toast_key_cleared_hint"), "info");
     };
     $("cfgTestLlmBtn").onclick = async () => {
@@ -1642,6 +1807,7 @@
           modelsRow.querySelectorAll("[data-pick-model]").forEach((b) => {
             b.onclick = () => {
               $("cfgLlmModel").value = b.dataset.pickModel;
+              setSettingsDirty(true);
               toast(t("toast_item_added", { item: b.dataset.pickModel }), "info");
             };
           });
@@ -1668,6 +1834,7 @@
         state.modelStatus = res.model_status;
         state.trees.lora = null;
         state.trees.model = null;
+        setSettingsDirty(false);
         renderSidebarPills();
         renderLoraStatus();
         renderModelStatus();
