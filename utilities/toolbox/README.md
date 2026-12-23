@@ -2,9 +2,9 @@
 
 Unified desktop GUI (`pywebview` + lightweight HTML/CSS/JS) combining all three utilities in one `--onedir` app with live **Chinese / English** switching and **Dark / Light** themes:
 
-- **LoRA Organizer**: build/update index, inspect mirror sync status (`.pairing_catalog.json` / `.categories.json`), preview moves in a searchable/filterable table, apply moves with confirmation, undo, and safe stop with resume support.
-- **Model Organizer**: index diffusion models (SHA-256, Civitai, semantic hash, optional LLM fallback), verify integrity (fast edge check or full SHA-256), preview & organize by base model, and undo.
-- **Workflow Profile Wizard**: import an exported ComfyUI API workflow JSON, visually pick prompt/latent/output/sampler/LoRA/LoadImage nodes, auto-scan LoRA routes from your configured `LORA_DIR`, live-preview the `=== start === ... === end ===` block, copy to clipboard, or save to `workspace/`.
+- **LoRA Organizer**: build/update index, inspect mirror sync status (`.pairing_catalog.json` / `.categories.json`), preview moves in a searchable/filterable table, browse the live `LoRA Folder` directory tree, apply moves with confirmation, undo, and safe stop with resume support.
+- **Model Organizer**: index diffusion models (SHA-256, Civitai, semantic hash, optional LLM fallback), verify integrity (fast edge check or full SHA-256), browse the live `Model Folder` directory tree, preview & organize by base model, and undo.
+- **Workflow Profile Wizard**: drag & drop or browse an exported ComfyUI API workflow JSON (intercepted cleanly inside the app without opening an external editor), visually pick prompt/latent/output/sampler/LoRA/LoadImage nodes, auto-scan LoRA routes from your configured `LORA_DIR`, live-preview the `=== start === ... === end ===` block, copy to clipboard, or save to `workspace/`.
 - **Settings**: shared config (`config/shared_config.local.json`), LLM connection tester (with model picker), Civitai API key management, and shared custom base model manager (`config/base_models.local.json`).
 
 ## Dual-Mode Path Behavior

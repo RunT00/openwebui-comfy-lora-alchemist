@@ -16,6 +16,7 @@
     loraFilter: "all",
     modelPreview: [],
     modelFilter: "all",
+    trees: { lora: null, model: null },
     tasks: {
       lora: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
       model: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
@@ -118,6 +119,8 @@
     renderModelStatus();
     renderLoraPreview();
     renderModelPreview();
+    renderTree("lora");
+    renderTree("model");
     renderBaseModels();
     renderInfoGrid();
     renderLogs("lora");
@@ -157,6 +160,11 @@
     if (!view) return;
     view.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === target));
     view.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${target}`));
+    if (target === "lora-tree" && !state.trees.lora) {
+      loadTree("lora");
+    } else if (target === "model-tree" && !state.trees.model) {
+      loadTree("model");
+    }
   }
 
   // ------------------------------------------------------------------
@@ -300,6 +308,123 @@
   }
 
   // ------------------------------------------------------------------
+  // Directory Tree
+  // ------------------------------------------------------------------
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    const val = n / Math.pow(1024, i);
+    return `${val >= 100 || i === 0 ? Math.round(val) : val.toFixed(1)} ${units[i]}`;
+  }
+
+  function filterTreeNodes(nodes, q) {
+    if (!q) return nodes;
+    const out = [];
+    for (const n of nodes || []) {
+      if (n.type === "dir") {
+        const selfHit = n.name.toLowerCase().includes(q) || n.rel_path.toLowerCase().includes(q);
+        const kids = selfHit ? n.children : filterTreeNodes(n.children, q);
+        if (selfHit || kids.length) {
+          out.push({ ...n, children: kids, _forceOpen: true });
+        }
+      } else {
+        const hay = `${n.name} ${n.rel_path} ${n.base_model || ""} ${n.category || ""}`.toLowerCase();
+        if (hay.includes(q)) out.push(n);
+      }
+    }
+    return out;
+  }
+
+  function renderTreeNodesHtml(nodes, kind, forceOpenAll) {
+    return nodes.map((n) => {
+      if (n.type === "dir") {
+        const isOpen = forceOpenAll || n._forceOpen;
+        const inner = renderTreeNodesHtml(n.children || [], kind, forceOpenAll);
+        return `<li class="tree-dir ${isOpen ? "open" : ""}">
+          <div class="tree-row tree-dir-row">
+            <span class="tree-caret">▶</span>
+            <span class="tree-icon">📁</span>
+            <span class="tree-name">${esc(n.name)}</span>
+            <span class="badge badge-muted">${esc(n.file_count ?? 0)}</span>
+            <span class="tree-spacer"></span>
+            <span class="tree-size">${esc(formatBytes(n.size))}</span>
+          </div>
+          <ul class="tree-children">${inner || `<li><div class="tree-row" style="color:var(--text-dim); font-size:11.5px;">(empty)</div></li>`}</ul>
+        </li>`;
+      }
+      const bmBadge = n.base_model ? `<span class="badge badge-accent">${esc(n.base_model)}</span>` : "";
+      const catBadge = (kind === "lora" && n.category) ? `<span class="badge badge-info">${esc(n.category)}</span>` : "";
+      const nsfwBadge = (kind === "lora" && n.is_nsfw) ? `<span class="badge badge-err">NSFW</span>` : "";
+      const idxBadge = n.indexed ? "" : `<span class="badge badge-warn">${esc(t("common_tree_unindexed"))}</span>`;
+      const scBadge = n.sidecars ? `<span class="badge badge-muted">+${esc(n.sidecars)}</span>` : "";
+      return `<li class="tree-node">
+        <div class="tree-row tree-file-row">
+          <span style="width:14px; flex-shrink:0;"></span>
+          <span class="tree-icon">🧩</span>
+          <span class="tree-name">${esc(n.name)}</span>
+          ${bmBadge}${catBadge}${nsfwBadge}${idxBadge}${scBadge}
+          <span class="tree-spacer"></span>
+          <span class="tree-size">${esc(formatBytes(n.size))}</span>
+        </div>
+      </li>`;
+    }).join("");
+  }
+
+  function renderTree(kind) {
+    const data = state.trees[kind];
+    const box = $(kind === "lora" ? "loraTreeContainer" : "modelTreeContainer");
+    const meta = $(kind === "lora" ? "loraTreeMeta" : "modelTreeMeta");
+    if (!box || !meta) return;
+    if (!data) {
+      meta.textContent = "";
+      box.innerHTML = `<div class="empty-state">${esc(t("common_tree_empty"))}</div>`;
+      return;
+    }
+    const s = data.stats || {};
+    meta.textContent = t("common_tree_summary", {
+      dirs: s.dirs ?? 0,
+      files: s.files ?? 0,
+      indexed: s.indexed ?? 0,
+      size: formatBytes(s.total_bytes || 0),
+    }) + (s.truncated ? t("common_tree_truncated") : "");
+
+    const searchEl = $(kind === "lora" ? "loraTreeSearchInput" : "modelTreeSearchInput");
+    const q = (searchEl?.value || "").trim().toLowerCase();
+    const filtered = filterTreeNodes(data.children || [], q);
+    if (!filtered.length) {
+      box.innerHTML = `<div class="empty-state">${esc(t("common_tree_empty"))}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="tree-wrap">
+      <div class="tree-root-label">📂 ${esc(data.root || data.root_name)}</div>
+      <ul class="tree-node">${renderTreeNodesHtml(filtered, kind, Boolean(q))}</ul>
+    </div>`;
+    box.querySelectorAll(".tree-dir-row").forEach((row) => {
+      row.onclick = () => row.parentElement.classList.toggle("open");
+    });
+  }
+
+  async function loadTree(kind) {
+    const res = await api().get_directory_tree(kind);
+    if (!res.ok) {
+      state.trees[kind] = null;
+      renderTree(kind);
+      toast(res.error || "Failed to load directory tree", "warn");
+      return;
+    }
+    state.trees[kind] = res;
+    renderTree(kind);
+  }
+
+  function setAllTreeDirs(kind, open) {
+    const box = $(kind === "lora" ? "loraTreeContainer" : "modelTreeContainer");
+    if (!box) return;
+    box.querySelectorAll(".tree-dir").forEach((el) => el.classList.toggle("open", open));
+  }
+
+  // ------------------------------------------------------------------
   // Logs & Background Task Polling
   // ------------------------------------------------------------------
   function classifyLogLine(line) {
@@ -385,10 +510,12 @@
         if (res.result && res.result.lora_status) {
           state.loraStatus = res.result.lora_status;
           renderLoraStatus();
+          if (state.trees.lora) loadTree("lora");
         }
         if (res.result && res.result.model_status) {
           state.modelStatus = res.result.model_status;
           renderModelStatus();
+          if (state.trees.model) loadTree("model");
         }
         if (res.result && res.result.report) {
           const r = res.result.report;
@@ -697,19 +824,20 @@
     $("wizLoadersSection").style.display = hasLoaders ? "block" : "none";
   }
 
-  async function scanWizardWorkflow() {
-    const path = ($("wizWfPathInput").value || "").trim();
+  function applyScanResult(res) {
     const errBox = $("wizErrorBanner");
     errBox.classList.add("hidden");
-    const res = await api().scan_workflow_file(path);
-    if (!res.ok) {
-      errBox.textContent = res.code === "not_api"
+    if (!res || !res.ok) {
+      errBox.textContent = (res && res.code === "not_api")
         ? t("wizard_err_not_api")
-        : t("wizard_err_generic", { err: res.error || res.code });
+        : t("wizard_err_generic", { err: (res && (res.error || res.code)) || "Unknown" });
       errBox.classList.remove("hidden");
-      return;
+      return false;
     }
+    return true;
+  }
 
+  async function finalizeWizardScan(res) {
     const c = res.candidates;
     state.wizard.loaded = true;
     state.wizard.candidates = c;
@@ -728,6 +856,7 @@
       enabled: true,
     }));
 
+    $("wizWfPathInput").value = res.path || $("wizWfPathInput").value;
     $("wizProfileName").value = res.profile_name;
     $("wizDesc").value = state.lang === "zh" ? "默认文生图工作流" : "Default text-to-image workflow";
     $("wizContainerPath").value = res.workflow_path;
@@ -765,6 +894,84 @@
     $("wizEditorBody").style.display = "block";
     renderWizardLists();
     await doWizardRender();
+  }
+
+  async function scanWizardWorkflow() {
+    const path = ($("wizWfPathInput").value || "").trim();
+    const res = await api().scan_workflow_file(path);
+    if (!applyScanResult(res)) return;
+    await finalizeWizardScan(res);
+  }
+
+  let _dropDepth = 0;
+  let _nativeDropHandledAt = 0;
+
+  window.__handleNativeDrop = async (paths) => {
+    _dropDepth = 0;
+    $("dropOverlay").classList.remove("active");
+    if (!Array.isArray(paths) || !paths.length) return;
+    _nativeDropHandledAt = Date.now();
+    const jsonPath = paths.find((p) => String(p).toLowerCase().endsWith(".json"));
+    if (!jsonPath) {
+      toast(t("wizard_drop_invalid"), "warn");
+      return;
+    }
+    switchTab("wizard");
+    $("wizWfPathInput").value = jsonPath;
+    await scanWizardWorkflow();
+  };
+
+  function bindDragAndDrop() {
+    const overlay = $("dropOverlay");
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+
+    window.addEventListener("dragenter", (e) => {
+      e.preventDefault();
+      if (!hasFiles(e)) return;
+      _dropDepth += 1;
+      overlay.classList.add("active");
+    });
+
+    window.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    });
+
+    window.addEventListener("dragleave", (e) => {
+      e.preventDefault();
+      if (!hasFiles(e)) return;
+      _dropDepth = Math.max(0, _dropDepth - 1);
+      if (_dropDepth === 0) overlay.classList.remove("active");
+    });
+
+    window.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      _dropDepth = 0;
+      overlay.classList.remove("active");
+
+      // Wait briefly so native pywebview DOMEventHandler can supply full path first.
+      const files = e.dataTransfer ? Array.from(e.dataTransfer.files || []) : [];
+      if (!files.length) return;
+      const before = _nativeDropHandledAt;
+      setTimeout(async () => {
+        if (_nativeDropHandledAt > before) return;
+        const jf = files.find((f) => String(f.name || "").toLowerCase().endsWith(".json"));
+        if (!jf) {
+          toast(t("wizard_drop_invalid"), "warn");
+          return;
+        }
+        try {
+          const text = await jf.text();
+          switchTab("wizard");
+          const res = await api().scan_workflow_content(jf.name, text);
+          if (!applyScanResult(res)) return;
+          await finalizeWizardScan(res);
+        } catch (err) {
+          toast(t("wizard_err_generic", { err: err.message || err }), "err");
+        }
+      }, 120);
+    });
   }
 
   // ------------------------------------------------------------------
@@ -853,6 +1060,10 @@
       };
     });
     $("loraSearchInput").oninput = renderLoraPreview;
+    $("loraTreeRefreshBtn").onclick = () => loadTree("lora");
+    $("loraTreeExpandBtn").onclick = () => setAllTreeDirs("lora", true);
+    $("loraTreeCollapseBtn").onclick = () => setAllTreeDirs("lora", false);
+    $("loraTreeSearchInput").oninput = () => renderTree("lora");
 
     // Model actions
     $("modelOpenDirBtn").onclick = () => api().open_in_explorer(state.config.MODEL_DIR || "");
@@ -916,6 +1127,10 @@
       };
     });
     $("modelSearchInput").oninput = renderModelPreview;
+    $("modelTreeRefreshBtn").onclick = () => loadTree("model");
+    $("modelTreeExpandBtn").onclick = () => setAllTreeDirs("model", true);
+    $("modelTreeCollapseBtn").onclick = () => setAllTreeDirs("model", false);
+    $("modelTreeSearchInput").oninput = () => renderTree("model");
 
     // Wizard
     $("wizPickJsonBtn").onclick = async () => {
@@ -1036,9 +1251,13 @@
         state.config = res.config;
         state.loraStatus = res.lora_status;
         state.modelStatus = res.model_status;
+        state.trees.lora = null;
+        state.trees.model = null;
         renderSidebarPills();
         renderLoraStatus();
         renderModelStatus();
+        renderTree("lora");
+        renderTree("model");
         toast(t("settings_saved_toast"), "ok");
       } else {
         toast(res.error || "Save failed", "err");
@@ -1066,6 +1285,7 @@
   // ------------------------------------------------------------------
   async function init() {
     bindEvents();
+    bindDragAndDrop();
     const res = await api().get_bootstrap();
     if (!res || !res.ok) {
       toast("Failed to initialize backend API", "err");

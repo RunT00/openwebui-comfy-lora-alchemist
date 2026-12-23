@@ -477,6 +477,121 @@ class ToolboxAPI:
     def stop_task(self, task_id: str) -> Dict[str, Any]:
         return self._runner.stop_task(task_id)
 
+    def _build_tree_payload(self, kind: str) -> Dict[str, Any]:
+        is_lora = kind == "lora"
+        cfg = self._load_config_raw()
+        dir_str = cfg.get("LORA_DIR", "") if is_lora else cfg.get("MODEL_DIR", "")
+        if not dir_str or not Path(dir_str).is_dir():
+            return {"ok": False, "error": "Directory is not configured or does not exist."}
+
+        root = Path(dir_str).resolve()
+        if is_lora:
+            import lora_indexer
+            import lora_organizer
+            exts = {e.lower() for e in lora_indexer.SUPPORTED_LORA_EXTENSIONS}
+            sidecar_fn = lora_organizer.find_sidecar_files
+            cat_file = self._paths.lora_catalog
+            mirror_file = root / ".pairing_catalog.json"
+        else:
+            import model_indexer
+            import model_organizer
+            exts = {e.lower() for e in model_indexer.SUPPORTED_MODEL_EXTENSIONS}
+            sidecar_fn = model_organizer.find_sidecar_files
+            cat_file = self._paths.model_catalog
+            mirror_file = root / ".model_catalog.json"
+
+        source = cat_file if cat_file.is_file() else mirror_file
+        catalog = _read_json_dict(source) if source.is_file() else {}
+
+        stats = {
+            "dirs": 0,
+            "files": 0,
+            "indexed": 0,
+            "total_bytes": 0,
+            "truncated": False,
+        }
+        max_files = 3000
+        max_depth = 10
+
+        def _walk(dir_path: Path, depth: int) -> List[Dict[str, Any]]:
+            nodes: List[Dict[str, Any]] = []
+            try:
+                entries = sorted(
+                    dir_path.iterdir(),
+                    key=lambda p: (not p.is_dir(), p.name.lower()),
+                )
+            except OSError:
+                return nodes
+
+            for item in entries:
+                if item.name.startswith("."):
+                    continue
+                if item.is_dir():
+                    if depth >= max_depth:
+                        continue
+                    children = _walk(item, depth + 1)
+                    file_count = sum(
+                        c.get("file_count", 1) if c["type"] == "dir" else 1
+                        for c in children
+                    )
+                    dir_size = sum(c.get("size", 0) for c in children)
+                    # Include directory even if empty so users see the real disk layout.
+                    stats["dirs"] += 1
+                    nodes.append(
+                        {
+                            "name": item.name,
+                            "rel_path": item.relative_to(root).as_posix(),
+                            "type": "dir",
+                            "size": dir_size,
+                            "file_count": file_count,
+                            "children": children,
+                        }
+                    )
+                elif item.is_file() and item.suffix.lower() in exts:
+                    if stats["files"] >= max_files:
+                        stats["truncated"] = True
+                        continue
+                    rel = item.relative_to(root).as_posix()
+                    try:
+                        fsize = item.stat().st_size
+                    except OSError:
+                        fsize = 0
+                    stats["files"] += 1
+                    stats["total_bytes"] += fsize
+                    entry = catalog.get(rel)
+                    is_indexed = isinstance(entry, dict)
+                    if is_indexed:
+                        stats["indexed"] += 1
+                    card = entry.get("card") if is_indexed and isinstance(entry.get("card"), dict) else {}
+                    sidecars = len(sidecar_fn(item))
+                    nodes.append(
+                        {
+                            "name": item.name,
+                            "rel_path": rel,
+                            "type": "file",
+                            "size": fsize,
+                            "sidecars": sidecars,
+                            "indexed": is_indexed,
+                            "base_model": str(card.get("base_model") or "") if is_indexed else "",
+                            "category": str(card.get("category") or "") if (is_lora and is_indexed) else "",
+                            "is_nsfw": bool(card.get("is_nsfw", False)) if (is_lora and is_indexed) else False,
+                        }
+                    )
+            return nodes
+
+        children = _walk(root, 0)
+        return {
+            "ok": True,
+            "root": str(root),
+            "root_name": root.name or str(root),
+            "children": children,
+            "stats": stats,
+        }
+
+    def get_directory_tree(self, kind: str) -> Dict[str, Any]:
+        norm = "lora" if str(kind or "").strip().lower() == "lora" else "model"
+        return self._build_tree_payload(norm)
+
     # ------------------------------------------------------------------
     # Tool 1: LoRA Organizer
     # ------------------------------------------------------------------
@@ -785,6 +900,32 @@ class ToolboxAPI:
     # ------------------------------------------------------------------
     # Tool 3: Workflow Profile Wizard
     # ------------------------------------------------------------------
+    def _scan_workflow_data(self, data: Any, wf_path: Path | None, display_name: str) -> Dict[str, Any]:
+        import wizard
+
+        if isinstance(data, dict) and "nodes" in data and "links" in data:
+            return {"ok": False, "code": "not_api", "error": "Canvas UI JSON detected instead of API JSON."}
+        if not wizard.is_api_workflow(data):
+            return {"ok": False, "code": "empty_wf", "error": "No valid ComfyUI API nodes found."}
+
+        candidates = wizard.scan_workflow(data)
+        stem = wf_path.stem if wf_path is not None else Path(display_name).stem
+        profile_name = wizard.sanitize_profile_name(stem or "MyWorkflow")
+        if wf_path is not None:
+            container_path = wizard.infer_container_workflow_path(wf_path)
+            path_str = str(wf_path)
+        else:
+            fname = Path(display_name).name or f"{profile_name}.json"
+            container_path = f"/workflows/{fname}"
+            path_str = fname
+        return {
+            "ok": True,
+            "path": path_str,
+            "profile_name": profile_name,
+            "workflow_path": container_path,
+            "candidates": candidates,
+        }
+
     def scan_workflow_file(self, wf_path_str: str) -> Dict[str, Any]:
         import wizard
 
@@ -798,21 +939,15 @@ class ToolboxAPI:
             data = json.loads(wf_path.read_text(encoding="utf-8-sig"))
         except Exception as exc:
             return {"ok": False, "code": "bad_json", "error": str(exc)}
-        if isinstance(data, dict) and "nodes" in data and "links" in data:
-            return {"ok": False, "code": "not_api", "error": "Canvas UI JSON detected instead of API JSON."}
-        if not wizard.is_api_workflow(data):
-            return {"ok": False, "code": "empty_wf", "error": "No valid ComfyUI API nodes found."}
+        return self._scan_workflow_data(data, wf_path, wf_path.name)
 
-        candidates = wizard.scan_workflow(data)
-        profile_name = wizard.sanitize_profile_name(wf_path.stem)
-        container_path = wizard.infer_container_workflow_path(wf_path)
-        return {
-            "ok": True,
-            "path": str(wf_path),
-            "profile_name": profile_name,
-            "workflow_path": container_path,
-            "candidates": candidates,
-        }
+    def scan_workflow_content(self, filename: str, content: str) -> Dict[str, Any]:
+        try:
+            cleaned = str(content or "").lstrip("\ufeff")
+            data = json.loads(cleaned)
+        except Exception as exc:
+            return {"ok": False, "code": "bad_json", "error": str(exc)}
+        return self._scan_workflow_data(data, None, str(filename or "workflow.json"))
 
     def scan_lora_routes(self, lora_dir_str: str = "") -> Dict[str, Any]:
         import wizard

@@ -166,6 +166,7 @@
         <div class="card">
           <div class="tabs">
             <button class="tab-btn active" data-subtab="lora-preview" data-i18n="common_tab_preview"></button>
+            <button class="tab-btn" data-subtab="lora-tree" data-i18n="common_tab_lora_dir"></button>
             <button class="tab-btn" data-subtab="lora-log" data-i18n="common_tab_log"></button>
           </div>
 
@@ -182,6 +183,21 @@
             </div>
             <div id="loraPreviewContainer">
               <div class="empty-state" data-i18n="lora_preview_empty"></div>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-lora-tree">
+            <div class="tree-toolbar">
+              <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+                <button class="btn btn-sm" id="loraTreeRefreshBtn" data-i18n="common_refresh"></button>
+                <button class="btn btn-sm" id="loraTreeExpandBtn" data-i18n="common_tree_expand_all"></button>
+                <button class="btn btn-sm" id="loraTreeCollapseBtn" data-i18n="common_tree_collapse_all"></button>
+                <span class="tree-meta" id="loraTreeMeta"></span>
+              </div>
+              <input class="input" style="max-width:260px;" id="loraTreeSearchInput" data-i18n-ph="common_tree_search" />
+            </div>
+            <div id="loraTreeContainer">
+              <div class="empty-state" data-i18n="common_tree_empty"></div>
             </div>
           </div>
 
@@ -272,6 +288,7 @@
         <div class="card">
           <div class="tabs">
             <button class="tab-btn active" data-subtab="model-preview" data-i18n="common_tab_preview"></button>
+            <button class="tab-btn" data-subtab="model-tree" data-i18n="common_tab_model_dir"></button>
             <button class="tab-btn" data-subtab="model-log" data-i18n="common_tab_log"></button>
           </div>
 
@@ -289,6 +306,21 @@
             </div>
             <div id="modelPreviewContainer">
               <div class="empty-state" data-i18n="model_preview_empty"></div>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="panel-model-tree">
+            <div class="tree-toolbar">
+              <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+                <button class="btn btn-sm" id="modelTreeRefreshBtn" data-i18n="common_refresh"></button>
+                <button class="btn btn-sm" id="modelTreeExpandBtn" data-i18n="common_tree_expand_all"></button>
+                <button class="btn btn-sm" id="modelTreeCollapseBtn" data-i18n="common_tree_collapse_all"></button>
+                <span class="tree-meta" id="modelTreeMeta"></span>
+              </div>
+              <input class="input" style="max-width:260px;" id="modelTreeSearchInput" data-i18n-ph="common_tree_search" />
+            </div>
+            <div id="modelTreeContainer">
+              <div class="empty-state" data-i18n="common_tree_empty"></div>
             </div>
           </div>
 
@@ -532,6 +564,19 @@
         <button class="btn" id="confirmCancelBtn" data-i18n="common_cancel"></button>
         <button class="btn btn-primary" id="confirmOkBtn" data-i18n="common_confirm"></button>
       </div>
+    </div>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div class="drop-overlay" id="dropOverlay">
+    <div class="drop-box">
+      <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="17 8 12 3 7 8"></polyline>
+        <line x1="12" y1="3" x2="12" y2="15"></line>
+      </svg>
+      <h3 data-i18n="wizard_drop_title"></h3>
+      <p data-i18n="wizard_drop_sub"></p>
     </div>
   </div>
 
