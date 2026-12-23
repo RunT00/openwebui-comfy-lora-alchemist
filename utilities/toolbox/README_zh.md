@@ -7,6 +7,10 @@
 - **工作流向导**：支持直接拖拽/浏览导入 ComfyUI `Export (API)` 工作流 JSON（应用内拦截解析），**也支持直接粘贴已有的 `WORKFLOW_PROFILES` Valve 文本（单档/多档）**并无损保留高级字段与注释行；支持多配置档标签切换（新建/复制/删除）、带彩色标签的节点编辑、Latent 固定宽高、KSampler 参数覆盖、自动扫描 `LORA_DIR` 路由、右侧切换「当前 / 全部」实时预览并一键复制全部或保存。
 - **全局设置**：统一管理共享配置（`config/shared_config.local.json`，带未保存更改提醒）、LLM 接口测试与模型快速选择、Civitai Key，以及共享自定义底模库（`config/base_models.local.json`）；后台有任务运行时关闭窗口会弹出防误关确认。
 
+## 下载使用（Windows 推荐）
+
+前往 [GitHub Releases](https://github.com/RunT00/openwebui-comfy-lora-alchemist/releases) 下载最新版 `alchemist-toolbox-windows-x64.zip`，完整解压整个 `alchemist_toolbox/` 文件夹（保持 `_internal/` 与 `alchemist_toolbox.exe` 同目录），双击 `alchemist_toolbox.exe` 即可运行。相邻目录中的原有 `.bat` 脚本保留作为零依赖命令行备用方案。
+
 ## 双模式路径兼容
 
 - **仓库模式**（在仓库目录内运行或打包后放在仓库里）：自动识别并复用现有的 `config/` 和 `utilities/*/workspace/`，无缝继承已有索引、自定义底模和回滚记录。

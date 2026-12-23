@@ -6,7 +6,7 @@
 
 - **ComfyUI Image Generator & LoRA Pairing (`tools/`)**: Pairs LoRAs from a distilled index, auto-injects trigger words, streams live progress, and imports/exports `.recipe.json` files.
 - **Visual Self-Inspector (`tools/`)**: Checks generated images for anatomy/limb defects and performs bounded seed-locked retries.
-- **Local Organizers & Wizard (`utilities/`)**: `lora_organizer` builds `.pairing_catalog.json` **without moving or renaming LoRA files**; `model_organizer` computes SHA-256 hashes, queries Civitai, builds `.model_catalog.json`, and optionally organizes `diffusion_models/`; `workflow_profile_wizard` generates `WORKFLOW_PROFILES` interactively.
+- **Local Desktop Toolbox & CLI Utilities (`utilities/`)**: **Alchemist Toolbox** (Windows GUI app from GitHub Releases) bundles all three utilities—`lora_organizer` (builds `.pairing_catalog.json` **without moving or renaming LoRA files**), `model_organizer` (SHA-256, Civitai lookup, `.model_catalog.json`, optional folder sorting), and `workflow_profile_wizard` (visual `WORKFLOW_PROFILES` editor & generator). Legacy `.bat` CLI scripts remain available as a zero-dependency fallback.
 - **Context Compression & VRAM Cleanup (`functions/`, `tools/`)**: Keeps multi-turn image sessions compact and frees idle ComfyUI VRAM.
 
 > **Disclaimer**: No ComfyUI workflows or model weights are included. Python tools and functions run with server permissions—review the source code before installing.
@@ -41,7 +41,7 @@ Indexes: [tools](tools/README.md) · [functions](functions/README.md) · [models
 
 - **Open WebUI**: `>= 0.14.0` recommended (plugin headers declare `0.4.0`).
 - **ComfyUI**: Running and reachable from Open WebUI, with your own API-format workflow JSON and model/LoRA weights.
-- **Python**: `>= 3.10` on the host for `utilities/` (standard library only).
+- **Python**: `>= 3.10` on the host only if running `utilities/` from source or legacy `.bat` launchers (Windows users can download the packaged **Alchemist Toolbox** exe from Releases instead).
 - **Dependencies**: Install [`requirements.txt`](requirements.txt) in Open WebUI's Python environment (`python -m pip install -r requirements.txt` for native installs, or `docker exec -it <container_name> pip install requests Pillow pydantic` for Docker—default container name is often `open-webui`).
 - **LLM / Vision API**: An OpenAI-compatible endpoint (e.g., Ollama) for metadata indexing, auto-summary, and image inspection.
 - **Userscripts (optional)**: Tampermonkey or Violentmonkey browser extension.
@@ -76,12 +76,12 @@ services:
 
 ### Step 2: (Recommended) Build Your Local LoRA Index
 
-1. Run `utilities/lora_organizer/lora_organizer_en.bat` (or `lora_organizer_zh.bat`).
-2. Enter your host LoRA folder, local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`), and optional `CIVITAI_API_KEY` (skip with Enter; editable later in Settings).
-3. Choose **`[1] Build / Update LoRA Pairing Index`** to generate `.pairing_catalog.json` inside your LoRA root folder **without moving or renaming any files**.
-
-- **Optional — `model_organizer`**: Run `utilities/model_organizer/model_organizer_en.bat` (or `model_organizer_zh.bat`) to hash `diffusion_models/` with SHA-256, look up Civitai metadata, build `.model_catalog.json`, verify `semantic_hash`, and optionally sort models into base-model folders.
-- **Shared defaults & custom base models**: The local utilities share `LORA_DIR`, `MODEL_DIR`, `LLM_URL`, `LLM_MODEL`, and `CIVITAI_API_KEY` via gitignored `config/shared_config.local.json` (template: [`config/shared_config.example.json`](config/shared_config.example.json)). Defaults for base model names live in [`config/base_models.default.json`](config/base_models.default.json); add new names via **Settings → `[6]`** in either organizer (writes to gitignored `config/base_models.local.json`).
+- **Recommended (Windows GUI — Alchemist Toolbox)**:
+  1. Download `alchemist-toolbox-windows-x64.zip` from the latest [GitHub Releases](https://github.com/RunT00/openwebui-comfy-lora-alchemist/releases), extract the entire `alchemist_toolbox/` folder (keep `_internal/` next to `alchemist_toolbox.exe`), and launch `alchemist_toolbox.exe`.
+  2. Open **Settings**, configure your host `LORA_DIR` (and optional `MODEL_DIR`), local OpenAI-compatible LLM endpoint (e.g., `http://127.0.0.1:11434/v1`), and optional `CIVITAI_API_KEY`, then click **Save Config**.
+  3. Switch to **LoRA Organizer** and click **Build / Update Index** to generate `.pairing_catalog.json` inside your LoRA root folder **without moving or renaming any files**. (Use **Model Organizer** to hash/verify/sort `diffusion_models/`.)
+- **Fallback (Zero-Dependency `.bat` CLI)**: Run `utilities/lora_organizer/lora_organizer_en.bat` (or `lora_organizer_zh.bat`), or `utilities/model_organizer/model_organizer_en.bat` (or `model_organizer_zh.bat`) if you prefer running directly with host Python / ComfyUI `python_embeded`.
+- **Shared defaults & custom base models**: Both the Toolbox and `.bat` scripts share `LORA_DIR`, `MODEL_DIR`, `LLM_URL`, `LLM_MODEL`, and `CIVITAI_API_KEY` via gitignored `config/shared_config.local.json` (template: [`config/shared_config.example.json`](config/shared_config.example.json)). Defaults for base model names live in [`config/base_models.default.json`](config/base_models.default.json); add custom names in **Toolbox → Settings** or via **Settings → `[6]`** in either `.bat` organizer (writes to gitignored `config/base_models.local.json`).
 
 ---
 
@@ -101,7 +101,8 @@ Import in the order below; check each directory README for file lists, versions,
 ### Step 4: Configure `WORKFLOW_PROFILES` (Required)
 
 Choose the easiest setup path:
-- **Local Wizard**: Run [`workflow_profile_wizard_en.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat) ([ZH](utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat)), drag in your API workflow `.json` (and optionally your LoRA folder), and paste the generated `=== start ===` / `=== end ===` block into Valves.
+- **Recommended — Alchemist Toolbox GUI**: Open **Workflow Wizard** in `alchemist_toolbox.exe` (download from [GitHub Releases](https://github.com/RunT00/openwebui-comfy-lora-alchemist/releases)), drag & drop your API workflow `.json` (or paste existing `WORKFLOW_PROFILES` Valve text to edit multiple profiles), tweak nodes/parameters visually, and copy the highlighted `=== start ===` / `=== end ===` block into Valves.
+- **Fallback — `.bat` CLI Wizard**: Run [`workflow_profile_wizard_en.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat) ([ZH](utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat)).
 - **AI Auto-Setup**: Give your exported API workflow `.json` and [`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md) to an AI coding assistant to generate the profile for you.
 - **Manual Setup**: Follow the steps below.
 

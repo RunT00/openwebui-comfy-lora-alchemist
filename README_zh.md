@@ -6,7 +6,7 @@
 
 - **ComfyUI 智能生图与 LoRA 搭配（`tools/`）**：从蒸馏索引匹配 LoRA、自动注入触发词、WebSocket 实时推送进度，并支持导入/导出 `.recipe.json` 配方。
 - **视觉自检（`tools/`）**：检查生成图的肢体/手部崩坏，支持按 `max_retries` 进行锁定种子的有限次重绘。
-- **本地整理与配置向导（`utilities/`）**：`lora_organizer` 生成 `.pairing_catalog.json`（**不移动或重命名现有 LoRA 文件**）；`model_organizer` 计算 SHA-256、反查 Civitai、生成 `.model_catalog.json` 并可选按底模整理 `diffusion_models/`；`workflow_profile_wizard` 交互式生成 `WORKFLOW_PROFILES`。
+- **本地桌面工具箱与备用脚本（`utilities/`）**：推荐从 Releases 下载 **Alchemist Toolbox**（Windows 桌面端，三合一整合）：`lora_organizer` 生成 `.pairing_catalog.json`（**不移动或重命名现有 LoRA 文件**）、`model_organizer` 计算 SHA-256 / 反查 Civitai / 生成 `.model_catalog.json` 并可选归档 `diffusion_models/`、`workflow_profile_wizard` 可视化生成与编辑 `WORKFLOW_PROFILES`。原有 `.bat` 命令行入口保留作为零依赖备用方案。
 - **上下文压缩与显存清理（`functions/`、`tools/`）**：控制长对话体积，在空闲或达到轮次后自动释放 ComfyUI 显存。
 
 > **免责声明**：本仓库不包含任何 ComfyUI 工作流文件或模型/LoRA 权重。部分插件具备访问服务器本地目录与局域网接口的权限，安装前请自行审查代码。
@@ -41,7 +41,7 @@
 
 - **Open WebUI**：推荐 `>= 0.14.0`（插件头部声明为 `0.4.0`）。
 - **ComfyUI**：保持运行且可被 Open WebUI 访问，并自行准备 API 格式工作流 JSON 与模型/LoRA 权重。
-- **Python**：宿主机 `>= 3.10`（`utilities/` 仅使用标准库）。
+- **Python**：仅在从源码运行 `utilities/` 或使用备用 `.bat` 脚本时需要宿主机 Python `>= 3.10`（Windows 用户推荐直接下载 Releases 里的 **Alchemist Toolbox** exe）。
 - **依赖包**：在 Open WebUI 的 Python 环境中安装 [`requirements.txt`](requirements.txt)（宿主机原生安装执行 `python -m pip install -r requirements.txt`；Docker 部署执行 `docker exec -it <容器名> pip install requests Pillow pydantic`，常见容器名为 `open-webui`）。
 - **LLM / 视觉接口**：OpenAI 兼容端点（如 Ollama），用于元数据索引、自动摘要与图像自检。
 - **用户脚本（可选）**：Tampermonkey 或 Violentmonkey 浏览器扩展。
@@ -76,12 +76,12 @@ services:
 
 ### 第二步：（强烈建议）构建本地 LoRA 索引
 
-1. 运行 `utilities/lora_organizer/lora_organizer_zh.bat`（英文版：`lora_organizer_en.bat`）。
-2. 按提示填入宿主机 LoRA 根目录、本地 OpenAI 兼容 LLM 接口（如 `http://127.0.0.1:11434/v1`）以及可选的 `CIVITAI_API_KEY`（回车跳过，后续可在设置菜单修改）。
-3. 选择 **`[1] 构建 / 更新 LoRA 搭配索引`**，在 LoRA 根目录生成 `.pairing_catalog.json`，**全程不移动或重命名任何文件**。
-
-- **可选 — `model_organizer`**：运行 `utilities/model_organizer/model_organizer_zh.bat`（或 `model_organizer_en.bat`），对 `diffusion_models/` 计算 `SHA-256`、反查 Civitai 元数据、核对 `semantic_hash`、生成 `.model_catalog.json`，并可选按底模自动归类。
-- **共享默认配置与自定义底模**：各本地工具通过被 `.gitignore` 忽略的 `config/shared_config.local.json` 自动共享 `LORA_DIR`、`MODEL_DIR`、`LLM_URL`、`LLM_MODEL`、`CIVITAI_API_KEY`（模板见 [`config/shared_config.example.json`](config/shared_config.example.json)）。底模默认规则位于 [`config/base_models.default.json`](config/base_models.default.json)；在任一整理器**设置 → `[6]`** 中可新增自定义底模名称（写入 `config/base_models.local.json`，两个整理器共享生效）。
+- **推荐方式（Windows 桌面端 — Alchemist Toolbox）**：
+  1. 前往 [GitHub Releases](https://github.com/RunT00/openwebui-comfy-lora-alchemist/releases) 下载最新版 `alchemist-toolbox-windows-x64.zip`，完整解压整个 `alchemist_toolbox/` 文件夹（保持 `_internal/` 与 `alchemist_toolbox.exe` 同目录）并双击运行。
+  2. 打开 **全局设置**，填入宿主机 `LORA_DIR`（以及可选的 `MODEL_DIR`）、本地 OpenAI 兼容 LLM 接口（如 `http://127.0.0.1:11434/v1`）与可选 `CIVITAI_API_KEY`，点击 **保存配置**。
+  3. 切到 **LoRA 整理助手**，点击 **生成 / 更新索引**，即可在 LoRA 根目录生成 `.pairing_catalog.json`，**全程不移动或重命名任何文件**。（需要校验/归档 `diffusion_models/` 时使用 **底模整理助手**。）
+- **备用方式（零依赖 `.bat` 命令行脚本）**：如果偏好直接用宿主机 Python 或 ComfyUI `python_embeded` 运行，可继续使用 `utilities/lora_organizer/lora_organizer_zh.bat`（英文版：`lora_organizer_en.bat`）与 `utilities/model_organizer/model_organizer_zh.bat`（英文版：`model_organizer_en.bat`）。
+- **共享默认配置与自定义底模**：桌面工具箱与 `.bat` 脚本通过被 `.gitignore` 忽略的 `config/shared_config.local.json` 自动共享 `LORA_DIR`、`MODEL_DIR`、`LLM_URL`、`LLM_MODEL`、`CIVITAI_API_KEY`（模板见 [`config/shared_config.example.json`](config/shared_config.example.json)）。底模默认规则位于 [`config/base_models.default.json`](config/base_models.default.json)；可在 **Toolbox → 全局设置** 或任一 `.bat` 整理器的**设置 → `[6]`** 中新增自定义底模名称（写入 `config/base_models.local.json`，两边共享生效）。
 
 ---
 
@@ -101,7 +101,8 @@ services:
 ### 第四步：填写 `WORKFLOW_PROFILES`（必做）
 
 推荐选择最省事的方式：
-- **本地双击向导**：运行 [`workflow_profile_wizard_zh.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat)（[英文版](utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat)），拖入 API 工作流 `.json`（可选再拖入 LoRA 目录），生成后直接粘贴进 Valves。
+- **推荐 — Alchemist Toolbox 桌面端**：在 `alchemist_toolbox.exe`（从 [GitHub Releases](https://github.com/RunT00/openwebui-comfy-lora-alchemist/releases) 下载）中打开 **工作流向导**，直接拖入 API 工作流 `.json`（或粘贴已有的 `WORKFLOW_PROFILES` Valve 文本进行多配置档编辑），可视化勾选节点与参数后复制高亮结果粘贴进 Valves。
+- **备用 — `.bat` 命令行向导**：运行 [`workflow_profile_wizard_zh.bat`](utilities/workflow_profile_wizard/workflow_profile_wizard_zh.bat)（[英文版](utilities/workflow_profile_wizard/workflow_profile_wizard_en.bat)）。
 - **AI 自动生成**：将导出的 API 工作流 `.json` 和 [`docs/workflow_profile_generator.md`](docs/workflow_profile_generator.md) 一起交给 AI 编程助手自动生成配置。
 - **手动填写**：参考下方说明。
 

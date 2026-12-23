@@ -7,6 +7,10 @@ Unified desktop GUI (`pywebview` + lightweight HTML/CSS/JS) combining all three 
 - **Workflow Profile Wizard**: drag & drop or browse an exported ComfyUI API workflow JSON (intercepted cleanly inside the app without opening an external editor), **or paste existing `WORKFLOW_PROFILES` Valve text (single or multi-profile)** with lossless round-trip preservation of advanced/comment lines; manage multiple profile tabs (new/duplicate/delete), pick nodes with color role badges, pin latent WxH, override KSampler parameters, auto-scan LoRA routes from `LORA_DIR`, live-preview **Current / All Profiles**, and copy or save.
 - **Settings**: shared config (`config/shared_config.local.json`) with unsaved-change guard, LLM connection tester (with model picker), Civitai API key management, and shared custom base model manager (`config/base_models.local.json`). Closing the window warns if a background task is still running.
 
+## Download (Recommended for Windows Users)
+
+Download `alchemist-toolbox-windows-x64.zip` from the latest [GitHub Releases](https://github.com/RunT00/openwebui-comfy-lora-alchemist/releases), extract the entire `alchemist_toolbox/` folder (keep `_internal/` next to `alchemist_toolbox.exe`), and double-click `alchemist_toolbox.exe`. Legacy `.bat` scripts in the sibling utility folders remain available as a zero-dependency CLI fallback.
+
 ## Dual-Mode Path Behavior
 
 - **Repo mode** (launched inside this repository): automatically reuses the existing `config/` and `utilities/*/workspace/` directories so existing catalogs, custom base models, and rollback logs are preserved.
