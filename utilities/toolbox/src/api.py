@@ -909,8 +909,56 @@ class ToolboxAPI:
             return {"ok": False, "code": "empty_wf", "error": "No valid ComfyUI API nodes found."}
 
         candidates = wizard.scan_workflow(data)
-        # Enrich samplers and latents with their current JSON values for UI placeholders.
+        # Enrich samplers and latents with JSON metadata for UI display & placeholders.
         if isinstance(data, dict):
+            model_loader_keys = {
+                "UNETLoader": ("unet_name", "model_name", "diffusion_model"),
+                "UnetLoaderGGUF": ("unet_name", "model_name", "diffusion_model"),
+                "CheckpointLoaderSimple": ("ckpt_name", "model_name"),
+                "CheckpointLoader": ("ckpt_name", "model_name"),
+                "ModelLoader": ("model_name", "ckpt_name", "unet_name"),
+            }
+
+            def _trace_models(start_nid: str) -> List[str]:
+                found: List[str] = []
+                seen_names: set[str] = set()
+                start_node = data.get(start_nid)
+                if not isinstance(start_node, dict):
+                    return found
+                start_inputs = start_node.get("inputs") if isinstance(start_node.get("inputs"), dict) else {}
+                model_link = start_inputs.get("model")
+                if not (isinstance(model_link, list) and len(model_link) >= 1):
+                    return found
+                queue: List[str] = [str(model_link[0])]
+                visited: set[str] = set()
+                while queue:
+                    cur_id = queue.pop(0)
+                    if cur_id in visited:
+                        continue
+                    visited.add(cur_id)
+                    node = data.get(cur_id)
+                    if not isinstance(node, dict):
+                        continue
+                    cls_type = str(node.get("class_type") or "").strip()
+                    inp = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+                    if cls_type in model_loader_keys:
+                        for mk in model_loader_keys[cls_type]:
+                            val = inp.get(mk)
+                            if isinstance(val, str) and val.strip():
+                                norm = val.strip().replace("\\", "/")
+                                if norm.lower() not in seen_names:
+                                    seen_names.add(norm.lower())
+                                    found.append(norm)
+                                break
+                        continue
+                    # Follow all upstream links (handles LoRA, AuraFlow, NAG, If/Else, Switch, ModelMerge, etc.).
+                    for v in inp.values():
+                        if isinstance(v, list) and len(v) >= 1 and isinstance(v[0], (str, int)):
+                            nxt = str(v[0])
+                            if nxt in data and nxt not in visited:
+                                queue.append(nxt)
+                return found
+
             for s in candidates.get("samplers") or []:
                 node = data.get(str(s.get("node_id")))
                 inp = node.get("inputs") if isinstance(node, dict) and isinstance(node.get("inputs"), dict) else {}
@@ -920,6 +968,7 @@ class ToolboxAPI:
                     if isinstance(val, (int, float, str)) and not isinstance(val, bool) and str(val).strip():
                         defaults[pk] = val
                 s["defaults"] = defaults
+                s["upstream_models"] = _trace_models(str(s.get("node_id")))
             for lt in candidates.get("latents") or []:
                 node = data.get(str(lt.get("node_id")))
                 inp = node.get("inputs") if isinstance(node, dict) and isinstance(node.get("inputs"), dict) else {}

@@ -30,6 +30,7 @@
       negManual: [],
       latentSelected: new Set(),
       latentPins: {},
+      latentManual: [],
       outputSelected: new Set(),
       loadImageSelected: new Set(),
       samplers: [],
@@ -650,14 +651,14 @@
   async function doWizardRender() {
     if (!state.wizard.loaded) return;
     const c = state.wizard.candidates;
-    const latentOverride = ($("wizLatentOverride").value || "").trim();
-    const latentId = latentOverride || Array.from(state.wizard.latentSelected).map((nid) => {
+    const latentTokens = Array.from(state.wizard.latentSelected).map((nid) => {
       const pin = state.wizard.latentPins[nid];
       if (pin && pin.enabled && pin.w && pin.h) {
         return `${nid}:${pin.w}x${pin.h}`;
       }
       return nid;
-    }).join(", ");
+    });
+    const latentId = [...latentTokens, ...state.wizard.latentManual].join(", ");
     const payload = {
       profile_name: $("wizProfileName").value,
       desc: $("wizDesc").value,
@@ -766,11 +767,12 @@
 
   function renderLatentNodeList(items) {
     const box = $("wizLatentList");
-    if (!items.length) {
+    const manualArr = state.wizard.latentManual || [];
+    if (!items.length && !manualArr.length) {
       box.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
       return;
     }
-    box.innerHTML = items.map((it) => {
+    const autoHtml = items.map((it) => {
       const nid = it.node_id;
       const checked = state.wizard.latentSelected.has(nid) ? "checked" : "";
       const pin = state.wizard.latentPins[nid] || { enabled: false, w: it.width ? String(it.width) : "", h: it.height ? String(it.height) : "" };
@@ -791,7 +793,20 @@
         </div>
         ${pinControls}
       </div>`;
-    }).join("");
+    });
+    const manualHtml = manualArr.map((entry, idx) => `<div class="node-item" style="align-items:center;">
+      <span class="badge badge-info">${esc(t("wizard_manual_add"))}</span>
+      <span class="mono" style="flex:1">${esc(entry)}</span>
+      <button type="button" class="btn btn-sm btn-ghost" data-lat-rm-manual="${idx}">×</button>
+    </div>`);
+    box.innerHTML = [...autoHtml, ...manualHtml].join("");
+    box.querySelectorAll("[data-lat-rm-manual]").forEach((btn) => {
+      btn.onclick = () => {
+        state.wizard.latentManual.splice(Number(btn.dataset.latRmManual), 1);
+        renderLatentNodeList(items);
+        scheduleWizardRender();
+      };
+    });
     box.querySelectorAll("[data-lat-cb]").forEach((cb) => {
       cb.onchange = () => {
         if (cb.checked) state.wizard.latentSelected.add(cb.dataset.latCb);
@@ -826,6 +841,37 @@
     });
   }
 
+  function renderOutputNodeList(items) {
+    const box = $("wizOutputList");
+    if (!items.length) {
+      box.innerHTML = `<div class="field-hint">${esc(t("wizard_none_detected"))}</div>`;
+      return;
+    }
+    const isPreviewNode = (cls) => String(cls || "").toLowerCase().includes("preview");
+    box.innerHTML = items.map((it) => {
+      const checked = state.wizard.outputSelected.has(it.node_id) ? "checked" : "";
+      const preview = isPreviewNode(it.class_type);
+      const roleBadge = preview
+        ? `<span class="badge badge-warn">${esc(t("wizard_output_preview"))}</span>`
+        : `<span class="badge badge-ok">${esc(t("wizard_output_save"))}</span>`;
+      return `<label class="node-item">
+        <input type="checkbox" data-node-id="${esc(it.node_id)}" ${checked} />
+        <div class="node-item-meta">
+          <span class="badge badge-accent">#${esc(it.node_id)}</span>
+          <strong>${esc(it.class_type)}</strong>
+          ${roleBadge}
+        </div>
+      </label>`;
+    }).join("");
+    box.querySelectorAll("[data-node-id]").forEach((cb) => {
+      cb.onchange = () => {
+        if (cb.checked) state.wizard.outputSelected.add(cb.dataset.nodeId);
+        else state.wizard.outputSelected.delete(cb.dataset.nodeId);
+        scheduleWizardRender();
+      };
+    });
+  }
+
   function renderWizardLists() {
     const c = state.wizard.candidates;
     if (!c) return;
@@ -840,7 +886,7 @@
     renderPromptList("wizPosList", posPool, state.wizard.posSelected, state.wizard.posManual);
     renderPromptList("wizNegList", negPool, state.wizard.negSelected, state.wizard.negManual);
     renderLatentNodeList(c.latents || []);
-    renderSimpleNodeList("wizOutputList", c.outputs || [], state.wizard.outputSelected);
+    renderOutputNodeList(c.outputs || []);
     renderSimpleNodeList("wizLoadImageList", c.load_images || [], state.wizard.loadImageSelected);
 
     const SAMPLER_KEYS = ["steps", "cfg", "denoise", "sampler_name", "scheduler"];
@@ -870,12 +916,22 @@
               }).join("")}
             </div>`
           : "";
+        const upModels = s.upstream_models || [];
+        let upHtml = "";
+        if (upModels.length === 1) {
+          const shortName = upModels[0].split("/").pop();
+          upHtml = `<span class="badge badge-info" title="${esc(upModels[0])}">${esc(shortName)}</span>`;
+        } else if (upModels.length > 1) {
+          const shortNames = upModels.map((m) => m.split("/").pop()).join(" / ");
+          upHtml = `<span class="badge badge-warn" title="${esc(upModels.join("\n"))}">${esc(t("wizard_sampler_multi_model"))}: ${esc(shortNames)}</span>`;
+        }
         return `<div class="node-item">
           <input type="checkbox" data-samp-en="${i}" ${s.enabled ? "checked" : ""} />
           <div class="node-item-body">
             <div class="node-item-meta">
               <span class="badge badge-accent">#${esc(s.node_id)}</span>
               <strong>${esc(s.class_type)}</strong>
+              ${upHtml}
             </div>
             <div class="inline-fields">
               <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
@@ -987,6 +1043,7 @@
     state.wizard.negManual = [];
     state.wizard.latentSelected = new Set((c.latents || []).slice(0, 1).map((x) => x.node_id));
     state.wizard.latentPins = {};
+    state.wizard.latentManual = [];
     state.wizard.outputSelected = new Set((c.outputs || []).slice(0, 1).map((x) => x.node_id));
     state.wizard.loadImageSelected = new Set();
     state.wizard.samplers = (c.samplers || []).map((s, i) => ({
@@ -995,6 +1052,7 @@
       alias: (c.samplers.length === 1) ? "main" : `stage${i + 1}`,
       desc: "",
       defaults: s.defaults || {},
+      upstream_models: s.upstream_models || [],
       params: {},
       enabled: true,
     }));
@@ -1003,7 +1061,7 @@
     $("wizProfileName").value = res.profile_name;
     $("wizDesc").value = state.lang === "zh" ? "默认文生图工作流" : "Default text-to-image workflow";
     $("wizContainerPath").value = res.workflow_path;
-    $("wizLatentOverride").value = "";
+    $("wizLatentManual").value = "";
     $("wizIncludeLoadersChk").checked = false;
 
     const loraDir = ($("wizLoraDir").value || "").trim() || state.config.LORA_DIR || "";
@@ -1352,7 +1410,15 @@
       renderWizardLists();
       scheduleWizardRender();
     };
-    ["wizProfileName", "wizDesc", "wizContainerPath", "wizLatentOverride"].forEach((id) => {
+    $("wizLatentAddBtn").onclick = () => {
+      const v = ($("wizLatentManual").value || "").trim();
+      if (!v) return;
+      state.wizard.latentManual.push(v);
+      $("wizLatentManual").value = "";
+      renderWizardLists();
+      scheduleWizardRender();
+    };
+    ["wizProfileName", "wizDesc", "wizContainerPath"].forEach((id) => {
       $(id).oninput = scheduleWizardRender;
     });
     $("wizIncludeLoadersChk").onchange = scheduleWizardRender;
