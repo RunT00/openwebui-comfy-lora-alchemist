@@ -1408,6 +1408,7 @@
               <span class="badge badge-accent">#${esc(s.node_id)}</span>
               <strong>${esc(s.class_type)}</strong>
               ${upHtml}
+              <button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto; padding:2px 6px;" data-samp-rm="${i}" title="Remove">×</button>
             </div>
             <div class="inline-fields">
               <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
@@ -1420,6 +1421,13 @@
       }).join("");
       sampBox.querySelectorAll("[data-samp-en]").forEach((cb) => {
         cb.onchange = () => { state.wizard.samplers[cb.dataset.sampEn].enabled = cb.checked; scheduleWizardRender(); };
+      });
+      sampBox.querySelectorAll("[data-samp-rm]").forEach((btn) => {
+        btn.onclick = () => {
+          state.wizard.samplers.splice(Number(btn.dataset.sampRm), 1);
+          renderWizardLists();
+          scheduleWizardRender();
+        };
       });
       sampBox.querySelectorAll("[data-samp-alias]").forEach((inp) => {
         inp.oninput = () => { state.wizard.samplers[inp.dataset.sampAlias].alias = inp.value; scheduleWizardRender(); };
@@ -1477,6 +1485,7 @@
               <span class="badge badge-accent">#${esc(l.node_id)}</span>
               <strong>${esc(l.class_type)}</strong>
               ${up}${cur}${matched}
+              <button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto; padding:2px 6px;" data-lora-rm="${i}" title="Remove">×</button>
             </div>
             <div class="inline-fields">
               <input class="input mono" list="wizLoraRouteSuggestions" data-lora-route="${i}" value="${esc(l.route)}" placeholder="${esc(t("wizard_lora_route_ph"))}" />
@@ -1487,6 +1496,13 @@
       }).join("");
       loraBox.querySelectorAll("[data-lora-en]").forEach((cb) => {
         cb.onchange = () => { state.wizard.loras[cb.dataset.loraEn].enabled = cb.checked; scheduleWizardRender(); };
+      });
+      loraBox.querySelectorAll("[data-lora-rm]").forEach((btn) => {
+        btn.onclick = () => {
+          state.wizard.loras.splice(Number(btn.dataset.loraRm), 1);
+          renderWizardLists();
+          scheduleWizardRender();
+        };
       });
       loraBox.querySelectorAll("[data-lora-route]").forEach((inp) => {
         inp.oninput = () => { state.wizard.loras[inp.dataset.loraRoute].route = inp.value; scheduleWizardRender(); };
