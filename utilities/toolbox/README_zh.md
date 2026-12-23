@@ -37,3 +37,10 @@ utilities\toolbox\dist\alchemist_toolbox\alchemist_toolbox.exe
 ```
 
 分发时请保留整个 `alchemist_toolbox\` 文件夹（`.exe` 与 `_internal\` 需放在同一目录）。`build/` 与 `dist/` 已加入 `.gitignore`，不会提交进仓库。
+
+## GitHub Actions 云端自动打包
+
+仓库已内置 `.github/workflows/build_toolbox.yml`，可在干净的 `windows-latest` 环境中自动构建 `--onedir` 压缩包（`alchemist-toolbox-windows-x64.zip`）：
+
+- **手动触发**：打开 GitHub 仓库的 **Actions** → **Build Alchemist Toolbox (Windows)** → **Run workflow**，构建完成后下载 Artifact。
+- **发布 Release**：推送 `v*` 或 `toolbox-v*` 标签（如 `git tag toolbox-v1.0.0 && git push origin toolbox-v1.0.0`），会自动打包并将 zip 附到对应的 GitHub Release 资产中（源代码压缩包由 GitHub 自动附带）。

@@ -37,3 +37,10 @@ utilities\toolbox\dist\alchemist_toolbox\alchemist_toolbox.exe
 ```
 
 Keep the entire `alchemist_toolbox\` folder together (it contains `_internal\` alongside the `.exe`). Compiled `build/` and `dist/` outputs are gitignored and should not be committed.
+
+## Automated Build (GitHub Actions)
+
+`.github/workflows/build_toolbox.yml` builds a clean Windows `--onedir` archive (`alchemist-toolbox-windows-x64.zip`) on `windows-latest`:
+
+- **Manual run**: Open the repository **Actions** tab → **Build Alchemist Toolbox (Windows)** → **Run workflow**, then download the artifact.
+- **Release build**: Push a `v*` or `toolbox-v*` tag (e.g., `git tag toolbox-v1.0.0 && git push origin toolbox-v1.0.0`) to automatically attach the zip to a GitHub Release alongside the auto-generated source archives.
