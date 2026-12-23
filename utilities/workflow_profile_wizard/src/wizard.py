@@ -84,7 +84,7 @@ TEXT_EN = {
         "  - y: Write active load_model / load_clip / load_vae lines so Open WebUI overrides those weights from Valves."
     ),
     "none_detected": "  (None auto-detected)",
-    "pick_multi_hint": "Enter number(s) separated by commas, '0' for none, or manual '<id>.<key>' [{default}]: ",
+    "pick_multi_hint": "Enter number(s) separated by commas, '0' for none, or manual '<id>:<key>' [{default}]: ",
     "pick_single_hint": "Enter number, '0' for none, or manual node ID [{default}]: ",
     "pick_stage_alias": "  Stage alias for KSampler #{nid} ({cls}) [{default}]: ",
     "pick_stage_desc": "  Optional note for #{nid} (Enter to skip, 'b' back): ",
@@ -168,7 +168,7 @@ TEXT_ZH = {
         "  - 选 y：启用 load_model / load_clip / load_vae 覆盖项，以后每次生图都会强行用 Open WebUI 配置里的路径替换工作流模型。"
     ),
     "none_detected": "  （未自动检测到候选节点）",
-    "pick_multi_hint": "输入编号（逗号分隔）、0 表示不选，或直接填 '<id>.<key>' [{default}]: ",
+    "pick_multi_hint": "输入编号（逗号分隔）、0 表示不选，或直接填 '<id>:<key>' [{default}]: ",
     "pick_single_hint": "输入编号、0 表示不选，或直接填节点 ID [{default}]: ",
     "pick_stage_alias": "  采样器 #{nid} ({cls}) 的阶段外号 [{default}]: ",
     "pick_stage_desc": "  #{nid} 的可选备注（直接回车跳过，'b' 回退）: ",
@@ -661,7 +661,7 @@ def _prompt_multi_choice(
     for tok in _split_csv(raw):
         if tok.isdigit() and 1 <= int(tok) <= len(prompt_candidates):
             nid, _, key = prompt_candidates[int(tok) - 1]
-            out.append(f"{nid}.{key}")
+            out.append(f"{nid}:{key}")
         else:
             out.append(tok)
     return out
