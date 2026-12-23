@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.7.2
+version: 2.8.0
 license: MIT
 """
 
@@ -5647,6 +5647,8 @@ class Tools:
         verbatim: bool = False,
         switches: Optional[Dict[str, Any]] = None,
         disable_loras: Optional[List[str]] = None,
+        inject_triggers: bool = True,
+        skip_triggers: Optional[List[str]] = None,
         __user__: Optional[Dict[str, Any]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
@@ -5665,9 +5667,11 @@ class Tools:
         :param seed: Optional seed. Leave empty (None) by default so it follows Valves.SEED (and automatically generates a random seed when the Valve is blank or negative); do NOT invent random numbers. Only pass 0 or a positive integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
         :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
-        :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim while still auto-injecting missing LoRA trigger words into prompt only.
+        :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim without auto-injecting LoRA trigger words.
         :param switches: Optional boolean switch overrides mapped by switch name from workflow_switches in list_local_loras (e.g. {"sd_upscale": false, "face_detailer": true}). Leave omitted (None) to use the defaults configured in WORKFLOW_PROFILES / workflow JSON.
         :param disable_loras: Optional list of LoRA names, relative paths, or stems to disable/bypass from the embedded workflow JSON or `WORKFLOW_PROFILES` `fixed_lora` entries (e.g. when a default photorealistic style LoRA conflicts with an anime request). Disables Power Lora Loader slots (`on=false`) or bypasses `LoraLoader`/`LoraLoaderModelOnly` nodes and skips their trigger word injection.
+        :param inject_triggers: Keep True by default to auto-inject missing LoRA trigger words from the catalog/metadata. Set False to disable all trigger word auto-injection (e.g., when a trigger word gets rendered as text/watermark).
+        :param skip_triggers: Optional list of specific trigger words (or comma-separated string) to exclude from auto-injection (e.g. ["w3t-pu55y"] when a specific trigger renders as a watermark while keeping other LoRA triggers).
         """
         if self._is_generating:
             return (
@@ -5684,6 +5688,11 @@ class Tools:
                 profile.get("fixed_loras"), wf_name=wf_name
             )
             normalized_switches = self._normalize_switch_overrides(switches, wf_name=wf_name)
+            parsed_skip_triggers = {
+                s.strip().lower()
+                for s in self._parse_string_list(skip_triggers)
+                if s.strip()
+            }
         except ValueError as e:
             return str(e)
 
@@ -5715,6 +5724,8 @@ class Tools:
             prompt_sig,
             negative_prompt,
             bool(verbatim),
+            bool(inject_triggers),
+            tuple(sorted(parsed_skip_triggers)),
             loras_sig,
             switches_sig,
         )
@@ -6293,15 +6304,21 @@ class Tools:
             prompt_lower = base_prompt.lower()
             injected_triggers: List[str] = []
 
-            for active_lora_name in active_lora_keys_for_triggers:
-                l_info = await asyncio.to_thread(
-                    self._extract_lora_info, active_lora_name, catalog_map
-                )
-                for tw in l_info.get("trigger_words") or []:
-                    tw_clean = str(tw).strip()
-                    if tw_clean and tw_clean.lower() not in prompt_lower:
-                        injected_triggers.append(tw_clean)
-                        prompt_lower += f" {tw_clean.lower()}"
+            if inject_triggers and not verbatim:
+                for active_lora_name in active_lora_keys_for_triggers:
+                    l_info = await asyncio.to_thread(
+                        self._extract_lora_info, active_lora_name, catalog_map
+                    )
+                    for tw in l_info.get("trigger_words") or []:
+                        tw_clean = str(tw).strip()
+                        tw_low = tw_clean.lower()
+                        if (
+                            tw_clean
+                            and tw_low not in parsed_skip_triggers
+                            and tw_low not in prompt_lower
+                        ):
+                            injected_triggers.append(tw_clean)
+                            prompt_lower += f" {tw_low}"
 
             if injected_triggers:
                 prefix = ", ".join(injected_triggers)
@@ -8290,6 +8307,8 @@ class Tools:
         height: Optional[int] = None,
         overrides: Optional[Dict[str, Any]] = None,
         count: int = 1,
+        inject_triggers: bool = True,
+        skip_triggers: Optional[List[str]] = None,
         __files__: Optional[List[Dict[str, Any]]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
@@ -8316,6 +8335,8 @@ class Tools:
         :param height: Optional latent height override (integer >= 64).
         :param overrides: Optional raw node input patch `{"<node_id>": {"<input_key>": <new_value>}}` for any other node edits.
         :param count: Number of images to generate serially (1–4).
+        :param inject_triggers: Keep True by default to auto-inject missing trigger words for newly added LoRAs. Set False to skip auto-injection.
+        :param skip_triggers: Optional list (or comma-separated string) of trigger words to skip during auto-injection (e.g. ["w3t-pu55y"]).
         """
         if self._is_generating:
             return (
@@ -8332,6 +8353,11 @@ class Tools:
             )
             parsed_add_loras = self._parse_lora_edit_list(add_loras)
             parsed_remove_loras = self._parse_string_list(remove_loras)
+            parsed_skip_triggers = {
+                s.strip().lower()
+                for s in self._parse_string_list(skip_triggers)
+                if s.strip()
+            }
             parsed_overrides = self._parse_workflow_overrides(overrides)
             if seed is not None:
                 seed = int(seed)
@@ -8439,7 +8465,7 @@ class Tools:
                     )
 
             # 4. Auto-inject missing trigger words for newly added/enabled LoRAs into positive prompt(s).
-            if added_exact_loras and pos_targets:
+            if inject_triggers and added_exact_loras and pos_targets:
                 injected_triggers: List[str] = []
                 for exact_name in added_exact_loras:
                     l_info = await asyncio.to_thread(
@@ -8447,7 +8473,7 @@ class Tools:
                     )
                     for tw in l_info.get("trigger_words") or []:
                         tw_clean = str(tw).strip()
-                        if not tw_clean:
+                        if not tw_clean or tw_clean.lower() in parsed_skip_triggers:
                             continue
                         already_in_all = all(
                             tw_clean.lower() in str(base_workflow[nid]["inputs"].get(key, "")).lower()
