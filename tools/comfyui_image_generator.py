@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.8.1
+version: 2.8.2
 license: MIT
 """
 
@@ -728,12 +728,79 @@ class Tools:
                 "last_finish_ts": 0.0,
                 "consecutive_blocks": 0,
                 "megapixel_nudged_key": None,
+                "emitted_files": [],
             }
 
         self._turn_states[turn_key] = state
         while len(self._turn_states) > self._MAX_TRACKED_TURNS:
             self._turn_states.pop(next(iter(self._turn_states)))
         return state
+
+    @staticmethod
+    def _is_temporary_chat(
+        __chat_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Return True when Open WebUI is running an unsaved temporary chat (`local:*`)."""
+        meta = __metadata__ if isinstance(__metadata__, dict) else {}
+        raw_chat_id = str(__chat_id__ or meta.get("chat_id") or "").strip().lower()
+        return raw_chat_id.startswith("local:")
+
+    async def _emit_turn_files(
+        self,
+        turn_key: Optional[tuple],
+        turn_state: Dict[str, Any],
+        new_files: List[Dict[str, Any]],
+        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]],
+        __chat_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Accumulate generated files for the active turn and emit them to Open WebUI.
+
+        In saved (non-temporary) chats, Open WebUI's frontend replaces `message.files`
+        with each incoming `files` event payload, so emit the deduplicated cumulative
+        list for the turn. In temporary (`local:*`) chats, the frontend appends incoming
+        files, so emit only newly added entries to avoid live duplicates.
+        """
+        if not new_files:
+            return
+        emitted: List[Dict[str, Any]] = turn_state.setdefault("emitted_files", [])
+        seen = {
+            (str(f.get("type") or ""), str(f.get("url") or ""))
+            for f in emitted
+            if isinstance(f, dict)
+        }
+        added: List[Dict[str, Any]] = []
+        for item in new_files:
+            if not isinstance(item, dict):
+                continue
+            sig = (str(item.get("type") or ""), str(item.get("url") or ""))
+            if sig not in seen:
+                seen.add(sig)
+                emitted.append(item)
+                added.append(item)
+
+        # Keep the turn entry fresh in the bounded LRU dict.
+        turn_state["last_finish_ts"] = time.time()
+        self._turn_states.pop(turn_key, None)
+        self._turn_states[turn_key] = turn_state
+        while len(self._turn_states) > self._MAX_TRACKED_TURNS:
+            self._turn_states.pop(next(iter(self._turn_states)))
+
+        if not __event_emitter__:
+            return
+
+        is_temp = self._is_temporary_chat(
+            __chat_id__=__chat_id__, __metadata__=__metadata__
+        )
+        payload_files = added if is_temp else list(emitted)
+        if payload_files:
+            await __event_emitter__(
+                {
+                    "type": "files",
+                    "data": {"files": payload_files},
+                }
+            )
 
     def _http_get_json(self, url: str, timeout: int = 10) -> Dict[str, Any]:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -5266,6 +5333,9 @@ class Tools:
         __user__: Optional[Dict[str, Any]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Export the selected LoRA combination and strengths as a downloadable .recipe.json file for ComfyUI-Lora-Manager.
@@ -5451,11 +5521,21 @@ class Tools:
         }
 
         if __event_emitter__:
-            await __event_emitter__(
-                {
-                    "type": "files",
-                    "data": {"files": [recipe_file_obj]},
-                }
+            turn_key, has_unique_turn_id = self._build_turn_key(
+                __user__=__user__,
+                __messages__=__messages__,
+                __chat_id__=__chat_id__,
+                __message_id__=__message_id__,
+                __metadata__=__metadata__,
+            )
+            turn_state = self._get_turn_state(turn_key, has_unique_turn_id)
+            await self._emit_turn_files(
+                turn_key,
+                turn_state,
+                [recipe_file_obj],
+                __event_emitter__,
+                __chat_id__=__chat_id__,
+                __metadata__=__metadata__,
             )
             await __event_emitter__(
                 {
@@ -6604,8 +6684,13 @@ class Tools:
                         sampler_notes = iter_sampler_notes
                 except Exception as e:
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {"type": "files", "data": {"files": all_native_files}}
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     return f"Could not parse or validate sampler settings: {e}"
 
@@ -6691,11 +6776,13 @@ class Tools:
                         and all(w in failed_outputs for w in whitelist)
                     ):
                         if all_native_files and __event_emitter__:
-                            await __event_emitter__(
-                                {
-                                    "type": "files",
-                                    "data": {"files": all_native_files},
-                                }
+                            await self._emit_turn_files(
+                                turn_key,
+                                turn_state,
+                                all_native_files,
+                                __event_emitter__,
+                                __chat_id__=__chat_id__,
+                                __metadata__=__metadata__,
                             )
                         if __event_emitter__:
                             await __event_emitter__(
@@ -6718,8 +6805,13 @@ class Tools:
                     if ws_client:
                         await ws_client.close()
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {"type": "files", "data": {"files": all_native_files}}
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     err_detail = e.read().decode("utf-8", errors="ignore")
                     http_node_summary = ""
@@ -6743,8 +6835,13 @@ class Tools:
                     if ws_client:
                         await ws_client.close()
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {"type": "files", "data": {"files": all_native_files}}
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     return f"Could not submit the ComfyUI job: {e}"
 
@@ -6785,11 +6882,13 @@ class Tools:
                             record = history[prompt_id]
                             if record.get("status", {}).get("status_str") == "error":
                                 if all_native_files and __event_emitter__:
-                                    await __event_emitter__(
-                                        {
-                                            "type": "files",
-                                            "data": {"files": all_native_files},
-                                        }
+                                    await self._emit_turn_files(
+                                        turn_key,
+                                        turn_state,
+                                        all_native_files,
+                                        __event_emitter__,
+                                        __chat_id__=__chat_id__,
+                                        __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
                                     await __event_emitter__(
@@ -6894,11 +6993,13 @@ class Tools:
 
                             if not collected_imgs:
                                 if all_native_files and __event_emitter__:
-                                    await __event_emitter__(
-                                        {
-                                            "type": "files",
-                                            "data": {"files": all_native_files},
-                                        }
+                                    await self._emit_turn_files(
+                                        turn_key,
+                                        turn_state,
+                                        all_native_files,
+                                        __event_emitter__,
+                                        __chat_id__=__chat_id__,
+                                        __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
                                     await __event_emitter__(
@@ -6985,11 +7086,13 @@ class Tools:
 
                 if not iter_completed:
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {
-                                "type": "files",
-                                "data": {"files": all_native_files},
-                            }
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     if __event_emitter__:
                         await __event_emitter__(
@@ -7064,11 +7167,13 @@ class Tools:
                 neg_ignore_suffix = f", {neg_ignored_notice}" if neg_ignored_notice else ""
 
                 if __event_emitter__:
-                    await __event_emitter__(
-                        {
-                            "type": "files",
-                            "data": {"files": all_native_files},
-                        }
+                    await self._emit_turn_files(
+                        turn_key,
+                        turn_state,
+                        all_native_files,
+                        __event_emitter__,
+                        __chat_id__=__chat_id__,
+                        __metadata__=__metadata__,
                     )
                     await __event_emitter__(
                         {
@@ -8391,6 +8496,10 @@ class Tools:
         __files__: Optional[List[Dict[str, Any]]] = None,
         __messages__: Optional[List[Dict[str, Any]]] = None,
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
+        __user__: Optional[Dict[str, Any]] = None,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Modify and rerun an original ComfyUI SaveImage PNG/WebP using its own embedded API (`prompt`) workflow.
@@ -8639,6 +8748,14 @@ class Tools:
         self._is_generating = True
         submitted = False
         wf_tag = f"edit:{Path(source_label).name}"
+        turn_key, has_unique_turn_id = self._build_turn_key(
+            __user__=__user__,
+            __messages__=__messages__,
+            __chat_id__=__chat_id__,
+            __message_id__=__message_id__,
+            __metadata__=__metadata__,
+        )
+        turn_state = self._get_turn_state(turn_key, has_unique_turn_id)
         try:
             all_native_files: List[Dict[str, str]] = []
             all_saved_paths: List[str] = []
@@ -8741,8 +8858,13 @@ class Tools:
                     if ws_client:
                         await ws_client.close()
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {"type": "files", "data": {"files": all_native_files}}
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     err_detail = e.read().decode("utf-8", errors="ignore")
                     http_node_summary = ""
@@ -8763,8 +8885,13 @@ class Tools:
                     if ws_client:
                         await ws_client.close()
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {"type": "files", "data": {"files": all_native_files}}
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     return f"Could not submit the edited workflow to ComfyUI: {e}"
 
@@ -8805,8 +8932,13 @@ class Tools:
                             record = history[prompt_id]
                             if record.get("status", {}).get("status_str") == "error":
                                 if all_native_files and __event_emitter__:
-                                    await __event_emitter__(
-                                        {"type": "files", "data": {"files": all_native_files}}
+                                    await self._emit_turn_files(
+                                        turn_key,
+                                        turn_state,
+                                        all_native_files,
+                                        __event_emitter__,
+                                        __chat_id__=__chat_id__,
+                                        __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
                                     await __event_emitter__(
@@ -8892,8 +9024,13 @@ class Tools:
 
                             if not collected_imgs:
                                 if all_native_files and __event_emitter__:
-                                    await __event_emitter__(
-                                        {"type": "files", "data": {"files": all_native_files}}
+                                    await self._emit_turn_files(
+                                        turn_key,
+                                        turn_state,
+                                        all_native_files,
+                                        __event_emitter__,
+                                        __chat_id__=__chat_id__,
+                                        __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
                                     await __event_emitter__(
@@ -8975,8 +9112,13 @@ class Tools:
 
                 if not iter_completed:
                     if all_native_files and __event_emitter__:
-                        await __event_emitter__(
-                            {"type": "files", "data": {"files": all_native_files}}
+                        await self._emit_turn_files(
+                            turn_key,
+                            turn_state,
+                            all_native_files,
+                            __event_emitter__,
+                            __chat_id__=__chat_id__,
+                            __metadata__=__metadata__,
                         )
                     if __event_emitter__:
                         await __event_emitter__(
@@ -8993,8 +9135,13 @@ class Tools:
             if all_native_files:
                 total_elapsed = int(time.time() - total_start_ts)
                 if __event_emitter__:
-                    await __event_emitter__(
-                        {"type": "files", "data": {"files": all_native_files}}
+                    await self._emit_turn_files(
+                        turn_key,
+                        turn_state,
+                        all_native_files,
+                        __event_emitter__,
+                        __chat_id__=__chat_id__,
+                        __metadata__=__metadata__,
                     )
                     await __event_emitter__(
                         {
