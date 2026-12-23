@@ -16,26 +16,23 @@ from paths import resolve_paths
 
 
 def _bind_drop_handlers(window: webview.Window) -> None:
-    """Register native pywebview DOM drag/drop handlers to prevent WebView2 from opening dropped JSON in VS Code."""
-
-    def _on_drag(e: dict) -> None:
-        return None
+    """Register only the native pywebview 'drop' event (never dragover/dragenter,
+    which fire dozens of times per second and saturate the JS<->Python bridge)."""
 
     def _on_drop(e: dict) -> None:
         dt = e.get("dataTransfer") if isinstance(e, dict) else None
         files = dt.get("files") if isinstance(dt, dict) else None
-        if not isinstance(files, list) or not files:
-            return
         paths = [
             str(f.get("pywebviewFullPath") or "").strip()
-            for f in files
+            for f in (files if isinstance(files, list) else [])
             if isinstance(f, dict) and str(f.get("pywebviewFullPath") or "").strip()
         ]
         if not paths:
             return
         payload = json.dumps(paths, ensure_ascii=False)
         try:
-            window.evaluate_js(
+            # Use non-blocking run_js to avoid re-entrant evaluate_js deadlocks inside the event callback.
+            window.run_js(
                 f"if (window.__handleNativeDrop) window.__handleNativeDrop({payload});"
             )
         except Exception:
@@ -43,8 +40,6 @@ def _bind_drop_handlers(window: webview.Window) -> None:
 
     try:
         doc = window.dom.document
-        doc.events.dragenter += DOMEventHandler(_on_drag, prevent_default=True, stop_propagation=False)
-        doc.events.dragover += DOMEventHandler(_on_drag, prevent_default=True, stop_propagation=False)
         doc.events.drop += DOMEventHandler(_on_drop, prevent_default=True, stop_propagation=False)
     except Exception:
         pass

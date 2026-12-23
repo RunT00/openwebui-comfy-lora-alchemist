@@ -903,12 +903,24 @@
     await finalizeWizardScan(res);
   }
 
-  let _dropDepth = 0;
+  let _hideOverlayTimer = null;
   let _nativeDropHandledAt = 0;
 
-  window.__handleNativeDrop = async (paths) => {
-    _dropDepth = 0;
+  function showDropOverlay() {
+    $("dropOverlay").classList.add("active");
+    clearTimeout(_hideOverlayTimer);
+    // Auto-hide if drag leaves window or cancels without firing drop/dragleave cleanly.
+    _hideOverlayTimer = setTimeout(hideDropOverlay, 220);
+  }
+
+  function hideDropOverlay() {
+    clearTimeout(_hideOverlayTimer);
+    _hideOverlayTimer = null;
     $("dropOverlay").classList.remove("active");
+  }
+
+  window.__handleNativeDrop = async (paths) => {
+    hideDropOverlay();
     if (!Array.isArray(paths) || !paths.length) return;
     _nativeDropHandledAt = Date.now();
     const jsonPath = paths.find((p) => String(p).toLowerCase().endsWith(".json"));
@@ -922,55 +934,70 @@
   };
 
   function bindDragAndDrop() {
-    const overlay = $("dropOverlay");
-    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    const hasFiles = (e) => {
+      if (!e.dataTransfer) return false;
+      const types = Array.from(e.dataTransfer.types || []);
+      return types.includes("Files");
+    };
 
     window.addEventListener("dragenter", (e) => {
-      e.preventDefault();
-      if (!hasFiles(e)) return;
-      _dropDepth += 1;
-      overlay.classList.add("active");
+      if (hasFiles(e)) {
+        e.preventDefault();
+        showDropOverlay();
+      }
     });
 
     window.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      if (hasFiles(e)) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        showDropOverlay();
+      }
     });
 
     window.addEventListener("dragleave", (e) => {
-      e.preventDefault();
-      if (!hasFiles(e)) return;
-      _dropDepth = Math.max(0, _dropDepth - 1);
-      if (_dropDepth === 0) overlay.classList.remove("active");
+      if (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight) {
+        hideDropOverlay();
+      }
     });
 
-    window.addEventListener("drop", async (e) => {
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hideDropOverlay();
+    });
+
+    window.addEventListener("blur", hideDropOverlay);
+
+    window.addEventListener("drop", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      _dropDepth = 0;
-      overlay.classList.remove("active");
+      hideDropOverlay();
 
-      // Wait briefly so native pywebview DOMEventHandler can supply full path first.
+      // Capture File objects synchronously before the event finishes.
       const files = e.dataTransfer ? Array.from(e.dataTransfer.files || []) : [];
       if (!files.length) return;
       const before = _nativeDropHandledAt;
+      const jf = files.find((f) => String(f.name || "").toLowerCase().endsWith(".json"));
+      if (!jf) {
+        setTimeout(() => {
+          if (_nativeDropHandledAt <= before) toast(t("wizard_drop_invalid"), "warn");
+        }, 120);
+        return;
+      }
+      // Read text immediately as fallback while allowing native pywebview drop handler to provide full path.
+      const textPromise = jf.text().catch((err) => ({ __err: err }));
       setTimeout(async () => {
         if (_nativeDropHandledAt > before) return;
-        const jf = files.find((f) => String(f.name || "").toLowerCase().endsWith(".json"));
-        if (!jf) {
-          toast(t("wizard_drop_invalid"), "warn");
+        const result = await textPromise;
+        if (_nativeDropHandledAt > before) return;
+        if (result && result.__err) {
+          toast(t("wizard_err_generic", { err: result.__err.message || result.__err }), "err");
           return;
         }
-        try {
-          const text = await jf.text();
-          switchTab("wizard");
-          const res = await api().scan_workflow_content(jf.name, text);
-          if (!applyScanResult(res)) return;
-          await finalizeWizardScan(res);
-        } catch (err) {
-          toast(t("wizard_err_generic", { err: err.message || err }), "err");
-        }
-      }, 120);
+        switchTab("wizard");
+        const res = await api().scan_workflow_content(jf.name, result);
+        if (!applyScanResult(res)) return;
+        await finalizeWizardScan(res);
+      }, 180);
     });
   }
 
