@@ -1498,6 +1498,8 @@
     const multi = state.wizard.profiles.length > 1;
     $("wizPreviewSwitch").style.display = multi ? "inline-grid" : "none";
     $("wizCopyAllBtn").style.display = multi ? "inline-flex" : "none";
+    const saveAllBtn = $("wizSaveAllBtn");
+    if (saveAllBtn) saveAllBtn.style.display = multi ? "inline-flex" : "none";
     document.querySelectorAll("[data-pmode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.pmode === state.wizard.previewMode);
     });
@@ -1508,6 +1510,45 @@
     const hasBlock = Boolean(state.wizard.lastBlock);
     $("wizCopyBtn").disabled = !hasBlock;
     $("wizSaveBtn").disabled = !hasBlock;
+    if (saveAllBtn) saveAllBtn.disabled = !multi || !getAllRenderedText();
+  }
+
+  async function deleteWizardProfile(idx) {
+    if (idx < 0 || idx >= state.wizard.profiles.length) return;
+    const targetName = state.wizard.profiles[idx].profile_name || `Profile_${idx + 1}`;
+    const ok = await confirmDialog(
+      t("wizard_profile_del_title"),
+      t("wizard_profile_del_body", { name: targetName })
+    );
+    if (!ok) return;
+
+    const wasActive = idx === state.wizard.activeIndex;
+    if (!wasActive && state.wizard.activeIndex >= 0 && state.wizard.loaded) {
+      state.wizard.profiles[state.wizard.activeIndex] = snapshotCurrentProfile();
+    }
+    const removed = state.wizard.profiles.splice(idx, 1)[0];
+    if (!state.wizard.profiles.length) {
+      state.wizard.activeIndex = -1;
+      state.wizard.loaded = false;
+      state.wizard.lastBlock = "";
+      state.wizard.previewMode = "current";
+      $("wizEmptyState").style.display = "block";
+      $("wizEditorBody").style.display = "none";
+      renderProfileBar();
+      updatePreviewDisplay();
+    } else if (wasActive) {
+      state.wizard.activeIndex = Math.min(idx, state.wizard.profiles.length - 1);
+      if (state.wizard.profiles.length <= 1) state.wizard.previewMode = "current";
+      loadProfileIntoEditor(state.wizard.profiles[state.wizard.activeIndex]);
+      renderProfileBar();
+      await doWizardRender();
+    } else {
+      if (idx < state.wizard.activeIndex) state.wizard.activeIndex -= 1;
+      if (state.wizard.profiles.length <= 1) state.wizard.previewMode = "current";
+      renderProfileBar();
+      updatePreviewDisplay();
+    }
+    toast(t("wizard_profile_deleted", { name: removed.profile_name || targetName }), "info");
   }
 
   function renderProfileBar() {
@@ -1519,10 +1560,23 @@
     }
     bar.classList.remove("hidden");
     tabs.innerHTML = state.wizard.profiles.map((p, idx) =>
-      `<button type="button" class="profile-tab ${idx === state.wizard.activeIndex ? "active" : ""}" data-pidx="${idx}">${esc(p.profile_name || `Profile_${idx + 1}`)}</button>`
+      `<button type="button" class="profile-tab ${idx === state.wizard.activeIndex ? "active" : ""}" data-pidx="${idx}"><span>${esc(p.profile_name || `Profile_${idx + 1}`)}</span><span class="profile-tab-close" role="button" tabindex="0" data-pdel="${idx}" title="${esc(t("wizard_profile_del"))}">×</span></button>`
     ).join("");
     tabs.querySelectorAll("[data-pidx]").forEach((btn) => {
       btn.onclick = () => switchWizardProfile(Number(btn.dataset.pidx));
+    });
+    tabs.querySelectorAll("[data-pdel]").forEach((xBtn) => {
+      xBtn.onclick = (e) => {
+        e.stopPropagation();
+        deleteWizardProfile(Number(xBtn.dataset.pdel));
+      };
+      xBtn.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteWizardProfile(Number(xBtn.dataset.pdel));
+        }
+      };
     });
   }
 
@@ -1800,7 +1854,7 @@
           ? `<div class="param-edit-grid">${activeKeys.map((k) => `
               <div class="param-edit-item">
                 <label>${esc(k)}=</label>
-                <input data-samp-p="${i}:${esc(k)}" value="${esc(params[k])}" placeholder="${esc(defs[k] ?? "")}" />
+                <input data-samp-p="${i}:${esc(k)}" value="${esc(params[k])}" placeholder="${esc(defs[k] ?? "")}" spellcheck="false" autocomplete="off" />
                 <button type="button" class="param-rm-btn" data-samp-prm="${i}:${esc(k)}" title="Remove">×</button>
               </div>`).join("")}</div>`
           : "";
@@ -1836,11 +1890,11 @@
             <div class="inline-fields">
               <label class="node-field">
                 <span class="node-field-label">${esc(t("wizard_alias_label"))}</span>
-                <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" />
+                <input class="input mono" data-samp-alias="${i}" value="${esc(s.alias)}" placeholder="${esc(t("wizard_alias_ph"))}" spellcheck="false" autocomplete="off" />
               </label>
               <label class="node-field">
                 <span class="node-field-label">${esc(t("wizard_note_label"))}</span>
-                <input class="input" data-samp-desc="${i}" value="${esc(s.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+                <input class="input" data-samp-desc="${i}" value="${esc(s.desc)}" placeholder="${esc(t("wizard_note_ph"))}" spellcheck="false" autocomplete="off" />
               </label>
             </div>
             ${activeHtml}
@@ -1919,11 +1973,11 @@
             <div class="inline-fields">
               <label class="node-field">
                 <span class="node-field-label">${esc(t("wizard_lora_route_label"))}</span>
-                <input class="input mono" list="wizLoraRouteSuggestions" data-lora-route="${i}" value="${esc(l.route)}" placeholder="${esc(t("wizard_lora_route_ph"))}" />
+                <input class="input mono" list="wizLoraRouteSuggestions" data-lora-route="${i}" value="${esc(l.route)}" placeholder="${esc(t("wizard_lora_route_ph"))}" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" />
               </label>
               <label class="node-field">
                 <span class="node-field-label">${esc(t("wizard_note_label"))}</span>
-                <input class="input" data-lora-desc="${i}" value="${esc(l.desc)}" placeholder="${esc(t("wizard_note_ph"))}" />
+                <input class="input" data-lora-desc="${i}" value="${esc(l.desc)}" placeholder="${esc(t("wizard_note_ph"))}" spellcheck="false" autocomplete="off" />
               </label>
             </div>
           </div>
@@ -2665,25 +2719,6 @@
       await doWizardRender();
       toast(t("wizard_profile_duplicated", { name: snap.profile_name }), "ok");
     };
-    $("wizProfileDelBtn").onclick = async () => {
-      if (state.wizard.activeIndex < 0 || !state.wizard.profiles.length) return;
-      const removed = state.wizard.profiles.splice(state.wizard.activeIndex, 1)[0];
-      if (!state.wizard.profiles.length) {
-        state.wizard.activeIndex = -1;
-        state.wizard.loaded = false;
-        state.wizard.lastBlock = "";
-        $("wizEmptyState").style.display = "block";
-        $("wizEditorBody").style.display = "none";
-        renderProfileBar();
-        updatePreviewDisplay();
-      } else {
-        state.wizard.activeIndex = Math.min(state.wizard.activeIndex, state.wizard.profiles.length - 1);
-        loadProfileIntoEditor(state.wizard.profiles[state.wizard.activeIndex]);
-        renderProfileBar();
-        await doWizardRender();
-      }
-      toast(t("wizard_profile_deleted", { name: removed.profile_name || "Profile" }), "info");
-    };
     ["wizProfileName", "wizDesc", "wizContainerPath"].forEach((id) => {
       $(id).oninput = scheduleWizardRender;
     });
@@ -2703,7 +2738,14 @@
     };
     $("wizSaveBtn").onclick = async () => {
       if (!state.wizard.lastBlock) return;
-      const res = await api().save_workflow_profile($("wizProfileName").value, state.wizard.lastBlock);
+      const res = await api().save_workflow_profile($("wizProfileName").value, state.wizard.lastBlock, true);
+      if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
+      else toast(res.error || "Save failed", "err");
+    };
+    $("wizSaveAllBtn").onclick = async () => {
+      const all = getAllRenderedText();
+      if (!all) return;
+      const res = await api().save_workflow_profile("workflow_profiles", all, true);
       if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
       else toast(res.error || "Save failed", "err");
     };
@@ -2894,10 +2936,35 @@
   // ------------------------------------------------------------------
   // Bootstrap
   // ------------------------------------------------------------------
+  function disableSpellcheckInTree(root) {
+    if (!root) return;
+    const sel = 'input[type="text"], input:not([type]), textarea';
+    if (root.matches && root.matches(sel)) {
+      root.setAttribute("spellcheck", "false");
+      root.setAttribute("autocorrect", "off");
+      root.setAttribute("autocapitalize", "off");
+    }
+    if (root.querySelectorAll) {
+      root.querySelectorAll(sel).forEach((el) => {
+        el.setAttribute("spellcheck", "false");
+        el.setAttribute("autocorrect", "off");
+        el.setAttribute("autocapitalize", "off");
+      });
+    }
+  }
+
   async function init() {
-    document.querySelectorAll('input[type="text"], input:not([type]), textarea').forEach((el) => {
-      el.setAttribute("spellcheck", "false");
-    });
+    disableSpellcheckInTree(document.body);
+    if (window.MutationObserver) {
+      const mo = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const node of m.addedNodes || []) {
+            if (node.nodeType === 1) disableSpellcheckInTree(node);
+          }
+        }
+      });
+      mo.observe(document.body, { childList: true, subtree: true });
+    }
     bindEvents();
     bindDragAndDrop();
     const res = await api().get_bootstrap();

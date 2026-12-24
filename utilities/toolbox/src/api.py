@@ -29,7 +29,7 @@ SUPPORTED_CONFIG_KEYS = (
     "CIVITAI_API_KEY",
 )
 
-TOOLBOX_VERSION = "1.2.0"
+TOOLBOX_VERSION = "1.3.0"
 TOOLBOX_REPO_URL = "https://github.com/RunT00/openwebui-comfy-lora-alchemist"
 
 DEFAULT_PREFS: Dict[str, Any] = {
@@ -2013,11 +2013,25 @@ class ToolboxAPI:
             return {"ok": False, "error": "No valid [profile_name] section found."}
         return {"ok": True, "profiles": profiles}
 
-    def save_workflow_profile(self, profile_name: str, block: str) -> Dict[str, Any]:
+    def save_workflow_profile(
+        self,
+        profile_name: str,
+        block: str,
+        append_timestamp: bool = True,
+    ) -> Dict[str, Any]:
         import wizard
 
         safe_name = wizard.sanitize_profile_name(str(profile_name or "MyWorkflow"))
         self._paths.wizard_workspace.mkdir(parents=True, exist_ok=True)
-        out_file = self._paths.wizard_workspace / f"{safe_name}.profile.txt"
+        stem = f"{safe_name}_{time.strftime('%Y%m%d_%H%M%S')}" if append_timestamp else safe_name
+        out_file = self._paths.wizard_workspace / f"{stem}.profile.txt"
+        if append_timestamp and out_file.exists():
+            idx = 2
+            while True:
+                cand = self._paths.wizard_workspace / f"{stem}_{idx}.profile.txt"
+                if not cand.exists():
+                    out_file = cand
+                    break
+                idx += 1
         out_file.write_text(str(block or "").rstrip() + "\n", encoding="utf-8")
         return {"ok": True, "path": str(out_file)}
