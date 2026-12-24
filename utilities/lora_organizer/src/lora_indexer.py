@@ -24,8 +24,8 @@ from typing import Any
 
 CIVITAI_HASH_API = "https://civitai.com/api/v1/model-versions/by-hash/{}"
 USER_AGENT = "LoRA-Pairing-Tool/0.4 (Read-Only Distiller)"
-INDEXER_SCHEMA_VERSION = "2"
-CATALOG_SCHEMA_VERSION = "2"
+INDEXER_SCHEMA_VERSION = "3"
+CATALOG_SCHEMA_VERSION = "3"
 CATALOG_AGGREGATION_PROMPT = ""
 SUPPORTED_LORA_EXTENSIONS = (".safetensors",)
 SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", ".png")
@@ -426,6 +426,117 @@ def clean_html(raw_html: str | None, max_len: int = 1000) -> str:
     return text[:max_len] + ("..." if len(text) > max_len else "")
 
 
+def _extract_range_bounds(text: str) -> tuple[float, float] | None:
+    """Parse two numeric range bounds from strings like '0.6-1.0', '-2.0 to 2.0', or '-1.5~1.5'."""
+    m = re.search(
+        r"(-?\d+(?:\.\d+)?)\s*(?:to|~|–|—|至|到|-|,)\s*(-?\d+(?:\.\d+)?)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+    return float(m.group(1)), float(m.group(2))
+
+
+def _normalize_weight_range(raw: Any) -> str:
+    """Return a trimmed range string if it expresses two distinct numeric bounds, else ''."""
+    if raw is None:
+        return ""
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        try:
+            lo, hi = float(raw[0]), float(raw[1])
+            if lo != hi:
+                return f"{lo:g} to {hi:g}"
+        except (TypeError, ValueError):
+            return ""
+        return ""
+    if isinstance(raw, dict):
+        lo_v = raw.get("min")
+        hi_v = raw.get("max")
+        if lo_v is not None and hi_v is not None:
+            try:
+                lo, hi = float(lo_v), float(hi_v)
+                if lo != hi:
+                    return f"{lo:g} to {hi:g}"
+            except (TypeError, ValueError):
+                return ""
+        return ""
+    text = str(raw).strip()
+    if not text:
+        return ""
+    bounds = _extract_range_bounds(text)
+    if bounds is not None and bounds[0] != bounds[1]:
+        return text
+    return ""
+
+
+def _parse_single_weight(raw: Any) -> str:
+    """Return a clean single numeric strength string if raw represents one number, else ''."""
+    if raw is None or isinstance(raw, bool):
+        return ""
+    if isinstance(raw, (int, float)):
+        return f"{float(raw):g}"
+    text = str(raw).strip()
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+        return text
+    return ""
+
+
+def _resolve_card_weights(
+    llm_weight: Any,
+    llm_range: Any,
+    hint_weight: Any,
+    hint_range: Any,
+    default: str = "0.8",
+) -> tuple[str, str]:
+    """Keep recommended_weight as a safe single value and weight_range as an optional range string."""
+    norm_llm_w = _parse_single_weight(llm_weight)
+    norm_hint_w = _parse_single_weight(hint_weight)
+    norm_llm_range = _normalize_weight_range(llm_range)
+    norm_hint_range = _normalize_weight_range(hint_range)
+    rescued_range = ""
+
+    if norm_llm_w:
+        rec_weight = norm_llm_w
+    elif norm_hint_w:
+        rec_weight = norm_hint_w
+        rescued_range = _normalize_weight_range(llm_weight)
+    else:
+        rescued_range = _normalize_weight_range(llm_weight)
+        bounds = _extract_range_bounds(str(llm_weight or ""))
+        if bounds is not None:
+            avg = round((bounds[0] + bounds[1]) / 2.0, 2)
+            # Never default a symmetric slider range (e.g. -2 to 2) to 0.0.
+            rec_weight = default if avg == 0.0 and bounds[0] != bounds[1] else f"{avg:g}"
+        else:
+            nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", str(llm_weight or ""))]
+            rec_weight = f"{nums[0]:g}" if nums else default
+
+    weight_range = norm_llm_range or norm_hint_range or rescued_range
+    return rec_weight, weight_range
+
+
+def _extract_usage_tips_weights(raw_tips: Any) -> tuple[str, str]:
+    """Extract (strength, strength_range) hints from ComfyUI LoRA Manager usage_tips."""
+    tips_obj: Any = None
+    if isinstance(raw_tips, str) and raw_tips.strip():
+        try:
+            tips_obj = json.loads(raw_tips)
+        except Exception:
+            return "", ""
+    elif isinstance(raw_tips, dict):
+        tips_obj = raw_tips
+    if not isinstance(tips_obj, dict):
+        return "", ""
+
+    hint_weight = ""
+    raw_strength = tips_obj.get("strength")
+    if raw_strength is not None and str(raw_strength).strip():
+        hint_weight = str(raw_strength).strip()
+    hint_weight_range = _normalize_weight_range(tips_obj.get("strength_range"))
+    return hint_weight, hint_weight_range
+
+
 def _parse_lora_manager_metadata(lm_path: Path) -> dict[str, Any] | None:
     """Parse semantic metadata fields from a ComfyUI LoRA Manager .metadata.json file."""
     if not lm_path.exists():
@@ -437,17 +548,7 @@ def _parse_lora_manager_metadata(lm_path: Path) -> dict[str, Any] | None:
         civitai = data.get("civitai") if isinstance(data.get("civitai"), dict) else {}
         model_info = civitai.get("model") if isinstance(civitai.get("model"), dict) else {}
 
-        hint_weight = ""
-        raw_tips = data.get("usage_tips")
-        if isinstance(raw_tips, str) and raw_tips.strip():
-            try:
-                tips_obj = json.loads(raw_tips)
-                if isinstance(tips_obj, dict) and "strength" in tips_obj:
-                    hint_weight = str(tips_obj["strength"])
-            except Exception:
-                pass
-        elif isinstance(raw_tips, dict) and "strength" in raw_tips:
-            hint_weight = str(raw_tips["strength"])
+        hint_weight, hint_weight_range = _extract_usage_tips_weights(data.get("usage_tips"))
 
         fallback_stem = (
             lm_path.name[: -len(".metadata.json")]
@@ -461,6 +562,7 @@ def _parse_lora_manager_metadata(lm_path: Path) -> dict[str, Any] | None:
             "trained_words": civitai.get("trainedWords", []),
             "tags": data.get("tags") or model_info.get("tags", []),
             "hint_weight": hint_weight,
+            "hint_weight_range": hint_weight_range,
             "notes": data.get("notes", ""),
             "nsfw": (
                 parse_bool(data.get("nsfw"))
@@ -493,6 +595,7 @@ def read_existing_sidecar(sf_path: Path) -> dict[str, Any] | None:
                         "trained_words": data.get("trainedWords", []),
                         "tags": model_info.get("tags", []),
                         "hint_weight": "",
+                        "hint_weight_range": "",
                         "notes": "",
                         "nsfw": (
                             parse_bool(data.get("nsfw"))
@@ -526,6 +629,7 @@ def fetch_civitai_by_hash(sha256: str, api_key: str | None = None) -> dict[str, 
                     "trained_words": data.get("trainedWords", []),
                     "tags": model_info.get("tags", []),
                     "hint_weight": "",
+                    "hint_weight_range": "",
                     "notes": "",
                     "nsfw": (
                         parse_bool(data.get("nsfw"))
@@ -658,6 +762,7 @@ def read_safetensors_header(file_path: Path) -> dict[str, Any]:
         "trained_words": [],
         "tags": top_tags,
         "hint_weight": "",
+        "hint_weight_range": "",
         "notes": " | ".join(extra_clues)[:800],
         "nsfw": False,
         "description": "",
@@ -690,8 +795,9 @@ def _build_distill_system_prompt(
             '- "is_nsfw": Boolean (true/false), true if adult/NSFW content, otherwise false\n'
             f'- "base_model": Standardized base model name (e.g., {", ".join(BASE_MODEL_EXAMPLES)}; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
             '- "trigger_words": List of core trigger words (max 8 items, or empty list [])\n'
-            '- "recommended_weight": Recommended strength string (e.g., "0.8")\n'
-            '- "summary": Concise English summary (under 25 words) describing visual effects and use cases'
+            '- "recommended_weight": Single default numeric strength string (e.g., "0.8"). Never put a range here; for sliders, pick a safe non-zero default point\n'
+            '- "weight_range": Optional safe strength range string (e.g., "-2.0 to 2.0" or "0.5 to 1.0") ONLY if metadata explicitly states a range or it is clearly a slider LoRA; otherwise ""\n'
+            '- "summary": Concise English summary (under 25 words) describing visual effects and use cases (for sliders, briefly note positive/negative direction)'
         )
     output_language = "Chinese" if lang == "zh" else "English"
     return (
@@ -708,8 +814,9 @@ def _build_distill_system_prompt(
         '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
         f'- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example {", ".join(BASE_MODEL_EXAMPLES)})\n'
         '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
-        '- "recommended_weight": Recommended strength as a string (for example "0.8")\n'
-        '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words'
+        '- "recommended_weight": Single default numeric strength as a string (for example "0.8"). Never put a range here; for sliders, pick a safe non-zero default point\n'
+        '- "weight_range": Optional safe strength range string (for example "-2.0 to 2.0" or "0.5 to 1.0") ONLY when metadata explicitly states a range or it is clearly a slider LoRA; otherwise ""\n'
+        '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words (for sliders, briefly note positive/negative direction)'
     )
 
 
@@ -748,7 +855,7 @@ def _compute_distill_prompt_hash(
     reclassify_prompt = _build_reclassify_system_prompt(categories_map, fallback_category, lang)
     user_template_spec = (
         "folder_hint,file_stem,model_name,base_model,nsfw_flag,"
-        "trained_words[:12],tags[:15],hint_weight,notes[:400],description[:500]"
+        "trained_words[:12],tags[:15],hint_weight,hint_weight_range,notes[:400],description[:500]"
     )
     payload = json.dumps(
         {
@@ -818,6 +925,7 @@ def distill_with_local_llm(
         "trained_words": [str(w).strip() for w in (raw_meta.get("trained_words") or []) if str(w).strip()][:12],
         "tags": [str(t).strip() for t in (raw_meta.get("tags") or []) if str(t).strip()][:15],
         "hint_weight": raw_meta.get("hint_weight", ""),
+        "hint_weight_range": raw_meta.get("hint_weight_range", ""),
         "notes": str(raw_meta.get("notes") or "")[:400],
         "description": str(raw_meta.get("description") or "")[:500],
     }
@@ -879,6 +987,13 @@ def distill_with_local_llm(
     )
 
     is_nsfw = parse_bool(card.get("is_nsfw")) or parse_bool(raw_meta.get("nsfw"))
+    recommended_weight, weight_range = _resolve_card_weights(
+        llm_weight=card.get("recommended_weight"),
+        llm_range=card.get("weight_range"),
+        hint_weight=raw_meta.get("hint_weight"),
+        hint_range=raw_meta.get("hint_weight_range"),
+        default="0.8",
+    )
 
     result_card: dict[str, Any] = {
         "clean_name": str(card.get("clean_name") or raw_meta.get("model_name") or file_stem),
@@ -886,10 +1001,12 @@ def distill_with_local_llm(
         "is_nsfw": is_nsfw,
         "base_model": norm_base,
         "trigger_words": [str(w) for w in trigger_words if w][:8],
-        "recommended_weight": str(card.get("recommended_weight") or raw_meta.get("hint_weight") or "0.8"),
+        "recommended_weight": recommended_weight,
         "summary": str(card.get("summary") or ""),
         "needs_manual_review": needs_manual_review,
     }
+    if weight_range:
+        result_card["weight_range"] = weight_range
     if primary_function:
         result_card["primary_function"] = primary_function
     if needs_manual_review and review_reason:

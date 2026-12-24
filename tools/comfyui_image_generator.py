@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.8.5
+version: 2.9.0
 license: MIT
 """
 
@@ -1952,16 +1952,64 @@ class Tools:
         return normalized
 
     @staticmethod
-    def _parse_recommended_weight(raw_weight: Any, default: float = 0.75) -> float:
-        """Parse '0.8' or range strings like '0.7-0.9' into a float strength."""
+    def _extract_range_bounds(text: str) -> Optional[Tuple[float, float]]:
+        """Parse two numeric range bounds from strings like '0.6-1.0', '-2.0 to 2.0', or '-1.5~1.5'."""
+        m = re.search(
+            r"(-?\d+(?:\.\d+)?)\s*(?:to|~|–|—|至|到|-|,)\s*(-?\d+(?:\.\d+)?)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not m:
+            return None
+        return float(m.group(1)), float(m.group(2))
+
+    @classmethod
+    def _parse_recommended_weight(cls, raw_weight: Any, default: float = 0.75) -> float:
+        """Parse '0.8' or range strings like '0.7-0.9' into a safe float strength."""
         if isinstance(raw_weight, (int, float)):
             return float(raw_weight)
-        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", str(raw_weight or ""))]
-        if not nums:
+        text = str(raw_weight or "").strip()
+        if not text:
             return default
-        if len(nums) >= 2:
-            return round((nums[0] + nums[1]) / 2.0, 2)
-        return nums[0]
+        bounds = cls._extract_range_bounds(text)
+        if bounds is not None:
+            avg = round((bounds[0] + bounds[1]) / 2.0, 2)
+            # Avoid silently turning a symmetric slider range (e.g. '-2.0 to 2.0') into 0.0.
+            return default if avg == 0.0 and bounds[0] != bounds[1] else avg
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", text)]
+        return nums[0] if nums else default
+
+    @classmethod
+    def _format_weight_range(cls, raw_range: Any) -> str:
+        """Format a strength_range value into a concise string if it has two distinct bounds."""
+        if raw_range is None:
+            return ""
+        if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
+            try:
+                lo, hi = float(raw_range[0]), float(raw_range[1])
+                if lo != hi:
+                    return f"{lo:g} to {hi:g}"
+            except (TypeError, ValueError):
+                return ""
+            return ""
+        if isinstance(raw_range, dict):
+            lo_v = raw_range.get("min")
+            hi_v = raw_range.get("max")
+            if lo_v is not None and hi_v is not None:
+                try:
+                    lo, hi = float(lo_v), float(hi_v)
+                    if lo != hi:
+                        return f"{lo:g} to {hi:g}"
+                except (TypeError, ValueError):
+                    return ""
+            return ""
+        text = str(raw_range).strip()
+        if not text:
+            return ""
+        bounds = cls._extract_range_bounds(text)
+        if bounds is not None and bounds[0] != bounds[1]:
+            return text
+        return ""
 
     def _resolve_catalog_file(self) -> Optional[Path]:
         candidates: List[Path] = []
@@ -3464,6 +3512,9 @@ class Tools:
             }
             if card.get("recommended_weight"):
                 info["recommended_strength"] = card["recommended_weight"]
+            weight_range = self._format_weight_range(card.get("weight_range"))
+            if weight_range:
+                info["weight_range"] = weight_range
             if card.get("summary"):
                 info["notes"] = str(card["summary"])[:200]
             return info
@@ -3480,6 +3531,7 @@ class Tools:
         notes = ""
         tags: List[str] = []
         recommended_strength = None
+        weight_range = ""
 
         meta_file = Path(f"{stem_path}.metadata.json")
         if meta_file.exists():
@@ -3495,15 +3547,15 @@ class Tools:
                 tags = data.get("tags") or []
 
                 raw_tips = data.get("usage_tips")
+                tips_obj = None
                 if isinstance(raw_tips, str) and raw_tips.strip():
                     tips_obj = json.loads(raw_tips)
-                    recommended_strength = tips_obj.get(
-                        "strength_range"
-                    ) or tips_obj.get("strength")
                 elif isinstance(raw_tips, dict):
-                    recommended_strength = raw_tips.get(
-                        "strength_range"
-                    ) or raw_tips.get("strength")
+                    tips_obj = raw_tips
+                if isinstance(tips_obj, dict):
+                    if tips_obj.get("strength") is not None and str(tips_obj.get("strength")).strip():
+                        recommended_strength = tips_obj.get("strength")
+                    weight_range = self._format_weight_range(tips_obj.get("strength_range"))
 
                 raw_desc = (
                     data.get("notes")
@@ -3561,6 +3613,8 @@ class Tools:
         }
         if recommended_strength is not None:
             info["recommended_strength"] = recommended_strength
+        if weight_range:
+            info["weight_range"] = weight_range
         if tags:
             info["tags"] = tags[:8]
         if notes:
@@ -4996,7 +5050,8 @@ class Tools:
                         fx["strength"]
                         if fx["strength"] is not None
                         else self._parse_recommended_weight(
-                            fx_meta.get("recommended_strength"), default=0.75
+                            fx_meta.get("recommended_strength") or fx_meta.get("weight_range"),
+                            default=0.75,
                         )
                     )
                     fx_entry: Dict[str, Any] = {
@@ -5016,6 +5071,8 @@ class Tools:
                             "or pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                         ),
                     }
+                    if fx_meta.get("weight_range"):
+                        fx_entry["weight_range"] = fx_meta["weight_range"]
                     if fx["desc"]:
                         fx_entry["desc"] = fx["desc"]
                     fixed_summary.append(fx_entry)
@@ -5114,7 +5171,8 @@ class Tools:
                     fx["strength"]
                     if fx["strength"] is not None
                     else self._parse_recommended_weight(
-                        fx_meta.get("recommended_strength"), default=0.75
+                        fx_meta.get("recommended_strength") or fx_meta.get("weight_range"),
+                        default=0.75,
                     )
                 )
                 fx_meta["workflow_status"] = "FIXED_IN_PROFILE"
@@ -5152,6 +5210,8 @@ class Tools:
                     "lora_name": canonical_name,
                     "strength": fx_eff_str,
                 }
+                if fx_meta.get("weight_range"):
+                    fx_summary["weight_range"] = fx_meta["weight_range"]
                 if fx["desc"]:
                     fx_summary["desc"] = fx["desc"]
                 if resolved_exact is None:
@@ -5200,6 +5260,7 @@ class Tools:
                 clean_name = str(card.get("clean_name") or Path(norm_key).stem)
                 summary = str(card.get("summary") or "")
                 weight = str(card.get("recommended_weight") or "0.8")
+                weight_range = self._format_weight_range(card.get("weight_range"))
                 triggers = card.get("trigger_words") or []
                 real_rel_path = lora_map[norm_key]
                 display_cat = f"NSFW/{cat_name}" if is_nsfw else cat_name
@@ -5216,13 +5277,16 @@ class Tools:
                     if kw not in searchable:
                         continue
 
+                candidate_item: Dict[str, Any] = {
+                    "lora_name": real_rel_path,
+                    "name": clean_name,
+                    "weight": weight,
+                    "summary": summary,
+                }
+                if weight_range:
+                    candidate_item["weight_range"] = weight_range
                 grouped_catalog.setdefault(base_model, {}).setdefault(display_cat, []).append(
-                    {
-                        "lora_name": real_rel_path,
-                        "name": clean_name,
-                        "weight": weight,
-                        "summary": summary,
-                    }
+                    candidate_item
                 )
                 other_count += 1
 
@@ -5240,9 +5304,9 @@ class Tools:
             sorted_categories = dict(sorted(available_categories.items()))
             res_policy = self._build_resolution_policy_info()
             next_step_text = (
-                "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary`. "
+                "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary` (plus optional `weight_range` for slider/range LoRAs). "
                 "2) You may optionally call `get_lora_details(lora_names=[...])` to inspect exact trigger words, or pass `selected_loras` directly to `generate_image_with_loras` "
-                "(missing trigger words and recommended weights from the index are injected automatically)."
+                "(missing trigger words and recommended weights from the index are injected automatically; when `weight_range` is present, pass an explicit `strength` within that range based on the user's intent, including negative values for bidirectional sliders)."
             )
             if res_policy.get("mode") == "megapixel":
                 mp_hint = res_policy.get("megapixel")
