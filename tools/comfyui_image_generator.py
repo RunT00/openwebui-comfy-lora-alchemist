@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.9.0
+version: 2.10.0
 license: MIT
 """
 
@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
@@ -641,6 +641,14 @@ class Tools:
         AUTO_FREE_MEMORY: bool = Field(
             default=True,
             description="Automatically request ComfyUI to unload models and free GPU/RAM memory (POST /free) once a generation job or batch finishes and the queue is idle.",
+        )
+        AUTO_REFRESH_SAVE_DATE: bool = Field(
+            default=True,
+            description="Before submitting a workflow to ComfyUI (both normal generation and edit-and-rerun), expand unexpanded %date:...% placeholders and refresh frozen date/time path segments (e.g. 2026-12-21/013339) in SaveImage filename_prefix inputs using the current time. Skips nodes explicitly patched via overrides.",
+        )
+        SAVE_DATE_TIMEZONE: str = Field(
+            default="",
+            description="Optional timezone used by AUTO_REFRESH_SAVE_DATE (e.g. 'Asia/Shanghai', 'America/New_York', 'UTC+8', or '+08:00'). Leave blank to use the Open WebUI container/system local clock.",
         )
         WORKFLOW_PROFILES: str = Field(
             default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
@@ -7014,6 +7022,7 @@ class Tools:
                             ws_client = None
 
                 try:
+                    self._refresh_workflow_save_paths(iter_workflow)
                     prompt_payload: Dict[str, Any] = {"prompt": iter_workflow}
                     if ws_client is not None:
                         prompt_payload["client_id"] = client_id
@@ -8680,6 +8689,164 @@ class Tools:
                 used.append(target_val)
         return (used, "original")
 
+    _COMFY_DATE_PLACEHOLDER_RE = re.compile(r"%date:([^%]+)%", re.IGNORECASE)
+    _COMFY_DATE_TOKEN_RE = re.compile(r"yyyy|yy|MM|M|dd|d|HH|H|hh|h|mm|m|ss|s")
+    _FROZEN_DATE_TIME_RE = re.compile(
+        r"(?<![0-9])"
+        r"(?P<yyyy>20\d{2})"
+        r"(?P<dsep>[-_/\\]?)"
+        r"(?P<month>0[1-9]|1[0-2])"
+        r"(?P=dsep)"
+        r"(?P<day>0[1-9]|[12]\d|3[01])"
+        r"(?:"
+        r"(?P<dtsep>[/\\_T-])"
+        r"(?P<hh>[01]\d|2[0-3])"
+        r"(?P<tsep>[-_]?)"
+        r"(?P<mm>[0-5]\d)"
+        r"(?P=tsep)"
+        r"(?P<ss>[0-5]\d)"
+        r")?"
+        r"(?![0-9])"
+    )
+    _UTC_OFFSET_RE = re.compile(
+        r"^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$",
+        re.IGNORECASE,
+    )
+
+    def _get_save_date_now(self) -> datetime:
+        """Return current datetime in `Valves.SAVE_DATE_TIMEZONE`, falling back to local time."""
+        tz_raw = str(getattr(self.valves, "SAVE_DATE_TIMEZONE", "") or "").strip()
+        if not tz_raw:
+            return datetime.now()
+        tz_upper = tz_raw.upper()
+        if tz_upper in ("UTC", "GMT", "Z"):
+            return datetime.now(timezone.utc)
+        offset_match = self._UTC_OFFSET_RE.match(tz_raw)
+        if offset_match:
+            sign = 1 if offset_match.group(1) == "+" else -1
+            hours = int(offset_match.group(2))
+            minutes = int(offset_match.group(3) or "0")
+            if hours <= 23 and minutes <= 59:
+                return datetime.now(timezone(timedelta(hours=sign * hours, minutes=sign * minutes)))
+            logger.warning(
+                "Invalid SAVE_DATE_TIMEZONE offset %r; falling back to local time.",
+                tz_raw,
+            )
+            return datetime.now()
+        try:
+            from zoneinfo import ZoneInfo
+
+            return datetime.now(ZoneInfo(tz_raw))
+        except Exception as e:
+            logger.warning(
+                "Could not load SAVE_DATE_TIMEZONE %r (%s); falling back to local time.",
+                tz_raw,
+                e,
+            )
+            return datetime.now()
+
+    @classmethod
+    def _format_comfy_date_pattern(cls, fmt: str, now: datetime) -> str:
+        """Expand ComfyUI `%date:...%` tokens (single-pass, `hh`/`HH` = 24-hour clock)."""
+
+        def _repl_token(match: re.Match) -> str:
+            tok = match.group(0)
+            if tok == "yyyy":
+                return f"{now.year:04d}"
+            if tok == "yy":
+                return f"{now.year % 100:02d}"
+            if tok == "MM":
+                return f"{now.month:02d}"
+            if tok == "M":
+                return str(now.month)
+            if tok == "dd":
+                return f"{now.day:02d}"
+            if tok == "d":
+                return str(now.day)
+            if tok in ("HH", "hh"):
+                return f"{now.hour:02d}"
+            if tok in ("H", "h"):
+                return str(now.hour)
+            if tok == "mm":
+                return f"{now.minute:02d}"
+            if tok == "m":
+                return str(now.minute)
+            if tok == "ss":
+                return f"{now.second:02d}"
+            if tok == "s":
+                return str(now.second)
+            return tok
+
+        return cls._COMFY_DATE_TOKEN_RE.sub(_repl_token, fmt)
+
+    @classmethod
+    def _refresh_filename_prefix_dates(cls, prefix: str, now: datetime) -> str:
+        """Refresh frozen date/time path segments and expand `%date:...%` placeholders."""
+        if not prefix:
+            return prefix
+
+        def _repl_frozen(match: re.Match) -> str:
+            year = int(match.group("yyyy"))
+            month = int(match.group("month"))
+            day = int(match.group("day"))
+            try:
+                datetime(year, month, day)
+            except ValueError:
+                return match.group(0)
+            dsep = match.group("dsep")
+            out = f"{now.year:04d}{dsep}{now.month:02d}{dsep}{now.day:02d}"
+            dtsep = match.group("dtsep")
+            if dtsep is not None:
+                tsep = match.group("tsep")
+                out += f"{dtsep}{now.hour:02d}{tsep}{now.minute:02d}{tsep}{now.second:02d}"
+            return out
+
+        # Refresh already-frozen segments first, then expand `%date:...%` tokens
+        # so mixed strings like `%date:yyyy-MM-dd%/123456` keep literal suffixes untouched.
+        updated = cls._FROZEN_DATE_TIME_RE.sub(_repl_frozen, prefix)
+        updated = cls._COMFY_DATE_PLACEHOLDER_RE.sub(
+            lambda m: cls._format_comfy_date_pattern(m.group(1), now),
+            updated,
+        )
+        return updated
+
+    def _refresh_workflow_save_paths(
+        self,
+        workflow: Dict[str, Any],
+        overridden_keys: Optional[set] = None,
+    ) -> List[str]:
+        """Update `filename_prefix` on SaveImage-like nodes when `AUTO_REFRESH_SAVE_DATE` is enabled."""
+        if not bool(getattr(self.valves, "AUTO_REFRESH_SAVE_DATE", True)):
+            return []
+        skip_keys = overridden_keys or set()
+        now = self._get_save_date_now()
+        notes: List[str] = []
+        for nid, node in workflow.items():
+            if not isinstance(node, dict):
+                continue
+            ctype_low = str(node.get("class_type", "")).lower()
+            if not (("save" in ctype_low and "image" in ctype_low) or "saveanimated" in ctype_low):
+                continue
+            if (nid, "filename_prefix") in skip_keys:
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            prefix = inputs.get("filename_prefix")
+            if not isinstance(prefix, str) or not prefix:
+                continue
+            new_prefix = self._refresh_filename_prefix_dates(prefix, now)
+            if new_prefix != prefix:
+                inputs["filename_prefix"] = new_prefix
+                notes.append(f"refreshed save path Node {nid}: {prefix!r} -> {new_prefix!r}")
+                logger.debug(
+                    "Refreshed filename_prefix on Node %s: %r -> %r",
+                    nid,
+                    prefix,
+                    new_prefix,
+                )
+        return notes
+
     async def inspect_comfyui_image_workflow(
         self,
         image_path: str = "",
@@ -9103,6 +9270,11 @@ class Tools:
                             ws_client = None
 
                 try:
+                    refresh_notes = self._refresh_workflow_save_paths(
+                        iter_workflow, overridden_keys=overridden_keys
+                    )
+                    if run_idx == 0 and refresh_notes:
+                        edit_notes.extend(refresh_notes)
                     prompt_payload: Dict[str, Any] = {"prompt": iter_workflow}
                     if ws_client is not None:
                         prompt_payload["client_id"] = client_id

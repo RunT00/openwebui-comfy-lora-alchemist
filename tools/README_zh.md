@@ -9,7 +9,7 @@
 | 文件 | 名称与版本 | 暴露方法 | 关键备注 |
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | `clear_comfyui_memory` | 通过 `POST /free` 卸载空闲 ComfyUI 模型并释放显存。依赖 `requests`、`pydantic`。 |
-| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.9.0`) | `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe`、`read_lora_recipe`、`inspect_comfyui_image_workflow`、`edit_and_rerun_image_workflow` | 支持 WebSocket 实时进度、提交前校验 LoRA 路由、按需禁用工作流内嵌或 `fixed_lora`（`generate_image_with_loras` 的 `disable_loras` 与 `edit_and_rerun_image_workflow` 的 `remove_loras`）、支持控制触发词自动注入（`inject_triggers` / `skip_triggers`，且 `verbatim=True` 时不再强行注入触发词）、`.recipe.json` 配方导入导出、基于原图内嵌工作流的语义修改与重跑（增删 LoRA 自动注入触发词与拼接节点、改提示词/风格、换 seed、调采样与尺寸、底层 `overrides`）、自动读取 `LORA_DIR` 下的 `.pairing_catalog.json`（含 slider/区间类 LoRA 的可选 `weight_range` 字段）以及可选 `AUTO_FREE_MEMORY`。依赖 `Pillow`、`pydantic`。 |
+| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.10.0`) | `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe`、`read_lora_recipe`、`inspect_comfyui_image_workflow`、`edit_and_rerun_image_workflow` | 支持 WebSocket 实时进度、提交前校验 LoRA 路由、按需禁用工作流内嵌或 `fixed_lora`（`generate_image_with_loras` 的 `disable_loras` 与 `edit_and_rerun_image_workflow` 的 `remove_loras`）、支持控制触发词自动注入（`inject_triggers` / `skip_triggers`，且 `verbatim=True` 时不再强行注入触发词）、`.recipe.json` 配方导入导出、基于原图内嵌工作流的语义修改与重跑（增删 LoRA 自动注入触发词与拼接节点、改提示词/风格、换 seed、调采样与尺寸、底层 `overrides`）、提交前自动展开 `%date:...%` 并刷新被冻结的 `SaveImage` 日期/时间路径（`AUTO_REFRESH_SAVE_DATE` / `SAVE_DATE_TIMEZONE`）、自动读取 `LORA_DIR` 下的 `.pairing_catalog.json`（含 slider/区间类 LoRA 的可选 `weight_range` 字段）以及可选 `AUTO_FREE_MEMORY`。依赖 `Pillow`、`pydantic`。 |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.5.1`) | `inspect_image` | 执行反向肢体起止点追踪与 POV 核查（输出 `suspected_issues` 与可选 `aspect_ratio_suggestion`），自动剥离 `<think>`，解析失败返回 `SKIPPED`，按 `Valves.max_retries` 限制重试。依赖 `requests`、`Pillow`、`pydantic`。 |
 
 ## 参数设置速查表（Valves）
@@ -31,6 +31,8 @@
 |  | `MEGAPIXEL` | 空 | ⚪ 保持默认 | 目标百万像素（按 `1024x1024` = `1.0` MP，如 `'1.0'`、`'1.5'`）。仅在设了全局 `RESOLUTION` 时跳过未固定节点；尺寸按 16 对齐。 |
 |  | `ASPECT_RATIO` | 空 | ⚪ 保持默认 | 固定画面比例 `'W:H'`（如 `'4:3'`、`'16:9'`，兼容全角 `'：'` 或 `'/'`）。配合 `MEGAPIXEL` 或默认 `1.0 MP`；仅被全局 `RESOLUTION` 覆盖。 |
 |  | `AUTO_FREE_MEMORY` | `true` | ⚪ 保持默认 | 批次结束且队列空闲时自动 `POST /free` 释放显存（`false` 保留热模型）。 |
+|  | `AUTO_REFRESH_SAVE_DATE` | `true` | ⚪ 保持默认 | 提交前自动展开 `SaveImage` `filename_prefix` 中的 `%date:...%` 并刷新被冻结的日期/时间片段（如 `2026-12-21/013339`），覆盖普通生图与原图重跑，跳过显式 `overrides`。 |
+|  | `SAVE_DATE_TIMEZONE` | 空 | ⚪ 保持默认 | 可选：`AUTO_REFRESH_SAVE_DATE` 使用的时区（如 `Asia/Shanghai`、`UTC+8`、`+08:00`）。留空走容器/系统本地时间。 |
 |  | `LORA_CATALOG_PATH` | 空 | ⚪ 保持默认 | 显式索引路径；留空则自动读取 `LORA_DIR` 下的 `.pairing_catalog.json`。 |
 |  | `PUBLIC_COMFYUI_URL` | `http://127.0.0.1:8188` | ⚪ 保持默认 | 浏览器直接访问 ComfyUI 的可选备用地址。 |
 |  | `RECIPE_EXPORT_DIR` | 空 | ⚪ 保持默认 | 同步保存导出 `.recipe.json` 配方的可选目录。 |
