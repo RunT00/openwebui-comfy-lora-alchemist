@@ -1964,37 +1964,27 @@
     return true;
   }
 
+  function makeUniqueProfileName(baseName, existingProfiles) {
+    const clean = String(baseName || "Workflow").trim() || "Workflow";
+    const taken = new Set(
+      (existingProfiles || []).map((p) => String((p && p.profile_name) || "").trim().toLowerCase()).filter(Boolean)
+    );
+    if (!taken.has(clean.toLowerCase())) return clean;
+    let idx = 2;
+    while (taken.has(`${clean}_${idx}`.toLowerCase())) {
+      idx += 1;
+    }
+    return `${clean}_${idx}`;
+  }
+
   async function finalizeWizardScan(res) {
+    // Snapshot the previously active profile BEFORE mutating any wizard state or DOM inputs.
+    const hadProfiles = state.wizard.profiles.length > 0;
+    if (state.wizard.activeIndex >= 0 && state.wizard.activeIndex < state.wizard.profiles.length && state.wizard.loaded) {
+      state.wizard.profiles[state.wizard.activeIndex] = snapshotCurrentProfile();
+    }
+
     const c = res.candidates;
-    state.wizard.loaded = true;
-    state.wizard.candidates = c;
-    state.wizard.posSelected = new Set((c.positive || []).slice(0, 1).map(([nid, , key]) => `${nid}:${key}`));
-    state.wizard.negSelected = new Set((c.negative || []).slice(0, 1).map(([nid, , key]) => `${nid}:${key}`));
-    state.wizard.posManual = [];
-    state.wizard.negManual = [];
-    state.wizard.latentSelected = new Set((c.latents || []).slice(0, 1).map((x) => x.node_id));
-    state.wizard.latentPins = {};
-    state.wizard.latentManual = [];
-    state.wizard.outputSelected = new Set((c.outputs || []).slice(0, 1).map((x) => x.node_id));
-    state.wizard.loadImageSelected = new Set();
-    state.wizard.samplers = (c.samplers || []).map((s, i) => ({
-      node_id: s.node_id,
-      class_type: s.class_type,
-      alias: (c.samplers.length === 1) ? "main" : `stage${i + 1}`,
-      desc: "",
-      defaults: s.defaults || {},
-      upstream_models: s.upstream_models || [],
-      params: {},
-      enabled: true,
-    }));
-
-    $("wizWfPathInput").value = res.path || $("wizWfPathInput").value;
-    $("wizProfileName").value = res.profile_name;
-    $("wizDesc").value = state.lang === "zh" ? "默认文生图工作流" : "Default text-to-image workflow";
-    $("wizContainerPath").value = res.workflow_path;
-    $("wizLatentManual").value = "";
-    $("wizIncludeLoadersChk").checked = false;
-
     const loraDir = ($("wizLoraDir").value || "").trim() || state.config.LORA_DIR || "";
     if (loraDir) {
       $("wizLoraDir").value = loraDir;
@@ -2011,8 +2001,9 @@
       }
     }
 
+    const finalName = makeUniqueProfileName(res.profile_name, state.wizard.profiles);
     const newProfile = {
-      profile_name: res.profile_name,
+      profile_name: finalName,
       desc: state.lang === "zh" ? "默认文生图工作流" : "Default text-to-image workflow",
       workflow_path: res.workflow_path,
       candidates: c,
@@ -2057,16 +2048,18 @@
       renderedBlock: "",
     };
 
-    if (state.wizard.activeIndex >= 0 && state.wizard.activeIndex < state.wizard.profiles.length && state.wizard.loaded) {
-      state.wizard.profiles[state.wizard.activeIndex] = snapshotCurrentProfile();
-    }
     state.wizard.profiles.push(newProfile);
     state.wizard.activeIndex = state.wizard.profiles.length - 1;
     $("wizWfPathInput").value = res.path || $("wizWfPathInput").value;
+    $("wizLatentManual").value = "";
     loadProfileIntoEditor(newProfile);
     renderProfileBar();
     await doWizardRender();
-    toast(t("toast_wiz_scanned", { name: res.profile_name }), "ok");
+    if (hadProfiles) {
+      toast(t("toast_wiz_appended", { name: finalName, total: state.wizard.profiles.length }), "ok");
+    } else {
+      toast(t("toast_wiz_scanned", { name: finalName }), "ok");
+    }
   }
 
   async function parsePastedValveText() {
@@ -2147,6 +2140,18 @@
   let _nativeDropHandledAt = 0;
 
   function showDropOverlay() {
+    const titleEl = $("dropOverlayTitle");
+    const subEl = $("dropOverlaySub");
+    const count = state.wizard.profiles.length;
+    if (titleEl && subEl) {
+      if (count > 0) {
+        titleEl.textContent = t("wizard_drop_append_title");
+        subEl.textContent = t("wizard_drop_append_sub", { n: count });
+      } else {
+        titleEl.textContent = t("wizard_drop_title");
+        subEl.textContent = t("wizard_drop_sub");
+      }
+    }
     $("dropOverlay").classList.add("active");
     clearTimeout(_hideOverlayTimer);
     // Auto-hide if drag leaves window or cancels without firing drop/dragleave cleanly.
@@ -2612,6 +2617,13 @@
       };
     });
     $("wizParsePasteBtn").onclick = parsePastedValveText;
+    $("wizAppendJsonBtn").onclick = async () => {
+      const picked = await api().pick_json_file($("wizWfPathInput").value || "");
+      if (!picked || !picked.ok || !picked.path) return;
+      const res = await api().scan_workflow_file(picked.path);
+      if (!applyScanResult(res)) return;
+      await finalizeWizardScan(res);
+    };
     document.querySelectorAll("[data-pmode]").forEach((btn) => {
       btn.onclick = () => {
         state.wizard.previewMode = btn.dataset.pmode;
