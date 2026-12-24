@@ -17,6 +17,9 @@
     loraFilter: "all",
     modelPreview: [],
     modelFilter: "all",
+    rollback: { lora: null, model: null },
+    rollbackFilter: { lora: "all", model: "all" },
+    rollbackView: { lora: "tree", model: "tree" },
     trees: { lora: null, model: null },
     treeDistFilter: { lora: "", model: "" },
     tasks: {
@@ -196,6 +199,10 @@
       loadTree("lora");
     } else if (target === "model-tree" && !state.trees.model) {
       loadTree("model");
+    } else if (target === "lora-rollback") {
+      loadRollbackPreview("lora");
+    } else if (target === "model-rollback") {
+      loadRollbackPreview("model");
     }
   }
 
@@ -295,12 +302,163 @@
     const map = {
       move: ["badge-accent", "common_status_move"],
       same: ["badge-ok", "common_status_same"],
+      restore: ["badge-accent", "rollback_status_restore"],
+      already_at_src: ["badge-ok", "rollback_status_already"],
       conflict: ["badge-warn", "common_status_conflict"],
       missing: ["badge-err", "common_status_missing"],
       skipped: ["badge-muted", "common_status_skipped"],
     };
     const [cls, key] = map[status] || ["badge-muted", "common_no_data"];
     return `<span class="badge ${cls}">${esc(t(key))}</span>`;
+  }
+
+  // ------------------------------------------------------------------
+  // Rollback Preview
+  // ------------------------------------------------------------------
+  async function loadRollbackPreview(kind, showToast = false) {
+    const res = await api().preview_rollback(kind);
+    if (!res || !res.ok) {
+      state.rollback[kind] = null;
+      renderRollbackPreview(kind);
+      toast((res && res.error) || "Failed to load rollback preview", "warn");
+      return;
+    }
+    state.rollback[kind] = res;
+    renderRollbackPreview(kind);
+    if (showToast) toast(t("toast_refreshed"), "ok");
+  }
+
+  function filterRollbackTreeNodes(nodes, filterStatus, q) {
+    if (filterStatus === "all" && !q) return nodes || [];
+    const out = [];
+    for (const n of nodes || []) {
+      if (n.type === "dir") {
+        const kids = filterRollbackTreeNodes(n.children, filterStatus, q);
+        if (kids.length) {
+          const fc = kids.reduce((acc, c) => acc + (c.type === "dir" ? (c._matched_count ?? c.file_count ?? 0) : 1), 0);
+          out.push({ ...n, children: kids, _matched_count: fc });
+        }
+      } else {
+        if (filterStatus !== "all" && n.status !== filterStatus) continue;
+        if (q) {
+          const sidecarHay = (n.sidecars || []).map((s) => `${s.name} ${s.src} ${s.dst}`).join(" ");
+          const hay = `${n.name} ${n.src} ${n.dst} ${sidecarHay}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  function renderRollbackTreeNodes(nodes, depth = 0) {
+    return (nodes || []).map((n) => {
+      const pad = 10 + depth * 18;
+      if (n.type === "dir") {
+        const count = n._matched_count ?? n.file_count ?? 0;
+        const scText = n.sidecar_count ? ` · ${t("rollback_sidecar_badge", { n: n.sidecar_count })}` : "";
+        return `<div class="tree-dir open">
+          <div class="tree-row tree-dir-row" style="padding-left:${pad}px;">
+            <span class="tree-caret">▸</span>
+            <span class="tree-icon">📁</span>
+            <span class="tree-name">${esc(n.name)}</span>
+            <span class="tree-count">${count}${esc(scText)}</span>
+          </div>
+          <div class="tree-children">${renderRollbackTreeNodes(n.children, depth + 1)}</div>
+        </div>`;
+      }
+      const scBadge = n.sidecar_count
+        ? `<span class="badge badge-muted">${esc(t("rollback_sidecar_badge", { n: n.sidecar_count }))}</span>`
+        : "";
+      const tip = `${n.dst} -> ${n.src}`;
+      return `<div class="tree-row" style="padding-left:${pad + 14}px;" title="${esc(tip)}">
+        <span class="tree-icon">${n.is_model ? "🧩" : "📄"}</span>
+        <span class="tree-name">${esc(n.name)}</span>
+        <span class="rollback-from-hint mono">← ${esc(n.dst)}</span>
+        ${scBadge}
+        ${statusBadge(n.status)}
+      </div>`;
+    }).join("");
+  }
+
+  function renderRollbackPreview(kind) {
+    const isLora = kind === "lora";
+    const summaryEl = $(isLora ? "loraRollbackSummary" : "modelRollbackSummary");
+    const box = $(isLora ? "loraRollbackContainer" : "modelRollbackContainer");
+    const undoBtn = $(isLora ? "loraRollbackUndoBtn" : "modelRollbackUndoBtn");
+    const searchInput = $(isLora ? "loraRollbackSearchInput" : "modelRollbackSearchInput");
+    const data = state.rollback[kind];
+    if (!data || !data.has_manifest) {
+      if (summaryEl) summaryEl.innerHTML = "";
+      if (undoBtn) undoBtn.disabled = true;
+      if (box) box.innerHTML = `<div class="empty-state">${esc(t("rollback_empty"))}</div>`;
+      return;
+    }
+
+    const st = data.stats || {};
+    if (undoBtn) undoBtn.disabled = false;
+    if (summaryEl) {
+      const chips = [
+        `<span class="badge badge-muted">${esc(t("rollback_summary_total", { n: st.total || 0 }))}</span>`,
+        `<span class="badge badge-accent">${esc(t("rollback_status_restore"))} ${st.restore || 0}</span>`,
+        `<span class="badge badge-ok">${esc(t("rollback_status_already"))} ${st.already_at_src || 0}</span>`,
+      ];
+      if (st.conflict) chips.push(`<span class="badge badge-warn">${esc(t("common_status_conflict"))} ${st.conflict}</span>`);
+      if (st.missing) chips.push(`<span class="badge badge-err">${esc(t("common_status_missing"))} ${st.missing}</span>`);
+      if (st.sidecar_files) chips.push(`<span class="badge badge-muted">${esc(t("rollback_summary_sidecars", { n: st.sidecar_files }))}</span>`);
+      if (st.conflict || st.missing) {
+        chips.push(`<div class="rollback-warn-banner">${esc(t("rollback_warn_notice"))}</div>`);
+      }
+      summaryEl.innerHTML = chips.join("");
+    }
+
+    const filterStatus = state.rollbackFilter[kind] || "all";
+    const viewMode = state.rollbackView[kind] || "tree";
+    const q = ((searchInput && searchInput.value) || "").trim().toLowerCase();
+
+    if (viewMode === "tree") {
+      const filteredTree = filterRollbackTreeNodes(data.tree || [], filterStatus, q);
+      if (!filteredTree.length) {
+        box.innerHTML = `<div class="empty-state">${esc(t("common_no_data"))}</div>`;
+        return;
+      }
+      box.innerHTML = `<div class="tree-wrap">${renderRollbackTreeNodes(filteredTree)}</div>`;
+      box.querySelectorAll(".tree-dir-row").forEach((row) => {
+        row.onclick = () => row.parentElement.classList.toggle("open");
+      });
+      return;
+    }
+
+    const rows = (data.items || []).filter((it) => {
+      if (filterStatus !== "all" && it.status !== filterStatus) return false;
+      if (!q) return true;
+      const scHay = (it.sidecars || []).map((s) => `${s.name} ${s.src} ${s.dst}`).join(" ");
+      return `${it.src} ${it.dst} ${scHay}`.toLowerCase().includes(q);
+    });
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty-state">${esc(t("common_no_data"))}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr>
+        <th>${esc(t("common_col_status"))}</th>
+        <th>${esc(t("rollback_col_dst"))}</th>
+        <th>${esc(t("rollback_col_src"))}</th>
+        <th>${esc(t("common_col_sidecars"))}</th>
+      </tr></thead>
+      <tbody>${rows.map((it) => {
+        const scList = it.sidecars || [];
+        const scCell = scList.length
+          ? `<details class="rollback-sidecar-details"><summary>${esc(t("rollback_sidecar_badge", { n: scList.length }))}</summary>${scList.map((s) => `<div class="rollback-sidecar-item mono">${esc(s.dst)} → ${esc(s.src)}</div>`).join("")}</details>`
+          : "0";
+        return `<tr>
+          <td>${statusBadge(it.status)}</td>
+          <td class="mono">${esc(it.dst)}</td>
+          <td class="mono">${esc(it.src)}</td>
+          <td>${scCell}</td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>`;
   }
 
   function renderLoraPreview() {
@@ -747,11 +905,13 @@
           state.loraStatus = res.result.lora_status;
           renderLoraStatus();
           if (state.trees.lora) loadTree("lora");
+          if (action === "organize" || action === "undo" || state.rollback.lora) loadRollbackPreview("lora");
         }
         if (res.result && res.result.model_status) {
           state.modelStatus = res.result.model_status;
           renderModelStatus();
           if (state.trees.model) loadTree("model");
+          if (action === "organize" || action === "undo" || state.rollback.model) loadRollbackPreview("model");
         }
         if (res.result && res.result.report) {
           const r = res.result.report;
@@ -1944,6 +2104,41 @@
     $("loraTreeExpandBtn").onclick = () => setAllTreeDirs("lora", true);
     $("loraTreeCollapseBtn").onclick = () => setAllTreeDirs("lora", false);
     $("loraTreeSearchInput").oninput = () => renderTree("lora");
+    const bindRollbackUI = (kind) => {
+      const isLora = kind === "lora";
+      const card = $(isLora ? "loraRollbackCard" : "modelRollbackCard");
+      const openRollback = () => switchSubtab(`${kind}-rollback`);
+      if (card) {
+        card.onclick = openRollback;
+        card.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openRollback();
+          }
+        };
+      }
+      const filterPills = $(isLora ? "loraRollbackFilterPills" : "modelRollbackFilterPills");
+      filterPills.querySelectorAll(".filter-pill").forEach((pill) => {
+        pill.onclick = () => {
+          state.rollbackFilter[kind] = pill.dataset.filter;
+          filterPills.querySelectorAll(".filter-pill").forEach((p) => p.classList.toggle("active", p === pill));
+          renderRollbackPreview(kind);
+        };
+      });
+      const viewToggle = $(isLora ? "loraRollbackViewToggle" : "modelRollbackViewToggle");
+      viewToggle.querySelectorAll(".filter-pill").forEach((btn) => {
+        btn.onclick = () => {
+          state.rollbackView[kind] = btn.dataset.view;
+          viewToggle.querySelectorAll(".filter-pill").forEach((b) => b.classList.toggle("active", b === btn));
+          renderRollbackPreview(kind);
+        };
+      });
+      $(isLora ? "loraRollbackSearchInput" : "modelRollbackSearchInput").oninput = () => renderRollbackPreview(kind);
+      $(isLora ? "loraRollbackRefreshBtn" : "modelRollbackRefreshBtn").onclick = () => loadRollbackPreview(kind, true);
+      $(isLora ? "loraRollbackUndoBtn" : "modelRollbackUndoBtn").onclick = () => $(isLora ? "loraUndoBtn" : "modelUndoBtn").click();
+    };
+    bindRollbackUI("lora");
+    bindRollbackUI("model");
 
     // Model actions
     $("modelOpenDirBtn").onclick = () => openFolderWithToast(state.config.MODEL_DIR || "");

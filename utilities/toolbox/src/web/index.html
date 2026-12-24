@@ -129,10 +129,10 @@
             <span class="kpi-value" id="loraKpiCats">—</span>
             <span class="kpi-sub">.categories.json</span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="loraRollbackCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="lora_kpi_rollback"></span>
             <span class="kpi-value" id="loraKpiRollback">—</span>
-            <span class="kpi-sub">move_manifest.json</span>
+            <span class="kpi-sub" data-i18n="rollback_card_hint"></span>
           </div>
         </div>
 
@@ -175,6 +175,7 @@
             <button class="tab-btn active" data-subtab="lora-tree" data-i18n="common_tab_lora_dir"></button>
             <button class="tab-btn" data-subtab="lora-log" data-i18n="common_tab_log"></button>
             <button class="tab-btn" data-subtab="lora-preview" data-i18n="common_tab_preview"></button>
+            <button class="tab-btn" data-subtab="lora-rollback" data-i18n="common_tab_rollback"></button>
           </div>
 
           <div class="tab-panel" id="panel-lora-preview">
@@ -215,6 +216,31 @@
             </div>
             <div class="log-box" id="loraLogBox"></div>
           </div>
+
+          <div class="tab-panel" id="panel-lora-rollback">
+            <div class="rollback-summary" id="loraRollbackSummary"></div>
+            <div class="table-toolbar">
+              <div class="filter-pills" id="loraRollbackFilterPills">
+                <button class="filter-pill active" data-filter="all" data-i18n="common_all"></button>
+                <button class="filter-pill" data-filter="restore" data-i18n="rollback_status_restore"></button>
+                <button class="filter-pill" data-filter="already_at_src" data-i18n="rollback_status_already"></button>
+                <button class="filter-pill" data-filter="conflict" data-i18n="common_status_conflict"></button>
+                <button class="filter-pill" data-filter="missing" data-i18n="common_status_missing"></button>
+              </div>
+              <div class="rollback-toolbar-right">
+                <div class="rollback-view-toggle" id="loraRollbackViewToggle">
+                  <button type="button" class="filter-pill active" data-view="tree" data-i18n="rollback_view_tree"></button>
+                  <button type="button" class="filter-pill" data-view="list" data-i18n="rollback_view_list"></button>
+                </div>
+                <input class="input" style="max-width:210px;" id="loraRollbackSearchInput" data-i18n-ph="common_search" />
+                <button type="button" class="btn btn-sm" id="loraRollbackRefreshBtn" data-i18n="common_refresh"></button>
+                <button type="button" class="btn btn-sm btn-primary" id="loraRollbackUndoBtn" data-i18n="rollback_btn_execute"></button>
+              </div>
+            </div>
+            <div id="loraRollbackContainer">
+              <div class="empty-state" data-i18n="rollback_empty"></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -252,10 +278,10 @@
             <span class="kpi-value" id="modelKpiBases">0</span>
             <span class="kpi-sub">diffusion_models</span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="modelRollbackCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="model_kpi_rollback"></span>
             <span class="kpi-value" id="modelKpiRollback">—</span>
-            <span class="kpi-sub">move_manifest.json</span>
+            <span class="kpi-sub" data-i18n="rollback_card_hint"></span>
           </div>
         </div>
 
@@ -304,6 +330,7 @@
             <button class="tab-btn active" data-subtab="model-tree" data-i18n="common_tab_model_dir"></button>
             <button class="tab-btn" data-subtab="model-log" data-i18n="common_tab_log"></button>
             <button class="tab-btn" data-subtab="model-preview" data-i18n="common_tab_preview"></button>
+            <button class="tab-btn" data-subtab="model-rollback" data-i18n="common_tab_rollback"></button>
           </div>
 
           <div class="tab-panel" id="panel-model-preview">
@@ -344,6 +371,31 @@
               <button class="btn btn-sm btn-ghost" id="modelClearLogBtn" data-i18n="common_clear_log"></button>
             </div>
             <div class="log-box" id="modelLogBox"></div>
+          </div>
+
+          <div class="tab-panel" id="panel-model-rollback">
+            <div class="rollback-summary" id="modelRollbackSummary"></div>
+            <div class="table-toolbar">
+              <div class="filter-pills" id="modelRollbackFilterPills">
+                <button class="filter-pill active" data-filter="all" data-i18n="common_all"></button>
+                <button class="filter-pill" data-filter="restore" data-i18n="rollback_status_restore"></button>
+                <button class="filter-pill" data-filter="already_at_src" data-i18n="rollback_status_already"></button>
+                <button class="filter-pill" data-filter="conflict" data-i18n="common_status_conflict"></button>
+                <button class="filter-pill" data-filter="missing" data-i18n="common_status_missing"></button>
+              </div>
+              <div class="rollback-toolbar-right">
+                <div class="rollback-view-toggle" id="modelRollbackViewToggle">
+                  <button type="button" class="filter-pill active" data-view="tree" data-i18n="rollback_view_tree"></button>
+                  <button type="button" class="filter-pill" data-view="list" data-i18n="rollback_view_list"></button>
+                </div>
+                <input class="input" style="max-width:210px;" id="modelRollbackSearchInput" data-i18n-ph="common_search" />
+                <button type="button" class="btn btn-sm" id="modelRollbackRefreshBtn" data-i18n="common_refresh"></button>
+                <button type="button" class="btn btn-sm btn-primary" id="modelRollbackUndoBtn" data-i18n="rollback_btn_execute"></button>
+              </div>
+            </div>
+            <div id="modelRollbackContainer">
+              <div class="empty-state" data-i18n="rollback_empty"></div>
+            </div>
           </div>
         </div>
       </section>

@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from paths import ToolboxPaths, ensure_module_paths, parse_legacy_user_config_bat, resolve_paths
 from task_runner import TaskRunner
@@ -956,6 +956,205 @@ class ToolboxAPI:
             }
 
         return self._runner.start_task("lora", "organize", _job)
+
+    def preview_rollback(self, kind: str) -> Dict[str, Any]:
+        """Read-only preview of undo_organize() showing post-rollback folder layout and file statuses."""
+        is_lora = kind == "lora"
+        cfg = self._load_config_raw()
+        dir_str = cfg.get("LORA_DIR", "") if is_lora else cfg.get("MODEL_DIR", "")
+        manifest_file = self._paths.lora_manifest if is_lora else self._paths.model_manifest
+        dir_ok = bool(dir_str and Path(dir_str).is_dir())
+
+        empty_stats = {
+            "total": 0,
+            "restore": 0,
+            "already_at_src": 0,
+            "conflict": 0,
+            "missing": 0,
+            "main_files": 0,
+            "sidecar_files": 0,
+        }
+        if not manifest_file.is_file():
+            return {
+                "ok": True,
+                "kind": kind,
+                "dir_ok": dir_ok,
+                "has_manifest": False,
+                "manifest_path": str(manifest_file),
+                "stats": empty_stats,
+                "items": [],
+                "tree": [],
+            }
+
+        try:
+            raw_records = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except Exception as e:
+            return {"ok": False, "error": f"Failed to read rollback log: {e}"}
+
+        if not isinstance(raw_records, list) or not raw_records:
+            return {
+                "ok": True,
+                "kind": kind,
+                "dir_ok": dir_ok,
+                "has_manifest": False,
+                "manifest_path": str(manifest_file),
+                "stats": empty_stats,
+                "items": [],
+                "tree": [],
+            }
+
+        if not dir_ok:
+            return {
+                "ok": False,
+                "error": (
+                    "LoRA directory is not configured or does not exist."
+                    if is_lora
+                    else "Model directory is not configured or does not exist."
+                ),
+            }
+
+        root = Path(dir_str).resolve()
+        model_exts = {".safetensors", ".ckpt", ".pt", ".bin", ".pth"}
+        stats = dict(empty_stats)
+        raw_items: List[Dict[str, Any]] = []
+
+        for rec in reversed(raw_records):
+            if not isinstance(rec, dict):
+                continue
+            src_rel = str(rec.get("src") or "").replace("\\", "/").strip()
+            dst_rel = str(rec.get("dst") or "").replace("\\", "/").strip()
+            if not src_rel or not dst_rel:
+                continue
+            src_path = root / src_rel
+            dst_path = root / dst_rel
+            dst_exists = dst_path.exists()
+            src_exists = src_path.exists()
+            if dst_exists and not src_exists:
+                status = "restore"
+            elif dst_exists and src_exists:
+                status = "conflict"
+            elif src_exists:
+                status = "already_at_src"
+            else:
+                status = "missing"
+
+            is_model = Path(src_rel).suffix.lower() in model_exts
+            stats["total"] += 1
+            stats[status] += 1
+            if is_model:
+                stats["main_files"] += 1
+            else:
+                stats["sidecar_files"] += 1
+
+            raw_items.append(
+                {
+                    "src": src_rel,
+                    "dst": dst_rel,
+                    "status": status,
+                    "is_model": is_model,
+                    "sidecars": [],
+                }
+            )
+
+        # Group sidecar records under their matching main model file in the restored folder.
+        main_by_dir: Dict[str, List[Dict[str, Any]]] = {}
+        grouped_items: List[Dict[str, Any]] = []
+        sidecar_items: List[Dict[str, Any]] = []
+
+        for it in raw_items:
+            if it["is_model"]:
+                parent_rel = Path(it["src"]).parent.as_posix()
+                main_by_dir.setdefault(parent_rel, []).append(it)
+                grouped_items.append(it)
+            else:
+                sidecar_items.append(it)
+
+        for sc in sidecar_items:
+            sc_p = Path(sc["src"])
+            parent_rel = sc_p.parent.as_posix()
+            matched_main = None
+            for cand in main_by_dir.get(parent_rel, []):
+                m_stem = Path(cand["src"]).stem
+                if sc_p.stem == m_stem or sc_p.name.startswith(m_stem + "."):
+                    matched_main = cand
+                    break
+            if matched_main is not None:
+                matched_main["sidecars"].append(
+                    {
+                        "name": sc_p.name,
+                        "src": sc["src"],
+                        "dst": sc["dst"],
+                        "status": sc["status"],
+                    }
+                )
+            else:
+                grouped_items.append(sc)
+
+        grouped_items.sort(key=lambda x: x["src"].lower())
+
+        # Build a nested directory tree representing the restored target layout.
+        root_node: Dict[str, Any] = {"dirs": {}, "files": []}
+        for it in grouped_items:
+            parts = [p for p in Path(it["src"]).parts if p and p != "."]
+            if not parts:
+                continue
+            cur = root_node
+            for idx, seg in enumerate(parts[:-1]):
+                rel_dir = "/".join(parts[: idx + 1])
+                if seg not in cur["dirs"]:
+                    cur["dirs"][seg] = {"name": seg, "rel_path": rel_dir, "dirs": {}, "files": []}
+                cur = cur["dirs"][seg]
+            cur["files"].append(it)
+
+        def _finalize_tree(node: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int, int]:
+            out: List[Dict[str, Any]] = []
+            total_files = 0
+            total_sidecars = 0
+            for dname in sorted(node["dirs"], key=str.lower):
+                dnode = node["dirs"][dname]
+                children, fc, sc_c = _finalize_tree(dnode)
+                total_files += fc
+                total_sidecars += sc_c
+                out.append(
+                    {
+                        "type": "dir",
+                        "name": dnode["name"],
+                        "rel_path": dnode["rel_path"],
+                        "file_count": fc,
+                        "sidecar_count": sc_c,
+                        "children": children,
+                    }
+                )
+            for fitem in sorted(node["files"], key=lambda x: Path(x["src"]).name.lower()):
+                sc_count = len(fitem.get("sidecars") or [])
+                total_files += 1
+                total_sidecars += sc_count
+                out.append(
+                    {
+                        "type": "file",
+                        "name": Path(fitem["src"]).name,
+                        "src": fitem["src"],
+                        "dst": fitem["dst"],
+                        "status": fitem["status"],
+                        "is_model": fitem["is_model"],
+                        "sidecar_count": sc_count,
+                        "sidecars": fitem["sidecars"],
+                    }
+                )
+            return out, total_files, total_sidecars
+
+        tree_nodes, _, _ = _finalize_tree(root_node)
+
+        return {
+            "ok": True,
+            "kind": kind,
+            "dir_ok": dir_ok,
+            "has_manifest": True,
+            "manifest_path": str(manifest_file),
+            "stats": stats,
+            "items": grouped_items,
+            "tree": tree_nodes,
+        }
 
     def run_lora_undo(self) -> Dict[str, Any]:
         import lora_organizer

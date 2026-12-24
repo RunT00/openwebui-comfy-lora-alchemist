@@ -1610,6 +1610,77 @@ details.builtin-details .chip-row {
   .wizard-preview-card { position: static; }
 }
 
+/* Rollback Preview & Clickable KPI */
+.kpi-card-clickable {
+  cursor: pointer;
+}
+
+.kpi-card-clickable:hover,
+.kpi-card-clickable:focus-visible {
+  border-color: rgba(99, 102, 241, 0.45);
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.16);
+  outline: none;
+}
+
+.rollback-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.rollback-summary:empty {
+  display: none;
+}
+
+.rollback-warn-banner {
+  width: 100%;
+  font-size: 12px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.rollback-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.rollback-view-toggle {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.rollback-from-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+
+.rollback-sidecar-details {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.rollback-sidecar-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.rollback-sidecar-item {
+  padding: 1px 0 1px 10px;
+  word-break: break-all;
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }
