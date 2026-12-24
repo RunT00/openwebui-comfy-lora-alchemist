@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.8.4
+version: 2.8.5
 license: MIT
 """
 
@@ -795,6 +795,9 @@ class Tools:
     ) -> None:
         """Collapse duplicate entries written by Open WebUI's append-only `files` handler."""
         if Chats is None:
+            logger.warning(
+                "Message file dedup skipped: open_webui.models.chats.Chats could not be imported."
+            )
             return
         meta = __metadata__ if isinstance(__metadata__, dict) else {}
         chat_id = str(__chat_id__ or meta.get("chat_id") or "").strip()
@@ -806,28 +809,72 @@ class Tools:
             or chat_id.lower().startswith("local:")
             or message_id.lower() in ("none", "null")
         ):
+            logger.warning(
+                "Message file dedup skipped: missing/non-persistent chat_id=%r message_id=%r.",
+                chat_id,
+                message_id,
+            )
             return
 
         get_msg = getattr(Chats, "get_message_by_id_and_message_id", None)
         upsert_msg = getattr(Chats, "upsert_message_to_chat_by_id_and_message_id", None)
         if not callable(get_msg) or not callable(upsert_msg):
+            logger.warning(
+                "Message file dedup skipped: Chats missing get/upsert message methods (get=%s, upsert=%s).",
+                callable(get_msg),
+                callable(upsert_msg),
+            )
             return
 
         try:
             msg = await self._call_maybe_async(get_msg, chat_id, message_id)
-            if not isinstance(msg, dict):
+            if isinstance(msg, dict):
+                existing = msg.get("files")
+            elif hasattr(msg, "data") and isinstance(getattr(msg, "data"), dict):
+                existing = msg.data.get("files")
+            elif hasattr(msg, "files"):
+                existing = getattr(msg, "files")
+            else:
+                logger.warning(
+                    "Message file dedup skipped: unexpected message payload type=%s for chat_id=%s message_id=%s.",
+                    type(msg).__name__,
+                    chat_id,
+                    message_id,
+                )
                 return
-            existing = msg.get("files")
+
             if not isinstance(existing, list) or len(existing) < 2:
+                logger.info(
+                    "Message file dedup no-op: chat_id=%s message_id=%s existing_count=%s.",
+                    chat_id,
+                    message_id,
+                    len(existing) if isinstance(existing, list) else type(existing).__name__,
+                )
                 return
             deduped = self._deduplicate_file_list(existing)
             if len(deduped) < len(existing):
                 await self._call_maybe_async(
                     upsert_msg, chat_id, message_id, {"files": deduped}
                 )
+                logger.info(
+                    "Message file dedup collapsed %d -> %d entries for chat_id=%s message_id=%s.",
+                    len(existing),
+                    len(deduped),
+                    chat_id,
+                    message_id,
+                )
+            else:
+                logger.info(
+                    "Message file dedup no-op (already unique %d) for chat_id=%s message_id=%s.",
+                    len(existing),
+                    chat_id,
+                    message_id,
+                )
         except Exception as e:
-            logger.debug(
-                "Failed to deduplicate persisted message files (non-fatal): %s", e
+            logger.warning(
+                "Failed to deduplicate persisted message files (non-fatal): %s: %s",
+                type(e).__name__,
+                e,
             )
 
     async def _emit_turn_files(
@@ -5236,12 +5283,32 @@ class Tools:
                     payload["category_descriptions"] = category_descriptions
 
             if other_count == 0:
-                payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
-                payload["filter_hint"] = (
-                    "No LoRAs matched the current filters. "
-                    "Retry with keyword='', stage='', and category='' to list all available LoRAs, "
-                    "or copy an exact key from available_categories."
-                )
+                has_filters = bool(kw or stage_kw or cat_kw)
+                if has_filters:
+                    payload["active_filters"] = {
+                        "keyword": kw,
+                        "stage": stage_kw,
+                        "category": cat_kw,
+                    }
+                    if available_categories:
+                        payload["filter_hint"] = (
+                            "No LoRAs matched the active filters above "
+                            "(note: `available_categories` already lists routed, valid LoRAs for this workflow). "
+                            "Inspect `active_filters` for unexpected characters (such as leaked XML tags in `keyword`), "
+                            "then retry with keyword='', stage='', and category='' or copy an exact key from available_categories."
+                        )
+                    else:
+                        payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
+                        payload["filter_hint"] = (
+                            "No LoRAs matched the current filters and no routed LoRAs were found for this workflow."
+                        )
+                else:
+                    payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
+                    payload["filter_hint"] = (
+                        "No LoRAs matched the current filters. "
+                        "Retry with keyword='', stage='', and category='' to list all available LoRAs, "
+                        "or copy an exact key from available_categories."
+                    )
         # ---------------------------------------------------------------------
         # Mode B: Fallback raw directory tree mode (no pairing_catalog.json)
         # ---------------------------------------------------------------------
