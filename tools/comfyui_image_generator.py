@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.8.3
+version: 2.8.4
 license: MIT
 """
 
@@ -15,6 +15,7 @@ import base64
 import copy
 import difflib
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -37,6 +38,11 @@ try:
     from PIL import Image
 except ImportError:
     Image = None
+
+try:
+    from open_webui.models.chats import Chats
+except ImportError:
+    Chats = None
 
 try:
     from open_webui.models.files import FileForm, Files
@@ -746,6 +752,84 @@ class Tools:
         raw_chat_id = str(__chat_id__ or meta.get("chat_id") or "").strip().lower()
         return raw_chat_id.startswith("local:")
 
+    @staticmethod
+    def _file_dedup_key(item: Any) -> str:
+        """Build a stable deduplication key for an Open WebUI message file entry."""
+        if isinstance(item, dict):
+            url = str(item.get("url") or "").strip()
+            if url:
+                return f"{str(item.get('type') or '').strip()}:{url}"
+            try:
+                return json.dumps(item, sort_keys=True, ensure_ascii=False)
+            except Exception:
+                return repr(item)
+        return repr(item)
+
+    @classmethod
+    def _deduplicate_file_list(cls, items: List[Any]) -> List[Any]:
+        """Return a new list keeping only the first occurrence of each file entry."""
+        seen = set()
+        deduped: List[Any] = []
+        for item in items:
+            key = cls._file_dedup_key(item)
+            if key not in seen:
+                seen.add(key)
+                deduped.append(item)
+        return deduped
+
+    @staticmethod
+    async def _call_maybe_async(fn: Callable[..., Any], *args: Any) -> Any:
+        """Invoke a sync or async Open WebUI DB helper seamlessly."""
+        if inspect.iscoroutinefunction(fn):
+            return await fn(*args)
+        res = await asyncio.to_thread(fn, *args)
+        if inspect.isawaitable(res):
+            return await res
+        return res
+
+    async def _deduplicate_persisted_message_files(
+        self,
+        __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
+        __metadata__: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Collapse duplicate entries written by Open WebUI's append-only `files` handler."""
+        if Chats is None:
+            return
+        meta = __metadata__ if isinstance(__metadata__, dict) else {}
+        chat_id = str(__chat_id__ or meta.get("chat_id") or "").strip()
+        message_id = str(__message_id__ or meta.get("message_id") or "").strip()
+        if (
+            not chat_id
+            or not message_id
+            or chat_id.lower() in ("none", "null", "local")
+            or chat_id.lower().startswith("local:")
+            or message_id.lower() in ("none", "null")
+        ):
+            return
+
+        get_msg = getattr(Chats, "get_message_by_id_and_message_id", None)
+        upsert_msg = getattr(Chats, "upsert_message_to_chat_by_id_and_message_id", None)
+        if not callable(get_msg) or not callable(upsert_msg):
+            return
+
+        try:
+            msg = await self._call_maybe_async(get_msg, chat_id, message_id)
+            if not isinstance(msg, dict):
+                return
+            existing = msg.get("files")
+            if not isinstance(existing, list) or len(existing) < 2:
+                return
+            deduped = self._deduplicate_file_list(existing)
+            if len(deduped) < len(existing):
+                await self._call_maybe_async(
+                    upsert_msg, chat_id, message_id, {"files": deduped}
+                )
+        except Exception as e:
+            logger.debug(
+                "Failed to deduplicate persisted message files (non-fatal): %s", e
+            )
+
     async def _emit_turn_files(
         self,
         turn_key: Optional[tuple],
@@ -753,28 +837,26 @@ class Tools:
         new_files: List[Dict[str, Any]],
         __event_emitter__: Optional[Callable[[dict], Awaitable[None]]],
         __chat_id__: Optional[str] = None,
+        __message_id__: Optional[str] = None,
         __metadata__: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Accumulate generated files for the active turn and emit them to Open WebUI.
 
         In saved (non-temporary) chats, Open WebUI's frontend replaces `message.files`
-        with each incoming `files` event payload, so emit the deduplicated cumulative
-        list for the turn. In temporary (`local:*`) chats, the frontend appends incoming
-        files, so emit only newly added entries to avoid live duplicates.
+        with each incoming `files` event payload while the backend may append without
+        deduplicating. Emit the cumulative list for live display, then collapse any
+        duplicate entries in the persisted message record. In temporary (`local:*`)
+        chats, the frontend appends incoming files, so emit only newly added entries.
         """
         if not new_files:
             return
         emitted: List[Dict[str, Any]] = turn_state.setdefault("emitted_files", [])
-        seen = {
-            (str(f.get("type") or ""), str(f.get("url") or ""))
-            for f in emitted
-            if isinstance(f, dict)
-        }
+        seen = {self._file_dedup_key(f) for f in emitted}
         added: List[Dict[str, Any]] = []
         for item in new_files:
             if not isinstance(item, dict):
                 continue
-            sig = (str(item.get("type") or ""), str(item.get("url") or ""))
+            sig = self._file_dedup_key(item)
             if sig not in seen:
                 seen.add(sig)
                 emitted.append(item)
@@ -801,6 +883,12 @@ class Tools:
                     "data": {"files": payload_files},
                 }
             )
+            if not is_temp:
+                await self._deduplicate_persisted_message_files(
+                    __chat_id__=__chat_id__,
+                    __message_id__=__message_id__,
+                    __metadata__=__metadata__,
+                )
 
     def _http_get_json(self, url: str, timeout: int = 10) -> Dict[str, Any]:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -5566,6 +5654,7 @@ class Tools:
                 [recipe_file_obj],
                 __event_emitter__,
                 __chat_id__=__chat_id__,
+                __message_id__=__message_id__,
                 __metadata__=__metadata__,
             )
             await __event_emitter__(
@@ -6728,6 +6817,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     return f"Could not parse or validate sampler settings: {e}"
@@ -6820,6 +6910,7 @@ class Tools:
                                 all_native_files,
                                 __event_emitter__,
                                 __chat_id__=__chat_id__,
+                                __message_id__=__message_id__,
                                 __metadata__=__metadata__,
                             )
                         if __event_emitter__:
@@ -6849,6 +6940,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     err_detail = e.read().decode("utf-8", errors="ignore")
@@ -6879,6 +6971,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     return f"Could not submit the ComfyUI job: {e}"
@@ -6926,6 +7019,7 @@ class Tools:
                                         all_native_files,
                                         __event_emitter__,
                                         __chat_id__=__chat_id__,
+                                        __message_id__=__message_id__,
                                         __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
@@ -7037,6 +7131,7 @@ class Tools:
                                         all_native_files,
                                         __event_emitter__,
                                         __chat_id__=__chat_id__,
+                                        __message_id__=__message_id__,
                                         __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
@@ -7130,6 +7225,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     if __event_emitter__:
@@ -7211,6 +7307,7 @@ class Tools:
                         all_native_files,
                         __event_emitter__,
                         __chat_id__=__chat_id__,
+                        __message_id__=__message_id__,
                         __metadata__=__metadata__,
                     )
                     await __event_emitter__(
@@ -8902,6 +8999,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     err_detail = e.read().decode("utf-8", errors="ignore")
@@ -8929,6 +9027,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     return f"Could not submit the edited workflow to ComfyUI: {e}"
@@ -8976,6 +9075,7 @@ class Tools:
                                         all_native_files,
                                         __event_emitter__,
                                         __chat_id__=__chat_id__,
+                                        __message_id__=__message_id__,
                                         __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
@@ -9068,6 +9168,7 @@ class Tools:
                                         all_native_files,
                                         __event_emitter__,
                                         __chat_id__=__chat_id__,
+                                        __message_id__=__message_id__,
                                         __metadata__=__metadata__,
                                     )
                                 if __event_emitter__:
@@ -9156,6 +9257,7 @@ class Tools:
                             all_native_files,
                             __event_emitter__,
                             __chat_id__=__chat_id__,
+                            __message_id__=__message_id__,
                             __metadata__=__metadata__,
                         )
                     if __event_emitter__:
@@ -9179,6 +9281,7 @@ class Tools:
                         all_native_files,
                         __event_emitter__,
                         __chat_id__=__chat_id__,
+                        __message_id__=__message_id__,
                         __metadata__=__metadata__,
                     )
                     await __event_emitter__(
