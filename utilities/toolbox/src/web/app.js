@@ -557,7 +557,9 @@
           out.push({ ...n, children: kids, _forceOpen: true, _matched_count: matchedCount });
         }
       } else {
-        if (distFilter) {
+        if (distFilter === "__unindexed__") {
+          if (n.indexed) continue;
+        } else if (distFilter) {
           const fieldVal = kind === "lora" ? String(n.category || "") : String(n.base_model || "");
           if (fieldVal.toLowerCase() !== targetLower) continue;
         }
@@ -647,8 +649,9 @@
     const distFilter = state.treeDistFilter[kind] || "";
     const filtered = filterTreeNodes(data.children || [], q, kind, distFilter);
     const matchedFiles = (q || distFilter) ? countTreeFiles(filtered) : (s.files ?? 0);
+    const filterLabel = distFilter === "__unindexed__" ? t("kpi_unindexed_filter") : distFilter;
     const filterChipHtml = distFilter
-      ? `<span class="tree-active-filter" style="margin-left:auto;">${esc(t("common_tree_filter_active", { val: distFilter }))} · ${esc(t("common_tree_filter_matched", { n: matchedFiles }))}<button type="button" data-clear-dist="${esc(kind)}" title="Clear">×</button></span>`
+      ? `<span class="tree-active-filter" style="margin-left:auto;">${esc(t("common_tree_filter_active", { val: filterLabel }))} · ${esc(t("common_tree_filter_matched", { n: matchedFiles }))}<button type="button" data-clear-dist="${esc(kind)}" title="Clear">×</button></span>`
       : "";
     if (!filtered.length) {
       box.innerHTML = `<div class="tree-wrap">
@@ -747,6 +750,249 @@
 
   function closeDetailModal() {
     $("detailModal").classList.remove("open");
+  }
+
+  function closeKpiModal() {
+    $("kpiModal").classList.remove("open");
+  }
+
+  function openKpiModal({ title, subtitle = "", badgesHtml = "", bodyHtml = "", actionsHtml = "", onBind = null }) {
+    $("kpiModalTitle").textContent = title || "";
+    $("kpiModalSubtitle").textContent = subtitle || "";
+    $("kpiModalBadges").innerHTML = badgesHtml || "";
+    const bodyEl = $("kpiModalBody");
+    const actionsEl = $("kpiModalActions");
+    bodyEl.innerHTML = bodyHtml || "";
+    actionsEl.innerHTML = `${actionsHtml || ""}<button type="button" class="btn btn-primary" id="kpiModalCloseBtn">${esc(t("detail_close"))}</button>`;
+    $("kpiModalCloseBtn").onclick = closeKpiModal;
+    if (typeof onBind === "function") onBind(bodyEl, actionsEl);
+    $("kpiModal").classList.add("open");
+  }
+
+  async function revealPathWithToast(pathStr) {
+    if (!pathStr) return;
+    const res = await api().reveal_in_explorer(pathStr);
+    if (res && res.ok) toast(t("toast_folder_opened"), "info");
+    else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
+  }
+
+  async function filterTreeByValue(kind, filterVal) {
+    state.treeDistFilter[kind] = filterVal || "";
+    if (kind === "lora") renderLoraStatus();
+    else renderModelStatus();
+    closeKpiModal();
+    switchSubtab(`${kind}-tree`);
+    if (!state.trees[kind]) {
+      await loadTree(kind);
+    } else {
+      renderTree(kind);
+    }
+  }
+
+  function renderMirrorCompareHtml(ms) {
+    const ws = ms.workspace || {};
+    const mr = ms.mirror || {};
+    const diff = ms.diff || {};
+    const sideCard = (label, info, isMirror) => `
+      <div class="mirror-side-card">
+        <div class="mirror-side-title">
+          <span>${esc(label)}</span>
+          <span class="badge ${info.exists ? "badge-ok" : "badge-err"}">${esc(info.exists ? t("kpi_exists_yes") : t("kpi_exists_no"))}</span>
+        </div>
+        <div class="detail-kv" style="grid-template-columns:72px 1fr; font-size:11.5px;">
+          <div class="dk">${esc(t("kpi_field_entries"))}</div><div class="dv">${esc(info.exists ? info.count : "—")}</div>
+          <div class="dk">${esc(t("kpi_field_size"))}</div><div class="dv">${esc(info.exists ? formatBytes(info.size) : "—")}</div>
+          <div class="dk">${esc(t("kpi_field_mtime"))}</div><div class="dv">${esc(info.mtime || "—")}</div>
+          <div class="dk">${esc(t("kpi_field_path"))}</div><div class="dv">${esc(info.path || "—")}</div>
+        </div>
+        ${info.exists ? `<button type="button" class="btn btn-sm" style="margin-top:4px; align-self:flex-start;" data-reveal-path="${esc(info.path)}">${esc(isMirror ? t("kpi_btn_reveal_mirror") : t("kpi_btn_reveal_ws"))}</button>` : ""}
+      </div>`;
+    let diffHtml = "";
+    if (ms.synced) {
+      diffHtml = `<div class="detail-section"><div class="badge badge-ok">${esc(t("kpi_diff_synced"))}</div></div>`;
+    } else if (ws.exists || mr.exists) {
+      const chips = [
+        `<span class="chip">${esc(t("kpi_diff_only_ws"))} <strong>${esc(diff.only_workspace ?? 0)}</strong></span>`,
+        `<span class="chip">${esc(t("kpi_diff_only_mirror"))} <strong>${esc(diff.only_mirror ?? 0)}</strong></span>`,
+        `<span class="chip">${esc(t("kpi_diff_changed"))} <strong>${esc(diff.changed ?? 0)}</strong></span>`,
+      ].join("");
+      const samples = [
+        ...(diff.sample_only_workspace || []).map((k) => `+ ${k}`),
+        ...(diff.sample_only_mirror || []).map((k) => `- ${k}`),
+        ...(diff.sample_changed || []).map((k) => `~ ${k}`),
+      ].slice(0, 20);
+      diffHtml = `
+        <div class="detail-section">
+          <div class="detail-section-label">${esc(t("kpi_diff_title"))}</div>
+          <div class="chip-row" style="margin-bottom:${samples.length ? "8px" : "0"};">${chips}</div>
+          ${samples.length ? `<div class="kpi-list-box">${samples.map((x) => `<div>${esc(x)}</div>`).join("")}</div>` : ""}
+        </div>`;
+    }
+    return `<div class="mirror-compare-grid">${sideCard(t("kpi_side_workspace"), ws, false)}${sideCard(t("kpi_side_mirror"), mr, true)}</div>${diffHtml}`;
+  }
+
+  async function openIndexSummaryModal(kind) {
+    const res = await api().get_index_summary(kind);
+    if (!res || !res.ok) return toast((res && res.error) || "Failed to load summary", "err");
+    const title = kind === "lora" ? t("kpi_modal_index_title_lora") : t("kpi_modal_index_title_model");
+    const badges = [];
+    if (res.unindexed_count > 0) badges.push(`<span class="badge badge-warn">${esc(t("kpi_stat_unindexed"))}: ${res.unindexed_count}</span>`);
+    if (res.stale_count > 0) badges.push(`<span class="badge badge-err">${esc(t("kpi_stat_stale"))}: ${res.stale_count}</span>`);
+    if (res.dir_ok && res.unindexed_count === 0 && res.stale_count === 0) badges.push(`<span class="badge badge-ok">OK</span>`);
+
+    const srcEntries = Object.entries(res.meta_source_counts || {});
+    const srcHtml = srcEntries.length
+      ? `<div class="detail-section"><div class="detail-section-label">${esc(t("kpi_meta_sources"))}</div><div class="chip-row">${srcEntries.map(([k, v]) => `<span class="chip">${esc(k)} <strong>${esc(v)}</strong></span>`).join("")}</div></div>`
+      : "";
+    const unidxHtml = (res.unindexed_sample || []).length
+      ? `<div class="detail-section"><div class="detail-section-label">${esc(t("kpi_unindexed_list"))}</div><div class="kpi-list-box">${res.unindexed_sample.map((p) => `<div>${esc(p)}</div>`).join("")}</div></div>`
+      : "";
+    const staleHtml = (res.stale_sample || []).length
+      ? `<div class="detail-section"><div class="detail-section-label">${esc(t("kpi_stale_list"))}</div><div class="kpi-list-box">${res.stale_sample.map((p) => `<div>${esc(p)}</div>`).join("")}</div></div>`
+      : "";
+    const bodyHtml = `
+      <div class="kpi-stat-grid">
+        <div class="kpi-stat-box"><span class="ks-label">${esc(t("kpi_stat_disk"))}</span><span class="ks-val">${esc(res.disk_total)}</span></div>
+        <div class="kpi-stat-box"><span class="ks-label">${esc(t("kpi_stat_indexed"))}</span><span class="ks-val">${esc(res.indexed_count)}</span></div>
+        <div class="kpi-stat-box"><span class="ks-label">${esc(t("kpi_stat_unindexed"))}</span><span class="ks-val" style="color:${res.unindexed_count ? "var(--warn)" : "var(--ok)"};">${esc(res.unindexed_count)}</span></div>
+        <div class="kpi-stat-box"><span class="ks-label">${esc(t("kpi_stat_stale"))}</span><span class="ks-val" style="color:${res.stale_count ? "var(--err)" : "var(--text)"};">${esc(res.stale_count)}</span></div>
+      </div>
+      <div class="detail-kv" style="margin-bottom:4px;">
+        <div class="dk">${esc(t("kpi_field_path"))}</div><div class="dv">${esc(res.catalog_path || "—")}</div>
+        <div class="dk">${esc(t("kpi_field_size"))}</div><div class="dv">${esc(res.catalog_exists ? formatBytes(res.catalog_size) : "—")} · ${esc(formatBytes(res.disk_total_bytes || 0))}</div>
+        <div class="dk">${esc(t("kpi_field_mtime"))}</div><div class="dv">${esc(res.catalog_updated || "—")}</div>
+      </div>
+      ${srcHtml}${unidxHtml}${staleHtml}`;
+    const actionsHtml = `
+      ${res.unindexed_count > 0 ? `<button type="button" class="btn" id="kpiFilterUnidxBtn">${esc(t("kpi_btn_filter_unindexed"))}</button>` : ""}
+      ${res.catalog_exists ? `<button type="button" class="btn" id="kpiRevealCatalogBtn">${esc(t("kpi_btn_reveal_catalog"))}</button>` : ""}
+      <button type="button" class="btn" id="kpiRunIndexBtn">${esc(t("kpi_btn_update_index"))}</button>`;
+    openKpiModal({
+      title,
+      subtitle: res.root || "",
+      badgesHtml: badges.join(""),
+      bodyHtml,
+      actionsHtml,
+      onBind: (_body, actions) => {
+        const fBtn = actions.querySelector("#kpiFilterUnidxBtn");
+        if (fBtn) fBtn.onclick = () => filterTreeByValue(kind, "__unindexed__");
+        const rBtn = actions.querySelector("#kpiRevealCatalogBtn");
+        if (rBtn) rBtn.onclick = () => revealPathWithToast(res.catalog_path);
+        const iBtn = actions.querySelector("#kpiRunIndexBtn");
+        if (iBtn) {
+          iBtn.onclick = () => {
+            closeKpiModal();
+            $(kind === "lora" ? "loraIndexBtn" : "modelIndexBtn").click();
+          };
+        }
+      },
+    });
+  }
+
+  async function openMirrorModal(kind, target = "catalog") {
+    const res = await api().get_mirror_status(kind, target);
+    if (!res || !res.ok) return toast((res && res.error) || "Failed to load mirror status", "err");
+    const title = kind === "lora" ? t("kpi_modal_mirror_title_lora") : t("kpi_modal_mirror_title_model");
+    const badge = syncBadgeHtml(res.dir_ok, res.workspace && res.workspace.exists, res.synced);
+    const canSync = Boolean(res.dir_ok && res.workspace && res.workspace.exists && !res.synced);
+    const actionsHtml = canSync ? `<button type="button" class="btn" id="kpiSyncMirrorBtn">${esc(t("kpi_btn_sync_mirror"))}</button>` : "";
+    openKpiModal({
+      title,
+      subtitle: kind === "lora" ? ".pairing_catalog.json" : ".model_catalog.json",
+      badgesHtml: badge,
+      bodyHtml: renderMirrorCompareHtml(res),
+      actionsHtml,
+      onBind: (body, actions) => {
+        body.querySelectorAll("[data-reveal-path]").forEach((btn) => {
+          btn.onclick = () => revealPathWithToast(btn.dataset.revealPath);
+        });
+        const sBtn = actions.querySelector("#kpiSyncMirrorBtn");
+        if (sBtn) {
+          sBtn.onclick = async () => {
+            const sr = await api().sync_mirror_file(kind, target);
+            if (!sr || !sr.ok) return toast(t("kpi_sync_fail", { err: (sr && sr.error) || "Unknown" }), "err");
+            if (sr.lora_status) { state.loraStatus = sr.lora_status; renderLoraStatus(); }
+            if (sr.model_status) { state.modelStatus = sr.model_status; renderModelStatus(); }
+            toast(t("kpi_sync_ok", { path: sr.path }), "ok");
+            await openMirrorModal(kind, target);
+          };
+        }
+      },
+    });
+  }
+
+  async function openCategoriesModal() {
+    const res = await api().get_categories_overview();
+    if (!res || !res.ok) return toast((res && res.error) || "Failed to load categories", "err");
+    const ms = res.mirror_status || {};
+    const badge = syncBadgeHtml(ms.dir_ok, ms.workspace && ms.workspace.exists, ms.synced);
+    const catRows = (res.categories || []).map((c) => `
+      <button type="button" class="cat-rule-row" data-cat-filter="${esc(c.key)}">
+        <div class="cat-rule-head">
+          <span class="badge badge-info">${esc(c.key)}</span>
+          ${c.is_fallback ? `<span class="badge badge-muted">${esc(t("kpi_cats_fallback"))}</span>` : ""}
+          <span class="badge badge-accent" style="margin-left:auto;">${esc(c.count)}</span>
+        </div>
+        <div class="cat-rule-desc">${esc(c.description || "—")}</div>
+      </button>`).join("");
+    const bodyHtml = `
+      ${renderMirrorCompareHtml(ms)}
+      <div class="detail-section">
+        <div class="detail-section-label">${esc(t("kpi_cats_list_title"))}</div>
+        <div class="cat-rule-list">${catRows || `<div class="empty-state">${esc(t("common_no_data"))}</div>`}</div>
+      </div>`;
+    const canSync = Boolean(ms.dir_ok && ms.workspace && ms.workspace.exists && !ms.synced);
+    const actionsHtml = canSync ? `<button type="button" class="btn" id="kpiSyncCatsBtn">${esc(t("kpi_btn_sync_mirror"))}</button>` : "";
+    openKpiModal({
+      title: t("kpi_modal_cats_title"),
+      subtitle: ".categories.json",
+      badgesHtml: badge,
+      bodyHtml,
+      actionsHtml,
+      onBind: (body, actions) => {
+        body.querySelectorAll("[data-reveal-path]").forEach((btn) => {
+          btn.onclick = () => revealPathWithToast(btn.dataset.revealPath);
+        });
+        body.querySelectorAll("[data-cat-filter]").forEach((btn) => {
+          btn.onclick = () => filterTreeByValue("lora", btn.dataset.catFilter);
+        });
+        const sBtn = actions.querySelector("#kpiSyncCatsBtn");
+        if (sBtn) {
+          sBtn.onclick = async () => {
+            const sr = await api().sync_mirror_file("lora", "categories");
+            if (!sr || !sr.ok) return toast(t("kpi_sync_fail", { err: (sr && sr.error) || "Unknown" }), "err");
+            if (sr.lora_status) { state.loraStatus = sr.lora_status; renderLoraStatus(); }
+            toast(t("kpi_sync_ok", { path: sr.path }), "ok");
+            await openCategoriesModal();
+          };
+        }
+      },
+    });
+  }
+
+  async function openModelBasesModal() {
+    const res = await api().get_model_base_breakdown();
+    if (!res || !res.ok) return toast((res && res.error) || "Failed to load base models", "err");
+    const items = res.items || [];
+    const rowsHtml = items.map((it) => `
+      <button type="button" class="cat-rule-row" data-base-filter="${esc(it.base_model)}">
+        <div class="cat-rule-head">
+          <span class="badge badge-accent">${esc(it.base_model)}</span>
+          <span class="mono" style="font-size:11.8px; color:var(--text-muted);">${esc(it.count)} (${esc(it.pct)}%)</span>
+          <span class="mono" style="margin-left:auto; font-size:11.8px; color:var(--text-dim);">${esc(formatBytes(it.bytes))}</span>
+        </div>
+        <div class="bm-bar-track"><div class="bm-bar-fill" style="width:${Math.max(2, it.pct)}%;"></div></div>
+      </button>`).join("");
+    openKpiModal({
+      title: t("kpi_modal_bases_title"),
+      subtitle: t("kpi_bases_summary", { bases: items.length, count: res.total_count || 0, size: formatBytes(res.total_bytes || 0) }),
+      bodyHtml: `<div class="field-hint" style="margin-bottom:8px;">${esc(t("kpi_bases_hint"))}</div><div class="cat-rule-list" style="max-height:360px;">${rowsHtml || `<div class="empty-state">${esc(t("common_no_data"))}</div>`}</div>`,
+      onBind: (body) => {
+        body.querySelectorAll("[data-base-filter]").forEach((btn) => {
+          btn.onclick = () => filterTreeByValue("model", btn.dataset.baseFilter);
+        });
+      },
+    });
   }
 
   async function loadTree(kind, showToast = false) {
@@ -2137,6 +2383,24 @@
       $(isLora ? "loraRollbackRefreshBtn" : "modelRollbackRefreshBtn").onclick = () => loadRollbackPreview(kind, true);
       $(isLora ? "loraRollbackUndoBtn" : "modelRollbackUndoBtn").onclick = () => $(isLora ? "loraUndoBtn" : "modelUndoBtn").click();
     };
+    const bindClickableCard = (id, handler) => {
+      const card = $(id);
+      if (!card) return;
+      card.onclick = handler;
+      card.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          handler();
+        }
+      };
+    };
+    bindClickableCard("loraCountCard", () => openIndexSummaryModal("lora"));
+    bindClickableCard("loraMirrorCard", () => openMirrorModal("lora", "catalog"));
+    bindClickableCard("loraCatsCard", () => openCategoriesModal());
+    bindClickableCard("modelCountCard", () => openIndexSummaryModal("model"));
+    bindClickableCard("modelMirrorCard", () => openMirrorModal("model", "catalog"));
+    bindClickableCard("modelBasesCard", () => openModelBasesModal());
+
     bindRollbackUI("lora");
     bindRollbackUI("model");
 
@@ -2445,9 +2709,16 @@
       if (res && res.ok) toast(t("toast_folder_opened"), "info");
       else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
     };
+    $("kpiModalCloseTopBtn").onclick = closeKpiModal;
+    $("kpiModal").onclick = (e) => {
+      if (e.target === $("kpiModal")) closeKpiModal();
+    };
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && $("detailModal").classList.contains("open")) {
         closeDetailModal();
+      }
+      if (e.key === "Escape" && $("kpiModal").classList.contains("open")) {
+        closeKpiModal();
       }
     });
 

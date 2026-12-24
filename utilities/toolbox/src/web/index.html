@@ -114,20 +114,20 @@
         </div>
 
         <div class="kpi-grid">
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="loraCountCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="lora_kpi_count"></span>
             <span class="kpi-value" id="loraKpiCount">0</span>
-            <span class="kpi-sub" id="loraKpiUpdated">—</span>
+            <span class="kpi-sub"><span id="loraKpiUpdated">—</span> · <span data-i18n="kpi_click_detail"></span></span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="loraMirrorCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="lora_kpi_mirror"></span>
             <span class="kpi-value" id="loraKpiMirror">—</span>
-            <span class="kpi-sub">.pairing_catalog.json</span>
+            <span class="kpi-sub">.pairing_catalog.json · <span data-i18n="kpi_click_detail"></span></span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="loraCatsCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="lora_kpi_cats"></span>
             <span class="kpi-value" id="loraKpiCats">—</span>
-            <span class="kpi-sub">.categories.json</span>
+            <span class="kpi-sub">.categories.json · <span data-i18n="kpi_click_detail"></span></span>
           </div>
           <div class="kpi-card kpi-card-clickable" id="loraRollbackCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="lora_kpi_rollback"></span>
@@ -263,20 +263,20 @@
         </div>
 
         <div class="kpi-grid">
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="modelCountCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="model_kpi_count"></span>
             <span class="kpi-value" id="modelKpiCount">0</span>
-            <span class="kpi-sub" id="modelKpiUpdated">—</span>
+            <span class="kpi-sub"><span id="modelKpiUpdated">—</span> · <span data-i18n="kpi_click_detail"></span></span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="modelMirrorCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="model_kpi_mirror"></span>
             <span class="kpi-value" id="modelKpiMirror">—</span>
-            <span class="kpi-sub">.model_catalog.json</span>
+            <span class="kpi-sub">.model_catalog.json · <span data-i18n="kpi_click_detail"></span></span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card kpi-card-clickable" id="modelBasesCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="model_kpi_bases"></span>
             <span class="kpi-value" id="modelKpiBases">0</span>
-            <span class="kpi-sub">diffusion_models</span>
+            <span class="kpi-sub">diffusion_models · <span data-i18n="kpi_click_detail"></span></span>
           </div>
           <div class="kpi-card kpi-card-clickable" id="modelRollbackCard" role="button" tabindex="0">
             <span class="kpi-label" data-i18n="model_kpi_rollback"></span>
@@ -729,6 +729,22 @@
         <button class="btn" id="detailRevealBtn" data-i18n="detail_reveal"></button>
         <button class="btn btn-primary" id="detailCloseBtn" data-i18n="detail_close"></button>
       </div>
+    </div>
+  </div>
+
+  <!-- KPI Diagnostic Modal -->
+  <div class="modal-backdrop" id="kpiModal">
+    <div class="modal-card detail-modal-card kpi-modal-card">
+      <div class="detail-header">
+        <div style="min-width:0;">
+          <span class="field-hint" id="kpiModalSubtitle"></span>
+          <h3 class="detail-filename" id="kpiModalTitle"></h3>
+          <div class="detail-badges" id="kpiModalBadges"></div>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="kpiModalCloseTopBtn">×</button>
+      </div>
+      <div id="kpiModalBody"></div>
+      <div class="modal-actions" id="kpiModalActions" style="margin-top:16px; flex-wrap:wrap;"></div>
     </div>
   </div>
 

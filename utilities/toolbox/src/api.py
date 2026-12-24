@@ -29,7 +29,7 @@ SUPPORTED_CONFIG_KEYS = (
     "CIVITAI_API_KEY",
 )
 
-TOOLBOX_VERSION = "1.0.0"
+TOOLBOX_VERSION = "1.1.0"
 TOOLBOX_REPO_URL = "https://github.com/RunT00/openwebui-comfy-lora-alchemist"
 
 DEFAULT_PREFS: Dict[str, Any] = {
@@ -545,6 +545,7 @@ class ToolboxAPI:
         lora_dir = Path(lora_dir_str) if lora_dir_str else None
         dir_ok = bool(lora_dir and lora_dir.is_dir())
         cat_file = self._paths.lora_catalog
+        cats_file = self._paths.lora_categories
         mirror_file = lora_dir / ".pairing_catalog.json" if dir_ok and lora_dir else None
         cats_mirror = lora_dir / ".categories.json" if dir_ok and lora_dir else None
         manifest_file = self._paths.lora_manifest
@@ -556,6 +557,16 @@ class ToolboxAPI:
                 mirror_synced = cat_file.read_bytes() == mirror_file.read_bytes()
             except OSError:
                 mirror_synced = False
+
+        categories_synced = False
+        if cats_mirror and cats_mirror.is_file():
+            if cats_file.is_file():
+                try:
+                    categories_synced = cats_file.read_bytes() == cats_mirror.read_bytes()
+                except OSError:
+                    categories_synced = False
+            else:
+                categories_synced = True
 
         cat_counts: Dict[str, int] = {}
         base_counts: Dict[str, int] = {}
@@ -574,7 +585,7 @@ class ToolboxAPI:
             "catalog_count": len(cat_data),
             "catalog_updated": _format_mtime(cat_file),
             "mirror_synced": mirror_synced,
-            "categories_synced": bool(cats_mirror and cats_mirror.is_file()),
+            "categories_synced": categories_synced,
             "has_manifest": manifest_file.is_file(),
             "category_counts": dict(sorted(cat_counts.items(), key=lambda x: (-x[1], x[0]))),
             "base_counts": dict(sorted(base_counts.items(), key=lambda x: (-x[1], x[0]))),
@@ -620,6 +631,290 @@ class ToolboxAPI:
             "lora_status": self._build_lora_status(cfg.get("LORA_DIR", "")),
             "model_status": self._build_model_status(cfg.get("MODEL_DIR", "")),
             "tasks": self._runner.get_active_summary(),
+        }
+
+    # ------------------------------------------------------------------
+    # KPI Diagnostics & Mirror Sync Helpers
+    # ------------------------------------------------------------------
+    def _file_info(self, path: Path | None, is_categories: bool = False) -> Dict[str, Any]:
+        if path is None or not path.is_file():
+            return {
+                "path": str(path) if path else "",
+                "exists": False,
+                "size": 0,
+                "mtime": "",
+                "count": 0,
+            }
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        raw = _read_json_dict(path)
+        if is_categories:
+            cats = raw.get("categories") if isinstance(raw.get("categories"), dict) else {}
+            count = len(cats)
+        else:
+            count = len(raw)
+        return {
+            "path": str(path),
+            "exists": True,
+            "size": size,
+            "mtime": _format_mtime(path),
+            "count": count,
+        }
+
+    def get_index_summary(self, kind: str) -> Dict[str, Any]:
+        is_lora = str(kind or "").strip().lower() == "lora"
+        cfg = self._load_config_raw()
+        dir_str = cfg.get("LORA_DIR", "") if is_lora else cfg.get("MODEL_DIR", "")
+        cat_file = self._paths.lora_catalog if is_lora else self._paths.model_catalog
+        if is_lora:
+            import lora_indexer
+            exts = {e.lower() for e in lora_indexer.SUPPORTED_LORA_EXTENSIONS}
+        else:
+            import model_indexer
+            exts = {e.lower() for e in model_indexer.SUPPORTED_MODEL_EXTENSIONS}
+
+        cat_data = _read_json_dict(cat_file)
+        cat_keys = {k.replace("\\", "/").strip("/") for k in cat_data.keys() if isinstance(k, str)}
+        meta_sources: Dict[str, int] = {}
+        for entry in cat_data.values():
+            if not isinstance(entry, dict):
+                continue
+            src = str(entry.get("meta_source") or "unknown").strip() or "unknown"
+            meta_sources[src] = meta_sources.get(src, 0) + 1
+
+        root = Path(dir_str).resolve() if dir_str else None
+        dir_ok = bool(root and root.is_dir())
+        disk_rels: set[str] = set()
+        disk_total_bytes = 0
+        if dir_ok and root is not None:
+            for p in root.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in exts:
+                    continue
+                try:
+                    rel_parts = p.relative_to(root).parts
+                except ValueError:
+                    continue
+                if any(part.startswith(".") for part in rel_parts):
+                    continue
+                disk_rels.add(p.relative_to(root).as_posix())
+                try:
+                    disk_total_bytes += p.stat().st_size
+                except OSError:
+                    pass
+
+        unindexed = sorted(disk_rels - cat_keys, key=str.lower)
+        stale = sorted(cat_keys - disk_rels, key=str.lower) if dir_ok else []
+        indexed_on_disk = len(disk_rels & cat_keys) if dir_ok else len(cat_keys)
+
+        return {
+            "ok": True,
+            "kind": "lora" if is_lora else "model",
+            "dir_ok": dir_ok,
+            "root": str(root) if root else "",
+            "catalog_path": str(cat_file),
+            "catalog_exists": cat_file.is_file(),
+            "catalog_updated": _format_mtime(cat_file),
+            "catalog_size": cat_file.stat().st_size if cat_file.is_file() else 0,
+            "catalog_count": len(cat_data),
+            "disk_total": len(disk_rels),
+            "disk_total_bytes": disk_total_bytes,
+            "indexed_count": indexed_on_disk,
+            "unindexed_count": len(unindexed),
+            "stale_count": len(stale),
+            "unindexed_sample": unindexed[:30],
+            "stale_sample": stale[:30],
+            "meta_source_counts": dict(sorted(meta_sources.items(), key=lambda x: (-x[1], x[0]))),
+        }
+
+    def get_mirror_status(self, kind: str, target: str = "catalog") -> Dict[str, Any]:
+        is_lora = str(kind or "").strip().lower() == "lora"
+        is_cats = is_lora and str(target or "catalog").strip().lower() == "categories"
+        cfg = self._load_config_raw()
+        dir_str = cfg.get("LORA_DIR", "") if is_lora else cfg.get("MODEL_DIR", "")
+        root = Path(dir_str).resolve() if dir_str else None
+        dir_ok = bool(root and root.is_dir())
+
+        if is_cats:
+            ws_file = self._paths.lora_categories
+            mirror_file = (root / ".categories.json") if dir_ok and root else None
+        elif is_lora:
+            ws_file = self._paths.lora_catalog
+            mirror_file = (root / ".pairing_catalog.json") if dir_ok and root else None
+        else:
+            ws_file = self._paths.model_catalog
+            mirror_file = (root / ".model_catalog.json") if dir_ok and root else None
+
+        ws_info = self._file_info(ws_file, is_categories=is_cats)
+        m_info = self._file_info(mirror_file, is_categories=is_cats)
+
+        synced = False
+        if ws_info["exists"] and m_info["exists"] and mirror_file is not None:
+            try:
+                synced = ws_file.read_bytes() == mirror_file.read_bytes()
+            except OSError:
+                synced = False
+
+        only_ws: List[str] = []
+        only_mirror: List[str] = []
+        changed: List[str] = []
+        if ws_info["exists"] or m_info["exists"]:
+            ws_raw = _read_json_dict(ws_file) if ws_info["exists"] else {}
+            m_raw = _read_json_dict(mirror_file) if (m_info["exists"] and mirror_file is not None) else {}
+            if is_cats:
+                ws_map = ws_raw.get("categories") if isinstance(ws_raw.get("categories"), dict) else {}
+                m_map = m_raw.get("categories") if isinstance(m_raw.get("categories"), dict) else {}
+            else:
+                ws_map = ws_raw
+                m_map = m_raw
+            ws_keys = set(ws_map.keys())
+            m_keys = set(m_map.keys())
+            only_ws = sorted(ws_keys - m_keys, key=str.lower)
+            only_mirror = sorted(m_keys - ws_keys, key=str.lower)
+            changed = sorted(k for k in (ws_keys & m_keys) if ws_map.get(k) != m_map.get(k))
+
+        return {
+            "ok": True,
+            "kind": "lora" if is_lora else "model",
+            "target": "categories" if is_cats else "catalog",
+            "dir_ok": dir_ok,
+            "synced": synced,
+            "workspace": ws_info,
+            "mirror": m_info,
+            "diff": {
+                "only_workspace": len(only_ws),
+                "only_mirror": len(only_mirror),
+                "changed": len(changed),
+                "sample_only_workspace": only_ws[:15],
+                "sample_only_mirror": only_mirror[:15],
+                "sample_changed": changed[:15],
+            },
+        }
+
+    def sync_mirror_file(self, kind: str, target: str = "catalog") -> Dict[str, Any]:
+        is_lora = str(kind or "").strip().lower() == "lora"
+        is_cats = is_lora and str(target or "catalog").strip().lower() == "categories"
+        cfg = self._load_config_raw()
+        dir_str = cfg.get("LORA_DIR", "") if is_lora else cfg.get("MODEL_DIR", "")
+        if not dir_str or not Path(dir_str).is_dir():
+            return {"ok": False, "error": "Target directory is not configured or does not exist."}
+        root = Path(dir_str).resolve()
+
+        if is_cats:
+            ws_file = self._paths.lora_categories
+            mirror_file = root / ".categories.json"
+        elif is_lora:
+            ws_file = self._paths.lora_catalog
+            mirror_file = root / ".pairing_catalog.json"
+        else:
+            ws_file = self._paths.model_catalog
+            mirror_file = root / ".model_catalog.json"
+
+        if not ws_file.is_file():
+            return {"ok": False, "error": f"Workspace file not found: {ws_file.name}"}
+
+        try:
+            raw_bytes = ws_file.read_bytes()
+            tmp = mirror_file.with_name(f"{mirror_file.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(raw_bytes)
+            os.replace(tmp, mirror_file)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        return {
+            "ok": True,
+            "path": str(mirror_file),
+            "mirror_status": self.get_mirror_status(kind, target),
+            "lora_status": self._build_lora_status(cfg.get("LORA_DIR", "")) if is_lora else None,
+            "model_status": self._build_model_status(cfg.get("MODEL_DIR", "")) if not is_lora else None,
+        }
+
+    def get_categories_overview(self) -> Dict[str, Any]:
+        cfg = self._load_config_raw()
+        lora_dir_str = cfg.get("LORA_DIR", "")
+        lora_dir = Path(lora_dir_str).resolve() if lora_dir_str else None
+        cats_mirror = (lora_dir / ".categories.json") if (lora_dir and lora_dir.is_dir()) else None
+        cats_file = self._paths.lora_categories
+        source = cats_file if cats_file.is_file() else (cats_mirror if (cats_mirror and cats_mirror.is_file()) else None)
+        raw_cats = _read_json_dict(source) if source else {}
+        cats_map = raw_cats.get("categories") if isinstance(raw_cats.get("categories"), dict) else {}
+        fallback_cat = str(raw_cats.get("fallback_category") or "")
+
+        cat_data = _read_json_dict(self._paths.lora_catalog)
+        counts: Dict[str, int] = {}
+        for entry in cat_data.values():
+            if not isinstance(entry, dict):
+                continue
+            card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+            c = str(card.get("category") or "Concept_Other")
+            counts[c] = counts.get(c, 0) + 1
+
+        items: List[Dict[str, Any]] = []
+        for k, desc in cats_map.items():
+            items.append(
+                {
+                    "key": str(k),
+                    "description": str(desc or ""),
+                    "count": counts.get(str(k), 0),
+                    "is_fallback": str(k) == fallback_cat,
+                }
+            )
+        return {
+            "ok": True,
+            "source_path": str(source) if source else "",
+            "fallback_category": fallback_cat,
+            "categories": items,
+            "mirror_status": self.get_mirror_status("lora", "categories"),
+        }
+
+    def get_model_base_breakdown(self) -> Dict[str, Any]:
+        cfg = self._load_config_raw()
+        model_dir_str = cfg.get("MODEL_DIR", "")
+        root = Path(model_dir_str).resolve() if model_dir_str else None
+        dir_ok = bool(root and root.is_dir())
+        cat_file = self._paths.model_catalog
+        mirror_file = (root / ".model_catalog.json") if (dir_ok and root) else None
+        source = cat_file if cat_file.is_file() else (mirror_file if (mirror_file and mirror_file.is_file()) else None)
+        catalog = _read_json_dict(source) if source else {}
+
+        buckets: Dict[str, Dict[str, int]] = {}
+        total_count = 0
+        total_bytes = 0
+        for rel, entry in catalog.items():
+            if not isinstance(entry, dict):
+                continue
+            card = entry.get("card") if isinstance(entry.get("card"), dict) else {}
+            base = str(card.get("base_model") or "Unknown")
+            size = 0
+            if dir_ok and root is not None:
+                fp = root / str(rel).replace("\\", "/")
+                if fp.is_file():
+                    try:
+                        size = fp.stat().st_size
+                    except OSError:
+                        size = 0
+            b = buckets.setdefault(base, {"count": 0, "bytes": 0})
+            b["count"] += 1
+            b["bytes"] += size
+            total_count += 1
+            total_bytes += size
+
+        items = [
+            {
+                "base_model": k,
+                "count": v["count"],
+                "bytes": v["bytes"],
+                "pct": round((v["count"] / total_count) * 100, 1) if total_count else 0.0,
+            }
+            for k, v in buckets.items()
+        ]
+        items.sort(key=lambda x: (-x["count"], -x["bytes"], x["base_model"].lower()))
+        return {
+            "ok": True,
+            "total_count": total_count,
+            "total_bytes": total_bytes,
+            "items": items,
         }
 
     # ------------------------------------------------------------------
