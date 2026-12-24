@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.10.1
+version: 2.11.0
 license: MIT
 """
 
@@ -649,6 +649,14 @@ class Tools:
         SAVE_DATE_TIMEZONE: str = Field(
             default="",
             description="Optional timezone used by AUTO_REFRESH_SAVE_DATE (e.g. 'Asia/Shanghai', 'America/New_York', 'UTC+8', or '+08:00'). Leave blank to use the Open WebUI container/system local clock.",
+        )
+        LORA_SELECTION_MODE: str = Field(
+            default="auto",
+            description="Policy exposed to the model via lora_selection_policy in list_local_loras: 'auto' (default: allow auto-pairing on normal prompts, do NOT add extra selected_loras on verbatim/passthrough prompts unless requested), 'always' (may auto-pair even on verbatim prompts), or 'explicit_only' (only add selected_loras when explicitly requested). Blank/unknown falls back to 'auto'.",
+        )
+        GENERATION_TIMEOUT_SEC: str = Field(
+            default="1200",
+            description="Per-image ComfyUI generation timeout in seconds for both normal generation and edit-and-rerun (minimum 30; leave blank to default to 1200 = 20 minutes).",
         )
         WORKFLOW_PROFILES: str = Field(
             default=_DEFAULT_WORKFLOW_PROFILES_TEMPLATE,
@@ -4353,6 +4361,44 @@ class Tools:
         "the tool rescales them to the target MP automatically."
     )
 
+    def _build_lora_selection_policy_info(self) -> Dict[str, Any]:
+        """Describe active LORA_SELECTION_MODE policy for list_local_loras."""
+        raw_mode = str(getattr(self.valves, "LORA_SELECTION_MODE", "") or "").strip().lower()
+        mode = raw_mode if raw_mode in ("auto", "always", "explicit_only") else "auto"
+        if mode == "explicit_only":
+            instruction = (
+                "Do NOT proactively pick or pass extra `selected_loras` unless the user explicitly asks "
+                "to add/use specific LoRAs (keep existing ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE LoRAs unless disabled)."
+            )
+        elif mode == "always":
+            instruction = (
+                "You may proactively pick matching `selected_loras` when helpful, including for verbatim prompts "
+                "(trigger words are automatically skipped when verbatim=True)."
+            )
+        else:
+            instruction = (
+                "For normal generation, you may proactively pick matching `selected_loras`. "
+                "For verbatim/passthrough prompts (verbatim=True) where the user did NOT explicitly ask for extra LoRAs, "
+                "leave `selected_loras` empty (keep ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE LoRAs unless disabled)."
+            )
+        return {"mode": mode, "instruction": instruction}
+
+    def _resolve_generation_timeout_sec(self) -> float:
+        """Parse `Valves.GENERATION_TIMEOUT_SEC` (blank/invalid -> 1200.0, minimum 30.0s)."""
+        raw = str(getattr(self.valves, "GENERATION_TIMEOUT_SEC", "") or "").strip()
+        if not raw:
+            return 1200.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning(
+                "Invalid GENERATION_TIMEOUT_SEC %r; falling back to 1200s.", raw
+            )
+            return 1200.0
+        if not math.isfinite(val):
+            return 1200.0
+        return max(30.0, val)
+
     def _build_resolution_policy_info(self) -> Dict[str, Any]:
         """Describe active RESOLUTION / MEGAPIXEL / ASPECT_RATIO settings for list_local_loras and read_lora_recipe."""
         raw_res = getattr(self.valves, "RESOLUTION", "")
@@ -5311,10 +5357,12 @@ class Tools:
 
             sorted_categories = dict(sorted(available_categories.items()))
             res_policy = self._build_resolution_policy_info()
+            lora_sel_policy = self._build_lora_selection_policy_info()
             next_step_text = (
                 "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary` (plus optional `weight_range` for slider/range LoRAs). "
                 "2) You may optionally call `get_lora_details(lora_names=[...])` to inspect exact trigger words, or pass `selected_loras` directly to `generate_image_with_loras` "
-                "(missing trigger words and recommended weights from the index are injected automatically; when `weight_range` is present, pass an explicit `strength` within that range based on the user's intent, including negative values for bidirectional sliders)."
+                "(missing trigger words and recommended weights from the index are injected automatically; when `weight_range` is present, pass an explicit `strength` within that range based on the user's intent, including negative values for bidirectional sliders). "
+                f"Follow lora_selection_policy (mode='{lora_sel_policy['mode']}'): {lora_sel_policy['instruction']}"
             )
             if res_policy.get("mode") == "megapixel":
                 mp_hint = res_policy.get("megapixel")
@@ -5332,6 +5380,7 @@ class Tools:
                 "active_workflow": wf_name,
                 "negative_prompt_bound": neg_bound,
                 "resolution_policy": res_policy,
+                "lora_selection_policy": lora_sel_policy,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
                 "nsfw_enabled": bool(self.valves.ENABLE_NSFW_LORAS),
@@ -5432,10 +5481,12 @@ class Tools:
                 )
 
             res_policy = self._build_resolution_policy_info()
+            lora_sel_policy = self._build_lora_selection_policy_info()
             next_step_text = (
                 "1) If using only priority_workflow_loras, whose trigger words are included, call generate_image_with_loras directly. "
                 "2) Before using additional LoRAs from other_available_directory_tree, call get_lora_details(lora_names=[...]) to retrieve their trigger words and recommended strengths. "
-                "3) Pass the same workflow_name to generate_image_with_loras."
+                "3) Pass the same workflow_name to generate_image_with_loras. "
+                f"Follow lora_selection_policy (mode='{lora_sel_policy['mode']}'): {lora_sel_policy['instruction']}"
             )
             if res_policy.get("mode") == "megapixel":
                 mp_hint = res_policy.get("megapixel")
@@ -5454,6 +5505,7 @@ class Tools:
                 "active_workflow": wf_name,
                 "negative_prompt_bound": neg_bound,
                 "resolution_policy": res_policy,
+                "lora_selection_policy": lora_sel_policy,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
                 "priority_workflow_loras": priority_list,
@@ -7146,7 +7198,8 @@ class Tools:
                     return f"Could not submit the ComfyUI job: {e}"
 
                 iter_completed = False
-                deadline_ts = submit_ts + 1200.0
+                gen_timeout_sec = self._resolve_generation_timeout_sec()
+                deadline_ts = submit_ts + gen_timeout_sec
                 try:
                     while time.time() < deadline_ts:
                         tracker.wake_event.clear()
@@ -7407,7 +7460,7 @@ class Tools:
                                 },
                             }
                         )
-                    return f"Timed out while waiting for ComfyUI. Kept {len(all_native_files)} successfully generated image(s)."
+                    return f"Timed out after {int(gen_timeout_sec)}s while waiting for ComfyUI. Kept {len(all_native_files)} successfully generated image(s)."
 
             # 4. Send the images from this call once all serial jobs finish.
             if all_native_files:
@@ -9428,7 +9481,8 @@ class Tools:
                     return f"Could not submit the edited workflow to ComfyUI: {e}"
 
                 iter_completed = False
-                deadline_ts = submit_ts + 1200.0
+                gen_timeout_sec = self._resolve_generation_timeout_sec()
+                deadline_ts = submit_ts + gen_timeout_sec
                 try:
                     while time.time() < deadline_ts:
                         tracker.wake_event.clear()
@@ -9665,7 +9719,7 @@ class Tools:
                                 },
                             }
                         )
-                    return f"Timed out while waiting for ComfyUI. Kept {len(all_native_files)} previously generated image(s)."
+                    return f"Timed out after {int(gen_timeout_sec)}s while waiting for ComfyUI. Kept {len(all_native_files)} previously generated image(s)."
 
             if all_native_files:
                 total_elapsed = int(time.time() - total_start_ts)
