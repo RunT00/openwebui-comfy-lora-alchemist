@@ -9,7 +9,7 @@
 | 文件 | 名称与版本 | 暴露方法 | 关键备注 |
 | --- | --- | --- | --- |
 | [`clear_comfyui_memory.py`](./clear_comfyui_memory.py) | Clear ComfyUI Memory (`1.0.0`) | `clear_comfyui_memory` | 通过 `POST /free` 卸载空闲 ComfyUI 模型并释放显存。依赖 `requests`、`pydantic`。 |
-| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.8.2`) | `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe`、`read_lora_recipe`、`inspect_comfyui_image_workflow`、`edit_and_rerun_image_workflow` | 支持 WebSocket 实时进度、提交前校验 LoRA 路由、按需禁用工作流内嵌或 `fixed_lora`（`generate_image_with_loras` 的 `disable_loras` 与 `edit_and_rerun_image_workflow` 的 `remove_loras`）、支持控制触发词自动注入（`inject_triggers` / `skip_triggers`，且 `verbatim=True` 时不再强行注入触发词）、`.recipe.json` 配方导入导出、基于原图内嵌工作流的语义修改与重跑（增删 LoRA 自动注入触发词与拼接节点、改提示词/风格、换 seed、调采样与尺寸、底层 `overrides`）、自动读取 `LORA_DIR` 下的 `.pairing_catalog.json` 以及可选 `AUTO_FREE_MEMORY`。依赖 `Pillow`、`pydantic`。 |
+| [`comfyui_image_generator.py`](./comfyui_image_generator.py) | ComfyUI Image Generator with LoRA Recipes (`2.8.3`) | `list_local_loras`、`get_lora_details`、`generate_image_with_loras`、`export_lora_recipe`、`read_lora_recipe`、`inspect_comfyui_image_workflow`、`edit_and_rerun_image_workflow` | 支持 WebSocket 实时进度、提交前校验 LoRA 路由、按需禁用工作流内嵌或 `fixed_lora`（`generate_image_with_loras` 的 `disable_loras` 与 `edit_and_rerun_image_workflow` 的 `remove_loras`）、支持控制触发词自动注入（`inject_triggers` / `skip_triggers`，且 `verbatim=True` 时不再强行注入触发词）、`.recipe.json` 配方导入导出、基于原图内嵌工作流的语义修改与重跑（增删 LoRA 自动注入触发词与拼接节点、改提示词/风格、换 seed、调采样与尺寸、底层 `overrides`）、自动读取 `LORA_DIR` 下的 `.pairing_catalog.json` 以及可选 `AUTO_FREE_MEMORY`。依赖 `Pillow`、`pydantic`。 |
 | [`inspect_image.py`](./inspect_image.py) | Image Self-Inspector (`1.5.1`) | `inspect_image` | 执行反向肢体起止点追踪与 POV 核查（输出 `suspected_issues` 与可选 `aspect_ratio_suggestion`），自动剥离 `<think>`，解析失败返回 `SKIPPED`，按 `Valves.max_retries` 限制重试。依赖 `requests`、`Pillow`、`pydantic`。 |
 
 ## 参数设置速查表（Valves）
@@ -50,7 +50,7 @@
 
 ## `WORKFLOW_PROFILES` 进阶指令（`comfyui_image_generator.py`）
 
-- **提示词节点**：`positive_node_id_and_key` / `negative_node_id_and_key` 推荐 `<id>:<input_key>`（兼容子图节点 ID/字段名含冒号），仍支持旧版 `<id>.<input_key>`。
+- **提示词节点**：`positive_node_id_and_key` / `negative_node_id_and_key` 推荐 `<id>:<input_key>`（兼容子图节点 ID/字段名含冒号），仍支持旧版 `<id>.<input_key>`。`list_local_loras` 与 `read_lora_recipe` 会透出 `negative_prompt_bound`，未绑定负面提示词节点时提示模型省略 `negative_prompt`。
   - 示例：`positive_node_id_and_key = 6:text, 12:4:prompt`（或旧版 `negative_node_id_and_key = 7.text`）。
 - **LoRA 路由**：`lora = <文件夹或底模名>:<节点ID> | 可选说明`（子目录优先，其次底模名，最后 `*`）。遇到不存在、未路由或无路由配置时会在提交前直接中止，并返回 `did_you_mean` 与 `same_folder_loras` 提示。
   - 示例：`lora = wan2.2/high_noise/:10 | Wan 高噪`、`lora = Illustrious:10 | 按索引底模名`，或兜底 `lora = *:10 | 默认加载器`。

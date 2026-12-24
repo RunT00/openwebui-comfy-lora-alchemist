@@ -8,8 +8,8 @@
 
 | 文件 | 名称与版本 | 界面语言 | 版本标签（`meta.tags`） |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.4.1`) | 英文 | `v1.4.1` |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.4.1`) | 简体中文 | `v1.4.1` |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.4.2`) | 英文 | `v1.4.2` |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.4.2`) | 简体中文 | `v1.4.2` |
 
 ## 使用提示
 

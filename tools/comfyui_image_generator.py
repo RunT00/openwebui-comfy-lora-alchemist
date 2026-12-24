@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.8.2
+version: 2.8.3
 license: MIT
 """
 
@@ -4241,6 +4241,16 @@ class Tools:
         return info
 
     @staticmethod
+    def _has_negative_prompt_node(profile: Dict[str, Any]) -> bool:
+        """Return True when the workflow profile configures a negative prompt node."""
+        raw_neg = str(
+            profile.get("negative_node_id_and_key")
+            or profile.get("negative_node_id")
+            or ""
+        ).strip()
+        return any(part.strip() for part in re.split(r"[,;]+", raw_neg))
+
+    @staticmethod
     def _format_resolution_policy_summary(policy: Dict[str, Any]) -> str:
         """Compact one-line summary of the live resolution policy for generation responses."""
         mode = str(policy.get("mode") or "default")
@@ -4820,16 +4830,25 @@ class Tools:
         except ValueError as e:
             return str(e)
 
+        neg_bound = self._has_negative_prompt_node(profile)
+
         if not route_map:
+            no_lora_msg = (
+                "No dynamic LoRA loader routes are configured in this workflow; "
+                "configured fixed_lora entries will still load automatically. Omit them from selected_loras."
+                if configured_fixed_loras
+                else "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only."
+            )
+            if not neg_bound:
+                no_lora_msg += (
+                    " This workflow has no negative_node_id bound (negative_prompt_bound=false): "
+                    "omit `negative_prompt` when calling `generate_image_with_loras`."
+                )
             no_lora_payload: Dict[str, Any] = {
                 "active_workflow": wf_name,
+                "negative_prompt_bound": neg_bound,
                 "available_workflows": available_workflows,
-                "message": (
-                    "No dynamic LoRA loader routes are configured in this workflow; "
-                    "configured fixed_lora entries will still load automatically. Omit them from selected_loras."
-                    if configured_fixed_loras
-                    else "No LoRA loaders are enabled in this workflow. Call generate_image_with_loras to generate with the base model only."
-                ),
+                "message": no_lora_msg,
             }
             if configured_fixed_loras:
                 catalog_tmp = await asyncio.to_thread(self._load_pairing_catalog)
@@ -5096,9 +5115,15 @@ class Tools:
                     f" 3) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height`; "
                     f"{self._MEGAPIXEL_RATIO_HINT}"
                 )
+            if not neg_bound:
+                next_step_text += (
+                    " This workflow has no negative_node_id bound (negative_prompt_bound=false): "
+                    "omit `negative_prompt` when calling `generate_image_with_loras`."
+                )
             payload: Dict[str, Any] = {
                 "mode": "indexed_catalog",
                 "active_workflow": wf_name,
+                "negative_prompt_bound": neg_bound,
                 "resolution_policy": res_policy,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
@@ -5191,10 +5216,16 @@ class Tools:
                     f" 4) REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height`; "
                     f"{self._MEGAPIXEL_RATIO_HINT}"
                 )
+            if not neg_bound:
+                next_step_text += (
+                    " This workflow has no negative_node_id bound (negative_prompt_bound=false): "
+                    "omit `negative_prompt` when calling `generate_image_with_loras`."
+                )
             payload = {
                 "mode": "fallback_raw_list",
                 "note": "pairing_catalog.json was not found; showing raw ComfyUI directory entries. Run lora_organizer to unlock distilled summaries, NSFW filtering, and automatic trigger word injection.",
                 "active_workflow": wf_name,
+                "negative_prompt_bound": neg_bound,
                 "resolution_policy": res_policy,
                 "available_workflows": available_workflows,
                 "supported_stages": supported_stages,
@@ -5740,6 +5771,7 @@ class Tools:
             except Exception:
                 pass
 
+        neg_bound = self._has_negative_prompt_node(profile)
         res_policy = self._build_resolution_policy_info()
         recipe_next_step = (
             "Call `generate_image_with_loras` and pass `selected_loras_for_generate_image` unchanged as `selected_loras` "
@@ -5751,11 +5783,17 @@ class Tools:
                 f" REQUIRED for resolution_policy.mode='megapixel' (~{mp_hint} MP): pass BOTH `width` and `height`; "
                 f"{self._MEGAPIXEL_RATIO_HINT}"
             )
+        if not neg_bound:
+            recipe_next_step += (
+                " This workflow has no negative_node_id bound (negative_prompt_bound=false): "
+                "omit `negative_prompt` when calling `generate_image_with_loras`."
+            )
         result_payload: Dict[str, Any] = {
             "source_file": source_filename,
             "recipe_title": recipe_data.get("title", source_filename),
             "base_model": recipe_data.get("base_model", ""),
             "active_workflow": wf_name,
+            "negative_prompt_bound": neg_bound,
             "resolution_policy": res_policy,
             "selected_loras_for_generate_image": selected_loras_for_gen,
             "detailed_loras": detailed_items,
@@ -5826,7 +5864,7 @@ class Tools:
         :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
         :param seed: Optional seed. Leave empty (None) by default so it follows Valves.SEED (and automatically generates a random seed when the Valve is blank or negative); do NOT invent random numbers. Only pass 0 or a positive integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
         :param sampler_overrides: Optional sampler settings, either grouped by stage or supplied as a flat dictionary.
-        :param negative_prompt: Optional negative prompt. Leave None (omitted) to keep the workflow JSON's default negative prompt untouched; pass "" to clear bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
+        :param negative_prompt: Optional negative prompt. NEVER invent or auto-fill generic negative tags (e.g., extra limbs, deformed hands, bad anatomy, watermark); omit (None) unless the user explicitly provides negative prompt text AND the active workflow reports negative_prompt_bound=true. Leave None to keep the workflow JSON's default negative prompt untouched; pass "" only when explicitly clearing bound negative prompt nodes; pass a non-empty string to overwrite bound negative prompt nodes (preserving exact text when verbatim=True). Never mix negative tags into prompt; ignored safely if the workflow has no negative_node_id configured.
         :param verbatim: Keep False for normal prompt composition/refinement. Set True when the user supplies a finished prompt or explicitly asks not to rewrite it—preserves exact casing, punctuation, newlines, and weight syntax verbatim without auto-injecting LoRA trigger words.
         :param switches: Optional boolean switch overrides mapped by switch name from workflow_switches in list_local_loras (e.g. {"sd_upscale": false, "face_detailer": true}). Leave omitted (None) to use the defaults configured in WORKFLOW_PROFILES / workflow JSON.
         :param disable_loras: Optional list of LoRA names, relative paths, or stems to disable/bypass from the embedded workflow JSON or `WORKFLOW_PROFILES` `fixed_lora` entries (e.g. when a default photorealistic style LoRA conflicts with an anime request). Disables Power Lora Loader slots (`on=false`) or bypasses `LoraLoader`/`LoraLoaderModelOnly` nodes and skips their trigger word injection.
