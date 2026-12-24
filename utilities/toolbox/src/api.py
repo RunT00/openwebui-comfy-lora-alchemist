@@ -29,7 +29,7 @@ SUPPORTED_CONFIG_KEYS = (
     "CIVITAI_API_KEY",
 )
 
-TOOLBOX_VERSION = "1.3.0"
+TOOLBOX_VERSION = "1.4.0"
 TOOLBOX_REPO_URL = "https://github.com/RunT00/openwebui-comfy-lora-alchemist"
 
 DEFAULT_PREFS: Dict[str, Any] = {
@@ -1819,10 +1819,10 @@ class ToolboxAPI:
         return {"ok": True, "profile_name": name, "block": block}
 
     def parse_workflow_profiles_text(self, raw_text: str) -> Dict[str, Any]:
-        """Parse one or more WORKFLOW_PROFILES INI blocks pasted from Open WebUI Valves (lossless for extra lines)."""
-        text = str(raw_text or "").strip()
-        if not text:
-            return {"ok": False, "error": "Input text is empty."}
+        """Parse and validate one or more WORKFLOW_PROFILES INI blocks pasted from Open WebUI Valves."""
+        text = str(raw_text or "")
+        if not text.strip():
+            return {"ok": False, "error": "Input text is empty.", "warnings": []}
 
         def _split_top_commas(s: str) -> List[str]:
             parts: List[str] = []
@@ -1864,9 +1864,55 @@ class ToolboxAPI:
                 "extra_lines": [],
             }
 
-        profiles: List[Dict[str, Any]] = []
-        current: Dict[str, Any] | None = None
+        simple_keys = {
+            "desc", "description", "workflow_path", "workflow", "path",
+            "positive_node_id_and_key", "positive_node_id", "positive_node", "positive",
+            "positive_input_key", "positive_key",
+            "negative_node_id_and_key", "negative_node_id", "negative_node", "negative",
+            "negative_input_key", "negative_key",
+            "latent_node_id", "latent_node", "latent",
+            "load_image_node_id", "load_image_node", "load_image", "reference_node_id",
+            "output_node_whitelist", "output_node_ids", "output_node_id", "output",
+        }
+        ksampler_keys = {"ksampler_nodes", "ksampler", "ksamplers", "sampler", "samplers"}
+        lora_keys = {"lora_node_map", "lora", "loras", "lora_map"}
+        fixed_lora_keys = {"fixed_lora", "fixed_loras", "pinned_lora", "pinned_loras"}
+        loader_keys = {
+            "load_model", "model_loader",
+            "load_clip", "clip_loader",
+            "load_vae", "vae_loader",
+        }
+        switch_keys = {"switch", "switches", "switch_nodes"}
+        known_keys = simple_keys | ksampler_keys | lora_keys | fixed_lora_keys | loader_keys | switch_keys
+        sampler_param_aliases = {
+            "step": "steps",
+            "steps": "steps",
+            "cfg": "cfg",
+            "cfg_scale": "cfg",
+            "denoise": "denoise",
+            "sampler": "sampler_name",
+            "sampler_name": "sampler_name",
+            "scheduler": "scheduler",
+        }
         allowed_sampler_keys = ("steps", "cfg", "denoise", "sampler_name", "scheduler")
+
+        profiles: List[Dict[str, Any]] = []
+        warnings: List[Dict[str, Any]] = []
+        seen_names: set[str] = set()
+        current: Dict[str, Any] | None = None
+        in_block = False
+        block_start_line = 0
+        block_has_section = False
+
+        def _warn(line_no: int, level: str, message: str, snippet: str = "") -> None:
+            warnings.append(
+                {
+                    "line": line_no,
+                    "level": level,
+                    "message": message,
+                    "snippet": snippet[:120],
+                }
+            )
 
         def _flush() -> None:
             nonlocal current
@@ -1874,84 +1920,208 @@ class ToolboxAPI:
                 profiles.append(current)
                 current = None
 
-        for raw_line in text.splitlines():
+        for line_no, raw_line in enumerate(text.splitlines(), start=1):
             line = raw_line.strip()
             if not line:
                 continue
-            low = line.lower()
-            if low == "=== start ===":
+
+            if re.match(r"^===\s*start\s*===$", line, re.IGNORECASE):
+                if in_block:
+                    _warn(
+                        line_no,
+                        "error",
+                        f"Nested '=== start ===' before closing previous block (opened on line {block_start_line}).",
+                        line,
+                    )
                 _flush()
-                continue
-            if low == "=== end ===":
-                _flush()
+                in_block = True
+                block_start_line = line_no
+                block_has_section = False
                 continue
 
-            sec_match = re.match(r"^\[([^\[\]{}:\"',]+)\]$", line)
-            if sec_match:
+            if re.match(r"^===\s*end\s*===$", line, re.IGNORECASE):
+                if not in_block:
+                    _warn(
+                        line_no,
+                        "error",
+                        "Unexpected '=== end ===' without a matching '=== start ==='.",
+                        line,
+                    )
+                elif not block_has_section:
+                    _warn(
+                        line_no,
+                        "error",
+                        f"Block opened at line {block_start_line} has no [profile_name] before '=== end ==='.",
+                        line,
+                    )
                 _flush()
-                current = _new_profile(sec_match.group(1).strip())
+                in_block = False
+                continue
+
+            # Comments: Open WebUI only ignores '#' comments, NOT ';'.
+            if line.startswith("#"):
+                if current is not None:
+                    check_line = line.lstrip("#").strip()
+                    if "=" in check_line:
+                        raw_k, raw_v = check_line.split("=", 1)
+                        norm_k = raw_k.strip().lower().replace("-", "_")
+                        val = raw_v.strip()
+                        if norm_k in ("load_model", "load_clip", "load_vae") and val and ":" in val:
+                            nid, _, spec = val.partition(":")
+                            nid, spec = nid.strip(), spec.strip()
+                            if norm_k == "load_model":
+                                current["load_model"].append({"node_id": nid, "value": spec})
+                            elif norm_k == "load_clip":
+                                current["load_clip"].append({"node_id": nid, "values": [x.strip() for x in spec.split("|") if x.strip()]})
+                            else:
+                                current["load_vae"].append({"node_id": nid, "value": spec})
+                            continue
+                    current["extra_lines"].append(line)
+                continue
+
+            if line.startswith(";"):
+                _warn(
+                    line_no,
+                    "warn",
+                    "Comment starts with ';', but Open WebUI only ignores '#' comments (this line will fail in Valves).",
+                    line,
+                )
+                if current is not None:
+                    current["extra_lines"].append(line)
+                continue
+
+            if not in_block:
+                _warn(
+                    line_no,
+                    "error",
+                    "Line is outside a '=== start ===' / '=== end ===' block (rejected by Open WebUI).",
+                    line,
+                )
+                if not line.startswith("["):
+                    continue
+
+            if line.startswith("["):
+                sec_match = re.match(r"^\[([^\[\]{}:\"',]+)\]$", line)
+                if not sec_match:
+                    _warn(
+                        line_no,
+                        "error",
+                        "Invalid section header (must be '[profile_name]' without brackets/quotes/colons/commas).",
+                        line,
+                    )
+                    continue
+                if in_block and block_has_section:
+                    _warn(
+                        line_no,
+                        "error",
+                        "Close the previous block with '=== end ===' and open a new '=== start ===' before starting another [profile_name].",
+                        line,
+                    )
+                sec_name = sec_match.group(1).strip()
+                if not sec_name:
+                    _warn(line_no, "error", "Empty section name '[]'.", line)
+                    continue
+                if sec_name in seen_names:
+                    _warn(
+                        line_no,
+                        "error",
+                        f"Duplicate profile section [{sec_name}] (rejected by Open WebUI).",
+                        line,
+                    )
+                seen_names.add(sec_name)
+                _flush()
+                current = _new_profile(sec_name)
+                block_has_section = True
                 continue
 
             if current is None:
-                # Ignore stray lines before the first section.
+                _warn(line_no, "error", "Line appears before any [profile_name] section header.", line)
                 continue
 
-            # Detect commented loader lines vs arbitrary comments.
-            is_commented = line.startswith("#") or line.startswith(";")
-            check_line = line.lstrip("#;").strip() if is_commented else line
-            if "=" not in check_line:
+            if "=" not in line:
+                _warn(line_no, "error", "Not a valid 'key = value' line (missing '=').", line)
                 current["extra_lines"].append(line)
                 continue
 
-            raw_k, raw_v = check_line.split("=", 1)
+            raw_k, raw_v = line.split("=", 1)
             norm_k = raw_k.strip().lower().replace("-", "_")
             val = raw_v.strip()
+            if not norm_k:
+                _warn(line_no, "error", "Empty field name before '='.", line)
+                continue
 
-            if is_commented:
-                if norm_k in ("load_model", "load_clip", "load_vae"):
-                    if val and ":" in val:
-                        nid, _, spec = val.partition(":")
-                        nid = nid.strip()
-                        spec = spec.strip()
-                        if norm_k == "load_model":
-                            current["load_model"].append({"node_id": nid, "value": spec})
-                        elif norm_k == "load_clip":
-                            current["load_clip"].append({"node_id": nid, "values": [x.strip() for x in spec.split("|") if x.strip()]})
-                        else:
-                            current["load_vae"].append({"node_id": nid, "value": spec})
-                else:
-                    current["extra_lines"].append(line)
+            if norm_k not in known_keys:
+                _warn(
+                    line_no,
+                    "error",
+                    f"Unknown field '{raw_k.strip()}' (check spelling; rejected by Open WebUI).",
+                    line,
+                )
+                current["extra_lines"].append(line)
                 continue
 
             if norm_k in ("desc", "description"):
                 current["desc"] = val
-            elif norm_k in ("workflow_path", "path"):
+            elif norm_k in ("workflow_path", "workflow", "path"):
+                if norm_k == "path":
+                    _warn(
+                        line_no,
+                        "warn",
+                        "Use 'workflow_path' instead of 'path' for full compatibility with Open WebUI.",
+                        line,
+                    )
                 current["workflow_path"] = val.strip().strip('"').strip("'")
-            elif norm_k in ("positive_node_id_and_key", "positive_node", "positive"):
+            elif norm_k in ("positive_node_id_and_key", "positive_node_id", "positive_node", "positive"):
                 current["positive_entries"] = [x.strip() for x in val.split(",") if x.strip()]
-            elif norm_k in ("negative_node_id_and_key", "negative_node", "negative"):
+            elif norm_k in ("negative_node_id_and_key", "negative_node_id", "negative_node", "negative"):
                 current["negative_entries"] = [x.strip() for x in val.split(",") if x.strip()]
             elif norm_k in ("latent_node_id", "latent_node", "latent"):
                 current["latent_entries"] = [x.strip() for x in val.split(",") if x.strip()]
-            elif norm_k in ("output_node_whitelist", "output_node", "output"):
+            elif norm_k in ("output_node_whitelist", "output_node_ids", "output_node_id", "output"):
                 current["output_ids"] = [x.strip() for x in val.split(",") if x.strip()]
-            elif norm_k in ("load_image_node_id", "load_image_node", "load_image"):
+            elif norm_k in ("load_image_node_id", "load_image_node", "load_image", "reference_node_id"):
                 current["load_image_ids"] = [x.strip() for x in val.split(",") if x.strip()]
-            elif norm_k in ("ksampler_nodes", "ksampler", "ksamplers", "sampler", "samplers"):
+            elif norm_k in ksampler_keys:
+                if not val:
+                    continue
                 for item in _split_top_commas(val):
                     main_part, _, sdesc = item.partition("|")
                     main_part = main_part.strip()
                     sdesc = sdesc.strip()
+                    if main_part.count("(") != main_part.count(")"):
+                        _warn(line_no, "error", f"Unbalanced parentheses in ksampler entry '{item}'.", line)
                     params: Dict[str, str] = {}
                     m_params = re.search(r"\(([^)]*)\)\s*$", main_part)
                     if m_params:
                         for pair in re.split(r"[,;]", m_params.group(1)):
                             tok = pair.strip()
-                            if "=" in tok:
-                                pk, _, pv = tok.partition("=")
-                                pkn = pk.strip().lower()
-                                if pkn in allowed_sampler_keys and pv.strip():
-                                    params[pkn] = pv.strip()
+                            if not tok:
+                                continue
+                            if "=" not in tok:
+                                _warn(line_no, "error", f"Invalid ksampler param '{tok}' (expected key=value).", line)
+                                continue
+                            pk, _, pv = tok.partition("=")
+                            pk_norm = pk.strip().lower()
+                            pv_clean = pv.strip()
+                            canon = sampler_param_aliases.get(pk_norm)
+                            if not canon:
+                                _warn(line_no, "error", f"Unknown ksampler param '{pk.strip()}'.", line)
+                                continue
+                            if not pv_clean:
+                                _warn(line_no, "warn", f"Empty value for ksampler param '{pk.strip()}'.", line)
+                                continue
+                            if canon == "steps":
+                                try:
+                                    int(pv_clean)
+                                except ValueError:
+                                    _warn(line_no, "error", f"ksampler 'steps' must be an integer, got '{pv_clean}'.", line)
+                            elif canon in ("cfg", "denoise"):
+                                try:
+                                    float(pv_clean)
+                                except ValueError:
+                                    _warn(line_no, "error", f"ksampler '{canon}' must be a number, got '{pv_clean}'.", line)
+                            if canon in allowed_sampler_keys:
+                                params[canon] = pv_clean
                         main_part = main_part[: m_params.start()].strip()
                     if ":" in main_part:
                         alias, _, nid = main_part.rpartition(":")
@@ -1960,19 +2130,23 @@ class ToolboxAPI:
                     else:
                         alias = "main"
                         nid = main_part
-                    if nid:
-                        current["samplers"].append(
-                            {
-                                "alias": alias,
-                                "node_id": nid,
-                                "desc": sdesc,
-                                "params": params,
-                                "defaults": {},
-                                "upstream_models": [],
-                                "enabled": True,
-                            }
-                        )
-            elif norm_k in ("lora", "loras", "lora_node_map"):
+                    if not nid:
+                        _warn(line_no, "error", f"Missing node ID in ksampler entry '{item}'.", line)
+                        continue
+                    current["samplers"].append(
+                        {
+                            "alias": alias,
+                            "node_id": nid,
+                            "desc": sdesc,
+                            "params": params,
+                            "defaults": {},
+                            "upstream_models": [],
+                            "enabled": True,
+                        }
+                    )
+            elif norm_k in lora_keys:
+                if not val:
+                    continue
                 for chunk in val.split(","):
                     item = chunk.strip()
                     if not item:
@@ -1980,38 +2154,64 @@ class ToolboxAPI:
                     main_part, _, ldesc = item.partition("|")
                     main_part = main_part.strip()
                     ldesc = ldesc.strip()
-                    if ":" in main_part:
-                        route, _, nid = main_part.rpartition(":")
-                        route = route.strip()
-                        nid = nid.strip()
-                        if route and nid:
-                            current["loras"].append(
-                                {
-                                    "route": route,
-                                    "node_id": nid,
-                                    "desc": ldesc,
-                                    "enabled": True,
-                                }
-                            )
-            elif norm_k in ("load_model", "load_clip", "load_vae"):
+                    if ":" not in main_part:
+                        _warn(line_no, "error", f"Invalid lora entry '{item}' (expected '<route>:<node_id>').", line)
+                        continue
+                    route, _, nid = main_part.rpartition(":")
+                    route = route.strip()
+                    nid = nid.strip()
+                    if not route or not nid:
+                        _warn(line_no, "error", f"Invalid lora entry '{item}' (route and node_id are required).", line)
+                        continue
+                    current["loras"].append(
+                        {
+                            "route": route,
+                            "node_id": nid,
+                            "desc": ldesc,
+                            "enabled": True,
+                        }
+                    )
+            elif norm_k in loader_keys:
                 current["include_loaders"] = True
                 if val and ":" in val:
                     nid, _, spec = val.partition(":")
                     nid = nid.strip()
                     spec = spec.strip()
-                    if norm_k == "load_model":
+                    if norm_k in ("load_model", "model_loader"):
                         current["load_model"].append({"node_id": nid, "value": spec})
-                    elif norm_k == "load_clip":
+                    elif norm_k in ("load_clip", "clip_loader"):
                         current["load_clip"].append({"node_id": nid, "values": [x.strip() for x in spec.split("|") if x.strip()]})
                     else:
                         current["load_vae"].append({"node_id": nid, "value": spec})
+                elif val:
+                    _warn(line_no, "error", f"Invalid {norm_k} entry '{val}' (expected '<node_id>:<relative_path>').", line)
             else:
+                # Valid advanced directives (fixed_lora, switch, positive_input_key, negative_input_key)
                 current["extra_lines"].append(line)
+
+        if in_block:
+            _warn(
+                block_start_line,
+                "error",
+                f"Block opened at line {block_start_line} is missing closing '=== end ==='.",
+                "=== start ===",
+            )
 
         _flush()
         if not profiles:
-            return {"ok": False, "error": "No valid [profile_name] section found."}
-        return {"ok": True, "profiles": profiles}
+            stripped_all = text.strip()
+            if stripped_all.startswith("{"):
+                return {
+                    "ok": False,
+                    "error": "Legacy JSON format detected. The visual wizard only parses INI '=== start ===' / '=== end ===' blocks.",
+                    "warnings": warnings,
+                }
+            return {
+                "ok": False,
+                "error": "No valid [profile_name] section found.",
+                "warnings": warnings,
+            }
+        return {"ok": True, "profiles": profiles, "warnings": warnings}
 
     def save_workflow_profile(
         self,

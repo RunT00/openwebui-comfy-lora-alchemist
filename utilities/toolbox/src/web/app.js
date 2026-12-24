@@ -2116,11 +2116,65 @@
     }
   }
 
+  function focusPasteLine(lineNo) {
+    const ta = $("wizPasteInput");
+    if (!ta || !lineNo || lineNo < 1) return;
+    const lines = String(ta.value || "").split(/\r?\n/);
+    const targetIdx = Math.min(Math.max(0, lineNo - 1), Math.max(0, lines.length - 1));
+    let start = 0;
+    for (let i = 0; i < targetIdx; i++) {
+      start += lines[i].length + 1;
+    }
+    const end = start + (lines[targetIdx] ? lines[targetIdx].length : 0);
+    ta.focus();
+    try {
+      ta.setSelectionRange(start, end);
+    } catch (_e) {}
+    const lineHeight = 20;
+    ta.scrollTop = Math.max(0, (targetIdx - 2) * lineHeight);
+  }
+
+  function renderParseWarnings(warnings) {
+    const box = $("wizParseWarnings");
+    if (!box) return;
+    if (!Array.isArray(warnings) || !warnings.length) {
+      box.innerHTML = "";
+      box.classList.add("hidden");
+      return;
+    }
+    const rows = warnings.map((w) => {
+      const isErr = w.level === "error";
+      const badgeCls = isErr ? "badge-err" : "badge-warn";
+      const levelLbl = isErr ? "ERROR" : "WARN";
+      const snippet = w.snippet ? `<div class="mono" style="font-size:11px; color:var(--text-dim); margin-top:2px;">${esc(w.snippet)}</div>` : "";
+      return `<button type="button" class="valve-warn-item" data-warn-line="${esc(w.line)}">
+        <span class="badge ${badgeCls}" style="flex-shrink:0;">${levelLbl}</span>
+        <span class="badge badge-muted mono" style="flex-shrink:0;">L${esc(w.line)}</span>
+        <span class="valve-warn-msg">${esc(w.message)}${snippet}</span>
+      </button>`;
+    }).join("");
+    box.innerHTML = `
+      <div class="valve-warn-header">
+        <span>${esc(t("wizard_warn_header", { n: warnings.length }))}</span>
+        <button type="button" class="btn btn-sm btn-ghost" id="wizWarnDismissBtn">${esc(t("wizard_warn_dismiss"))}</button>
+      </div>
+      <div class="valve-warn-list">${rows}</div>`;
+    box.classList.remove("hidden");
+    const dis = box.querySelector("#wizWarnDismissBtn");
+    if (dis) dis.onclick = () => renderParseWarnings([]);
+    box.querySelectorAll("[data-warn-line]").forEach((btn) => {
+      btn.onclick = () => focusPasteLine(Number(btn.dataset.warnLine));
+    });
+  }
+
   async function parsePastedValveText() {
-    const raw = ($("wizPasteInput").value || "").trim();
+    const raw = $("wizPasteInput").value || "";
     const errBox = $("wizErrorBanner");
     errBox.classList.add("hidden");
+    renderParseWarnings([]);
     const res = await api().parse_workflow_profiles_text(raw);
+    const warnings = (res && Array.isArray(res.warnings)) ? res.warnings : [];
+    renderParseWarnings(warnings);
     if (!res || !res.ok) {
       errBox.textContent = (res && res.error) || "Parse failed";
       errBox.classList.remove("hidden");
@@ -2180,7 +2234,11 @@
     loadProfileIntoEditor(parsed[0]);
     renderProfileBar();
     updatePreviewDisplay();
-    toast(t("wizard_paste_parsed", { n: parsed.length }), "ok");
+    if (warnings.length) {
+      toast(t("wizard_paste_parsed_warn", { n: parsed.length, w: warnings.length }), "warn");
+    } else {
+      toast(t("wizard_paste_parsed", { n: parsed.length }), "ok");
+    }
   }
 
   async function scanWizardWorkflow() {
