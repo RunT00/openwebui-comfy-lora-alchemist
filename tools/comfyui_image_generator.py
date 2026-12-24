@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.10.0
+version: 2.10.1
 license: MIT
 """
 
@@ -6265,6 +6265,25 @@ class Tools:
                 if route_map
                 else {}
             )
+            occupied_single_nodes: set = set()
+            single_node_chain_tail: Dict[str, str] = {}
+            for _nid, _node in base_workflow.items():
+                if not isinstance(_node, dict):
+                    continue
+                if str(_node.get("class_type", "")) not in ("LoraLoader", "LoraLoaderModelOnly"):
+                    continue
+                _inp = _node.get("inputs") or {}
+                _lname = str(_inp.get("lora_name", "") or "").strip()
+                if not _lname or _lname.lower() == "none":
+                    continue
+                _sm = _inp.get("strength_model", 1.0)
+                _sc = _inp.get("strength_clip", 0.0) if "strength_clip" in _inp else 0.0
+                try:
+                    _is_active_single = float(_sm) != 0.0 or float(_sc) != 0.0
+                except (TypeError, ValueError):
+                    _is_active_single = True
+                if _is_active_single:
+                    occupied_single_nodes.add(_nid)
             lora_summary: List[str] = []
             handled_wf_keys = set()
             snapshot_loras_map: Dict[str, Dict[str, Any]] = {}
@@ -6415,12 +6434,18 @@ class Tools:
                         return f"fixed_lora node ID {target_node_id} in workflow [{wf_name}] has no editable inputs mapping."
                     class_type = target_node.get("class_type", "")
 
+                    fixed_note = f"[fixed] {exact_name} ({final_str})"
                     if class_type in ("LoraLoader", "LoraLoaderModelOnly"):
-                        inputs["lora_name"] = exact_name
-                        if "strength_model" in inputs:
-                            inputs["strength_model"] = final_str
-                        if "strength_clip" in inputs:
-                            inputs["strength_clip"] = final_str
+                        eff_nid, was_spliced = self._apply_single_slot_lora_to_workflow(
+                            base_workflow,
+                            target_node_id,
+                            exact_name,
+                            final_str,
+                            occupied_single_nodes,
+                            single_node_chain_tail,
+                        )
+                        if was_spliced:
+                            fixed_note += f" [spliced #{eff_nid}]"
                     else:
                         existing_slot = None
                         for sk, sv in inputs.items():
@@ -6443,7 +6468,7 @@ class Tools:
                                 "strength": final_str,
                             }
 
-                    active_wf_notes[nk] = f"[fixed] {exact_name} ({final_str})"
+                    active_wf_notes[nk] = fixed_note
                     snapshot_loras_map[nk] = {
                         "lora_name": exact_name,
                         "strength": final_str,
@@ -6664,13 +6689,17 @@ class Tools:
                     class_type = target_node.get("class_type", "")
 
                     if class_type in ("LoraLoader", "LoraLoaderModelOnly"):
-                        inputs["lora_name"] = exact_name
-                        if "strength_model" in inputs:
-                            inputs["strength_model"] = req_strength
-                        if "strength_clip" in inputs:
-                            inputs["strength_clip"] = req_strength
+                        eff_nid, was_spliced = self._apply_single_slot_lora_to_workflow(
+                            base_workflow,
+                            target_node_id,
+                            exact_name,
+                            req_strength,
+                            occupied_single_nodes,
+                            single_node_chain_tail,
+                        )
+                        suffix = f" [spliced #{eff_nid}]" if was_spliced else ""
                         lora_summary.append(
-                            f"[{route_cfg['folder']}] {exact_name} ({req_strength})"
+                            f"[{route_cfg['folder']}] {exact_name} ({req_strength}){suffix}"
                         )
                     else:
                         cnt = node_counters.get(target_node_id, 1)
@@ -8450,6 +8479,69 @@ class Tools:
                     score += 50
 
         return score
+
+    def _apply_single_slot_lora_to_workflow(
+        self,
+        workflow: Dict[str, Any],
+        target_node_id: str,
+        exact_name: str,
+        strength: float,
+        occupied_nodes: set,
+        chain_tail: Dict[str, str],
+    ) -> Tuple[str, bool]:
+        """
+        Write `exact_name` into a single-slot `LoraLoader` / `LoraLoaderModelOnly`.
+        If the target node (or current chain tail) is already occupied by another active LoRA,
+        splice a new same-class node downstream and rewire consumers cleanly.
+        Returns `(effective_node_id, was_spliced)`.
+        """
+        anchor_id = chain_tail.get(target_node_id, target_node_id)
+        anchor_node = workflow[anchor_id]
+        class_type = str(anchor_node.get("class_type", ""))
+        inputs = anchor_node.setdefault("inputs", {})
+
+        if anchor_id not in occupied_nodes:
+            inputs["lora_name"] = exact_name
+            if "strength_model" in inputs:
+                inputs["strength_model"] = strength
+            if "strength_clip" in inputs:
+                inputs["strength_clip"] = strength
+            occupied_nodes.add(anchor_id)
+            chain_tail[target_node_id] = anchor_id
+            return (anchor_id, False)
+
+        new_id = self._allocate_node_id(workflow)
+        stem = Path(exact_name).stem
+        if class_type == "LoraLoader":
+            new_node: Dict[str, Any] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": [anchor_id, 0],
+                    "clip": [anchor_id, 1],
+                    "lora_name": exact_name,
+                    "strength_model": strength,
+                    "strength_clip": strength,
+                },
+                "_meta": {"title": f"Added LoRA ({stem})"},
+            }
+            self._rewire_node_output(workflow, anchor_id, 0, new_id, 0, exclude_ids={new_id})
+            self._rewire_node_output(workflow, anchor_id, 1, new_id, 1, exclude_ids={new_id})
+        else:
+            new_node = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "model": [anchor_id, 0],
+                    "lora_name": exact_name,
+                    "strength_model": strength,
+                },
+                "_meta": {"title": f"Added LoRA ({stem})"},
+            }
+            self._rewire_node_output(workflow, anchor_id, 0, new_id, 0, exclude_ids={new_id})
+
+        workflow[new_id] = new_node
+        occupied_nodes.add(new_id)
+        chain_tail[target_node_id] = new_id
+        return (new_id, True)
 
     def _add_lora_to_embedded_workflow(
         self,
