@@ -6,6 +6,7 @@
     theme: "dark",
     tab: "lora",
     mode: "repo",
+    appInfo: {},
     paths: {},
     config: {},
     prefs: {},
@@ -859,13 +860,20 @@
 
   function renderInfoGrid() {
     const p = state.paths || {};
+    const info = state.appInfo || {};
+    const schemaText = (info.lora_schema_version || info.model_schema_version)
+      ? `LoRA v${info.lora_schema_version || "?"} / Model v${info.model_schema_version || "?"}`
+      : "—";
     const rows = [
+      [t("settings_info_version"), info.version ? `v${info.version}` : "—", null],
+      [t("settings_info_schema"), schemaText, null],
       [t("settings_info_mode"), state.mode === "repo" ? t("mode_repo") : t("mode_standalone"), null],
       [t("settings_info_app"), p.app_dir, p.app_dir],
       [t("settings_info_cfg"), p.shared_config, p.config_dir],
       [t("settings_info_lora_ws"), p.lora_workspace, p.lora_workspace],
       [t("settings_info_model_ws"), p.model_workspace, p.model_workspace],
       [t("settings_info_wiz_ws"), p.wizard_workspace, p.wizard_workspace],
+      [t("settings_info_repo"), info.repo_url, null],
     ];
     $("settingsInfoGrid").innerHTML = rows.map(([k, v, openPath]) => `
       <div class="info-key">${esc(k)}</div>
@@ -2420,6 +2428,7 @@
       return;
     }
     state.mode = res.mode;
+    state.appInfo = res.app_info || {};
     state.paths = res.paths || {};
     state.config = res.config || {};
     state.prefs = res.prefs || {};

@@ -279,6 +279,9 @@ window.I18N = {
     settings_base_remove: "删除",
 
     settings_sec_info: "运行路径信息",
+    settings_info_version: "版本",
+    settings_info_schema: "索引 Schema",
+    settings_info_repo: "项目仓库",
     settings_info_mode: "运行模式",
     settings_info_app: "程序目录",
     settings_info_cfg: "共享配置",
@@ -574,6 +577,9 @@ window.I18N = {
     settings_base_remove: "Remove",
 
     settings_sec_info: "Runtime Paths",
+    settings_info_version: "Version",
+    settings_info_schema: "Index Schema",
+    settings_info_repo: "Repository",
     settings_info_mode: "Mode",
     settings_info_app: "App Directory",
     settings_info_cfg: "Shared Config",

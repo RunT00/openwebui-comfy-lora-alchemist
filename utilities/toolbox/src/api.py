@@ -29,6 +29,9 @@ SUPPORTED_CONFIG_KEYS = (
     "CIVITAI_API_KEY",
 )
 
+TOOLBOX_VERSION = "1.0.0"
+TOOLBOX_REPO_URL = "https://github.com/RunT00/openwebui-comfy-lora-alchemist"
+
 DEFAULT_PREFS: Dict[str, Any] = {
     "ui_lang": "zh",
     "ui_theme": "dark",
@@ -158,11 +161,20 @@ class ToolboxAPI:
         return out
 
     def get_bootstrap(self) -> Dict[str, Any]:
+        import lora_indexer
+        import model_indexer
+
         cfg = self._load_config_raw()
         prefs = self._load_prefs_raw()
         return {
             "ok": True,
             "mode": self._paths.mode,
+            "app_info": {
+                "version": TOOLBOX_VERSION,
+                "repo_url": TOOLBOX_REPO_URL,
+                "lora_schema_version": str(getattr(lora_indexer, "CATALOG_SCHEMA_VERSION", "")),
+                "model_schema_version": str(getattr(model_indexer, "CATALOG_SCHEMA_VERSION", "")),
+            },
             "paths": {
                 "app_dir": str(self._paths.app_dir),
                 "config_dir": str(self._paths.config_dir),
