@@ -32,6 +32,11 @@ SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", 
 EDGE_HASH_BYTES = 64 * 1024
 LLM_TEMPERATURE = 0.0
 LLM_SEED = 42
+LLM_TIMEOUT_SECONDS = 90
+LLM_MAX_TOKENS = 1024
+LLM_MAX_RETRIES = 1
+LLM_RETRY_BACKOFF_SECONDS = 3.0
+LLM_ERROR_COOLDOWN_SECONDS = 2.0
 ROOT_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = ROOT_DIR.parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -869,36 +874,92 @@ def _compute_distill_prompt_hash(
     return hashlib.sha256(payload).hexdigest()
 
 
+def _format_http_error(err: urllib.error.HTTPError) -> str:
+    """Format an HTTPError including a compact preview of the server response body."""
+    detail = ""
+    try:
+        raw_body = err.read()
+        if raw_body:
+            detail = re.sub(r"\s+", " ", raw_body.decode("utf-8", errors="replace")).strip()
+            if len(detail) > 300:
+                detail = detail[:300] + "..."
+    except Exception:
+        detail = ""
+    base = f"HTTP Error {err.code}: {err.reason}"
+    return f"{base} | {detail}" if detail else base
+
+
+def _is_transient_llm_error(err: Exception) -> bool:
+    """Return True if an LLM failure looks like a timeout or transient 5xx/rate-limit error."""
+    if isinstance(err, TimeoutError):
+        return True
+    if isinstance(err, urllib.error.HTTPError) and err.code in {429, 500, 502, 503, 504}:
+        return True
+    if isinstance(err, urllib.error.URLError) and isinstance(getattr(err, "reason", None), TimeoutError):
+        return True
+    msg = str(err).lower()
+    return any(tok in msg for tok in ("timed out", "timeout", "http error 5", "http error 429"))
+
+
 def _call_local_llm_json(
     endpoint: str,
     llm_model: str,
     system_prompt: str,
     user_payload: dict[str, Any],
+    timeout: float = LLM_TIMEOUT_SECONDS,
+    max_tokens: int = LLM_MAX_TOKENS,
+    max_retries: int = LLM_MAX_RETRIES,
 ) -> dict[str, Any]:
     """Send a chat completion request to the local LLM and parse its JSON object response."""
     req_body = json.dumps({
         "model": llm_model,
         "temperature": LLM_TEMPERATURE,
         "seed": LLM_SEED,
+        "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ],
     }).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint,
-        data=req_body,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        content = result["choices"][0]["message"]["content"].strip()
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        parsed = json.loads(content)
-    if not isinstance(parsed, dict):
-        raise ValueError("LLM response is not a JSON object")
-    return parsed
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(
+            endpoint,
+            data=req_body,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+                content = result["choices"][0]["message"]["content"].strip()
+                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+                parsed = json.loads(content)
+            if not isinstance(parsed, dict):
+                raise ValueError("LLM response is not a JSON object")
+            return parsed
+        except urllib.error.HTTPError as e:
+            formatted = _format_http_error(e)
+            last_err = RuntimeError(formatted)
+            if e.code in {429, 500, 502, 503, 504} and attempt < max_retries:
+                wait_s = LLM_RETRY_BACKOFF_SECONDS * (attempt + 1)
+                print(f"  [Retry] {formatted}; waiting {wait_s:g}s before retry {attempt + 1}/{max_retries}...")
+                time.sleep(wait_s)
+                continue
+            raise last_err from e
+        except (TimeoutError, urllib.error.URLError) as e:
+            last_err = e
+            if _is_transient_llm_error(e) and attempt < max_retries:
+                wait_s = LLM_RETRY_BACKOFF_SECONDS * (attempt + 1)
+                print(f"  [Retry] {e}; waiting {wait_s:g}s before retry {attempt + 1}/{max_retries}...")
+                time.sleep(wait_s)
+                continue
+            raise
+
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("LLM request failed without an error")
 
 
 def distill_with_local_llm(
@@ -1654,6 +1715,8 @@ def build_pairing_catalog(
                 if isinstance(old_part_hashes.get(rel_path), dict):
                     new_part_hashes[rel_path] = old_part_hashes[rel_path]
                 pending_old.pop(rel_path, None)
+            if _is_transient_llm_error(e) and not (stop_event is not None and stop_event.is_set()):
+                time.sleep(LLM_ERROR_COOLDOWN_SECONDS)
             continue
 
         new_catalog[rel_path] = {

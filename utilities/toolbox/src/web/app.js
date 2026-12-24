@@ -717,10 +717,14 @@
     updateProgressUI(tool, true, null);
 
     const metaEl = $(tool === "lora" ? "loraLogMeta" : "modelLogMeta");
+    let pollInFlight = false;
     const poll = async () => {
+      if (pollInFlight || tState.id !== taskId) return;
+      pollInFlight = true;
       try {
         const res = await api().poll_task(taskId, tState.cursor);
-        if (!res.ok) return;
+        if (!res.ok || tState.id !== taskId) return;
+        if (typeof res.cursor === "number" && res.cursor < tState.cursor) return;
         if (res.lines && res.lines.length) {
           tState.lines.push(...res.lines);
           if (tState.lines.length > 3000) tState.lines.splice(0, tState.lines.length - 3000);
@@ -766,6 +770,8 @@
         }
       } catch (_err) {
         // Keep polling on transient UI errors
+      } finally {
+        pollInFlight = false;
       }
     };
     poll();
