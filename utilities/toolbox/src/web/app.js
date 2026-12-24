@@ -565,6 +565,7 @@
       [t("detail_mtime"), res.mtime || "—"],
     ];
     if (card.recommended_weight) kvRows.push([t("detail_weight"), card.recommended_weight]);
+    if (card.weight_range) kvRows.push([t("detail_weight_range"), card.weight_range]);
     if (res.meta_source) kvRows.push([t("detail_source"), res.meta_source]);
     if (res.sidecars && res.sidecars.length) kvRows.push([t("detail_sidecars"), res.sidecars.join(", ")]);
     if (res.sha256) kvRows.push([t("detail_sha256"), res.sha256]);

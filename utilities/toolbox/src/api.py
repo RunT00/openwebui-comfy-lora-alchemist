@@ -801,6 +801,7 @@ class ToolboxAPI:
                 "summary": str(card.get("summary") or card.get("description") or card.get("purpose") or ""),
                 "triggers": triggers,
                 "recommended_weight": str(card.get("recommended_weight") or card.get("weight") or ""),
+                "weight_range": str(card.get("weight_range") or "").strip(),
                 "notes": str(card.get("notes") or card.get("usage_notes") or ""),
             },
             "civitai": {
