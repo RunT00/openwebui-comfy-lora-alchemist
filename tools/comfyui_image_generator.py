@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.11.1
+version: 2.12.0
 license: MIT
 """
 
@@ -653,6 +653,10 @@ class Tools:
         LORA_SELECTION_MODE: str = Field(
             default="auto",
             description="Policy exposed to the model via lora_selection_policy in list_local_loras: 'auto' (default: allow auto-pairing on normal prompts, do NOT add extra selected_loras on verbatim/passthrough prompts unless requested), 'always' (may auto-pair even on verbatim prompts), or 'explicit_only' (only add selected_loras when explicitly requested). Blank/unknown falls back to 'auto'.",
+        )
+        SUGGESTED_LORA_COUNT: str = Field(
+            default="",
+            description="Optional soft target for total active LoRAs (including ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE) when auto-selecting LoRAs, e.g. '3' or '2-4'. Exposed inside lora_selection_policy (ignored when LORA_SELECTION_MODE='explicit_only'). Leave blank for no count guidance.",
         )
         GENERATION_TIMEOUT_SEC: str = Field(
             default="1200",
@@ -4361,10 +4365,40 @@ class Tools:
         "the tool rescales them to the target MP automatically."
     )
 
+    @staticmethod
+    def _parse_suggested_lora_count(raw: str) -> Optional[str]:
+        """Parse `Valves.SUGGESTED_LORA_COUNT` ('3' or '2-4') into a normalized label, or None."""
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        m_single = re.match(r"^(\d+)$", text)
+        if m_single:
+            n = int(m_single.group(1))
+            if n >= 1:
+                return str(n)
+            logger.warning("Invalid SUGGESTED_LORA_COUNT %r (must be >= 1); ignoring.", raw)
+            return None
+        m_range = re.match(r"^(\d+)\s*(?:[-–—~]|to)\s*(\d+)$", text, re.IGNORECASE)
+        if m_range:
+            lo, hi = int(m_range.group(1)), int(m_range.group(2))
+            if lo >= 1 and hi >= 1:
+                if lo > hi:
+                    lo, hi = hi, lo
+                return str(lo) if lo == hi else f"{lo}-{hi}"
+        logger.warning(
+            "Invalid SUGGESTED_LORA_COUNT %r (expected e.g. '3' or '2-4'); ignoring.", raw
+        )
+        return None
+
     def _build_lora_selection_policy_info(self) -> Dict[str, Any]:
-        """Describe active LORA_SELECTION_MODE policy for list_local_loras."""
+        """Describe active LORA_SELECTION_MODE and optional SUGGESTED_LORA_COUNT for list_local_loras."""
         raw_mode = str(getattr(self.valves, "LORA_SELECTION_MODE", "") or "").strip().lower()
         mode = raw_mode if raw_mode in ("auto", "always", "explicit_only") else "auto"
+        suggested = (
+            None
+            if mode == "explicit_only"
+            else self._parse_suggested_lora_count(getattr(self.valves, "SUGGESTED_LORA_COUNT", ""))
+        )
         if mode == "explicit_only":
             instruction = (
                 "Do NOT proactively pick or pass extra `selected_loras` unless the user explicitly asks "
@@ -4381,7 +4415,17 @@ class Tools:
                 "For verbatim/passthrough prompts (verbatim=True) where the user did NOT explicitly ask for extra LoRAs, "
                 "leave `selected_loras` empty (keep ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE LoRAs unless disabled)."
             )
-        return {"mode": mode, "instruction": instruction}
+        if suggested:
+            instruction += (
+                f" Soft target when auto-selecting: aim for roughly {suggested} total active LoRAs "
+                "(counting ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE) by picking genuinely complementary categories "
+                "(e.g., style + detail/lighting + pose/POV or character) rather than stacking similar LoRAs. "
+                "Do NOT force unrelated LoRAs just to hit the number—fewer is better than conflicting LoRAs."
+            )
+        policy: Dict[str, Any] = {"mode": mode, "instruction": instruction}
+        if suggested:
+            policy["suggested_count"] = suggested
+        return policy
 
     def _resolve_generation_timeout_sec(self) -> float:
         """Parse `Valves.GENERATION_TIMEOUT_SEC` (blank/invalid -> 1200.0, minimum 30.0s)."""
