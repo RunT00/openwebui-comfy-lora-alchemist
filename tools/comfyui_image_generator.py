@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.11.0
+version: 2.11.1
 license: MIT
 """
 
@@ -5039,6 +5039,61 @@ class Tools:
 
         return applied_notes
 
+    _XML_PARAM_TAG_RE = re.compile(r"</?parameter\b[^>]*>", re.IGNORECASE)
+    _XML_PARAM_KV_RE = re.compile(
+        r"<parameter(?:\s+name\s*=\s*[\"']?|\s*=\s*[\"']?|\s+)"
+        r"(keyword|stage|category|workflow_name)"
+        r"[\"']?\s*>\s*([^<]*)",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _sanitize_list_lora_args(
+        cls,
+        keyword: str,
+        stage: str,
+        category: str,
+        workflow_name: str,
+    ) -> Tuple[str, str, str, str, List[str]]:
+        """
+        Clean leaked XML tool-call tags (e.g. `</parameter>\\n<parameter=workflow_name>\\n...`)
+        emitted by buggy LLM XML parsers on empty string arguments, and recover any swallowed
+        parameter values when the destination argument is empty.
+        """
+        fields: Dict[str, str] = {
+            "keyword": str(keyword or ""),
+            "stage": str(stage or ""),
+            "category": str(category or ""),
+            "workflow_name": str(workflow_name or ""),
+        }
+        notes: List[str] = []
+        recovered: Dict[str, str] = {}
+
+        for fname, raw_val in list(fields.items()):
+            if not cls._XML_PARAM_TAG_RE.search(raw_val):
+                continue
+            for m in cls._XML_PARAM_KV_RE.finditer(raw_val):
+                target_k = m.group(1).lower()
+                target_v = m.group(2).strip()
+                if target_v and target_k not in recovered:
+                    recovered[target_k] = target_v
+            cleaned = cls._XML_PARAM_TAG_RE.split(raw_val, maxsplit=1)[0].strip()
+            fields[fname] = cleaned
+            notes.append(f"stripped leaked XML tags from '{fname}'")
+
+        for target_k, target_v in recovered.items():
+            if not fields.get(target_k, "").strip():
+                fields[target_k] = target_v
+                notes.append(f"recovered '{target_k}'={target_v!r} from leaked XML tags")
+
+        return (
+            fields["keyword"],
+            fields["stage"],
+            fields["category"],
+            fields["workflow_name"],
+            notes,
+        )
+
     async def list_local_loras(
         self,
         keyword: str = "",
@@ -5053,11 +5108,19 @@ class Tools:
         Uses distilled pairing_catalog.json when present (filtering by base model and NSFW settings without requiring physical folder reorganization),
         or falls back to ComfyUI's raw directory tree when no index is found.
 
-        :param keyword: Optional filter for filenames, clean names, summaries, or categories.
-        :param stage: Optional filter for base model or first-level stage directory.
-        :param category: Optional category filter. Leave empty on the first call; do not guess or translate category names. Copy an exact key from available_categories (both bare category keys and NSFW/<category> are supported).
-        :param workflow_name: Optional workflow profile key.
+        :param keyword: Optional filter for filenames, clean names, summaries, or categories. Omit instead of passing "".
+        :param stage: Optional filter for base model or first-level stage directory. Omit instead of passing "".
+        :param category: Optional category filter. Omit on the first call (do not pass "" or guess/translate category names). Copy an exact key from available_categories (both bare category keys and NSFW/<category> are supported).
+        :param workflow_name: Optional workflow profile key. Omit to use the default workflow.
         """
+        keyword, stage, category, workflow_name, xml_fix_notes = self._sanitize_list_lora_args(
+            keyword, stage, category, workflow_name
+        )
+        if xml_fix_notes:
+            logger.warning(
+                "Sanitized leaked XML tool arguments in list_local_loras: %s",
+                "; ".join(xml_fix_notes),
+            )
         try:
             wf_name, profile, available_workflows = self._resolve_workflow_profile(
                 workflow_name, __user__
@@ -5415,8 +5478,8 @@ class Tools:
                         payload["filter_hint"] = (
                             "No LoRAs matched the active filters above "
                             "(note: `available_categories` already lists routed, valid LoRAs for this workflow). "
-                            "Inspect `active_filters` for unexpected characters (such as leaked XML tags in `keyword`), "
-                            "then retry with keyword='', stage='', and category='' or copy an exact key from available_categories."
+                            "Inspect `active_filters` for unexpected characters, then retry while omitting "
+                            "`keyword`, `stage`, and `category` (do not pass empty strings) or copy an exact key from available_categories."
                         )
                     else:
                         payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
@@ -5427,7 +5490,7 @@ class Tools:
                     payload["skipped_missing_or_unrouted"] = skipped_missing_or_unrouted
                     payload["filter_hint"] = (
                         "No LoRAs matched the current filters. "
-                        "Retry with keyword='', stage='', and category='' to list all available LoRAs, "
+                        "Retry while omitting `keyword`, `stage`, and `category` (do not pass empty strings) to list all available LoRAs, "
                         "or copy an exact key from available_categories."
                     )
         # ---------------------------------------------------------------------
@@ -6151,6 +6214,9 @@ class Tools:
         :param inject_triggers: Keep True by default to auto-inject missing LoRA trigger words from the catalog/metadata. Set False to disable all trigger word auto-injection (e.g., when a trigger word gets rendered as text/watermark).
         :param skip_triggers: Optional list of specific trigger words (or comma-separated string) to exclude from auto-injection (e.g. ["w3t-pu55y"] when a specific trigger renders as a watermark while keeping other LoRA triggers).
         """
+        if isinstance(negative_prompt, str) and negative_prompt.strip().lower() in ("none", "null"):
+            negative_prompt = None
+
         if self._is_generating:
             return (
                 "TASK_STATE: BUSY. Image generation is currently running. "
@@ -9104,6 +9170,9 @@ class Tools:
         :param inject_triggers: Keep True by default to auto-inject missing trigger words for newly added LoRAs. Set False to skip auto-injection.
         :param skip_triggers: Optional list (or comma-separated string) of trigger words to skip during auto-injection (e.g. ["w3t-pu55y"]).
         """
+        if isinstance(negative_prompt, str) and negative_prompt.strip().lower() in ("none", "null"):
+            negative_prompt = None
+
         if self._is_generating:
             return (
                 "TASK_STATE: BUSY. Image generation is currently running. "
