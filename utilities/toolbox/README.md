@@ -46,5 +46,5 @@ Keep the entire `alchemist_toolbox\` folder together (it contains `_internal\` a
 
 `.github/workflows/build_toolbox.yml` builds a clean Windows `--onedir` archive (`alchemist-toolbox-windows-x64.zip`) on `windows-latest`:
 
-- **Manual run**: Open the repository **Actions** tab → **Build Alchemist Toolbox (Windows)** → **Run workflow**, then download the artifact.
-- **Release build**: Push a `v*` or `toolbox-v*` tag (e.g., `git tag toolbox-v1.0.0 && git push origin toolbox-v1.0.0`) to automatically attach the zip to a GitHub Release alongside the auto-generated source archives.
+- **Manual run (artifact only)**: Open the repository **Actions** tab → **Build Alchemist Toolbox (Windows)** → **Run workflow**, leave `release_tag` blank, and download the artifact when finished.
+- **Manual run (attach to Release)**: Run the workflow manually and enter an existing tag in `release_tag` (e.g., `v1.5.0`) — or select that tag in the **Use workflow from** dropdown — to build from that tag and attach the zip and `.sha256` checksum to its GitHub Release. Pushing tags no longer triggers the workflow automatically.

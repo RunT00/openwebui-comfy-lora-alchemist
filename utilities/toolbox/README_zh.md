@@ -46,5 +46,5 @@ utilities\toolbox\dist\alchemist_toolbox\alchemist_toolbox.exe
 
 仓库已内置 `.github/workflows/build_toolbox.yml`，可在干净的 `windows-latest` 环境中自动构建 `--onedir` 压缩包（`alchemist-toolbox-windows-x64.zip`）：
 
-- **手动触发**：打开 GitHub 仓库的 **Actions** → **Build Alchemist Toolbox (Windows)** → **Run workflow**，构建完成后下载 Artifact。
-- **发布 Release**：推送 `v*` 或 `toolbox-v*` 标签（如 `git tag toolbox-v1.0.0 && git push origin toolbox-v1.0.0`），会自动打包并将 zip 附到对应的 GitHub Release 资产中（源代码压缩包由 GitHub 自动附带）。
+- **手动触发（仅下载 Artifact）**：打开 GitHub 仓库的 **Actions** → **Build Alchemist Toolbox (Windows)** → **Run workflow**，`release_tag` 留空，构建完成后下载 Artifact。
+- **手动触发（挂载到 Release）**：手动运行工作流并在 `release_tag` 中填入已有标签（如 `v1.5.0`），或在 **Use workflow from** 下拉框中切换到对应标签，即会基于该标签构建并将 `.zip` 与 `.sha256` 附到对应 GitHub Release 资产中（推送 tag 不再自动触发）。
