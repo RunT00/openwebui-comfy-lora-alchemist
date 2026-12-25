@@ -8,8 +8,8 @@ Exportable Open WebUI **Model** presets pre-wired with system prompts, tools (`i
 
 | File | Name & Version | Language | Version Tag (`meta.tags`) |
 | --- | --- | --- | --- |
-| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.5.0`) | English | `v1.5.0` |
-| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.5.0`) | Simplified Chinese | `v1.5.0` |
+| [`comfyui_image_assistant.json`](./comfyui_image_assistant.json) | ComfyUI Image Generation Assistant (`1.5.1`) | English | `v1.5.1` |
+| [`comfyui_image_assistant_zh.json`](./comfyui_image_assistant_zh.json) | ComfyUI生图助手 (`1.5.1`) | Simplified Chinese | `v1.5.1` |
 
 ## Usage Tips
 
