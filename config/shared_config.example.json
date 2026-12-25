@@ -3,5 +3,6 @@
   "MODEL_DIR": "",
   "LLM_URL": "",
   "LLM_MODEL": "",
+  "LLM_TIMEOUT_SEC": "",
   "CIVITAI_API_KEY": ""
 }

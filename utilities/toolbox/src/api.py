@@ -26,10 +26,11 @@ SUPPORTED_CONFIG_KEYS = (
     "MODEL_DIR",
     "LLM_URL",
     "LLM_MODEL",
+    "LLM_TIMEOUT_SEC",
     "CIVITAI_API_KEY",
 )
 
-TOOLBOX_VERSION = "1.4.0"
+TOOLBOX_VERSION = "1.5.0"
 TOOLBOX_REPO_URL = "https://github.com/RunT00/openwebui-comfy-lora-alchemist"
 
 DEFAULT_PREFS: Dict[str, Any] = {
@@ -1121,6 +1122,19 @@ class ToolboxAPI:
     # ------------------------------------------------------------------
     # Tool 1: LoRA Organizer
     # ------------------------------------------------------------------
+    @staticmethod
+    def _resolve_llm_timeout_sec(cfg: Dict[str, str], default: float = 90.0) -> float:
+        raw = str(cfg.get("LLM_TIMEOUT_SEC") or "").strip()
+        if not raw:
+            return default
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return default
+        if val != val or val in (float("inf"), float("-inf")):
+            return default
+        return max(10.0, val)
+
     def run_lora_index(self, options: Dict[str, Any] | None = None) -> Dict[str, Any]:
         import lora_indexer
 
@@ -1131,6 +1145,7 @@ class ToolboxAPI:
             return {"ok": False, "error": "LoRA directory is not configured or does not exist."}
         llm_url = cfg.get("LLM_URL") or "http://127.0.0.1:11434/v1"
         llm_model = cfg.get("LLM_MODEL") or "qwen4"
+        llm_timeout = self._resolve_llm_timeout_sec(cfg)
         lang = str(opts.get("lang") or self._load_prefs_raw().get("ui_lang") or "zh")
         force = bool(opts.get("force", False))
         reclassify_other = bool(opts.get("reclassify_other", False))
@@ -1148,6 +1163,7 @@ class ToolboxAPI:
                 reclassify_other=reclassify_other,
                 stop_event=stop_event,
                 progress_cb=progress_cb,
+                llm_timeout=llm_timeout,
             )
             return {
                 "total": len(res),
@@ -1482,6 +1498,7 @@ class ToolboxAPI:
             return {"ok": False, "error": "Model directory is not configured or does not exist."}
         llm_url = cfg.get("LLM_URL") or "http://127.0.0.1:11434/v1"
         llm_model = cfg.get("LLM_MODEL") or "qwen4"
+        llm_timeout = self._resolve_llm_timeout_sec(cfg)
         lang = str(opts.get("lang") or self._load_prefs_raw().get("ui_lang") or "zh")
         use_llm = bool(opts.get("use_llm", True)) and bool(cfg.get("LLM_URL", ""))
         force = bool(opts.get("force", False))
@@ -1502,6 +1519,7 @@ class ToolboxAPI:
                 refresh_civitai=refresh_civitai,
                 stop_event=stop_event,
                 progress_cb=progress_cb,
+                llm_timeout=llm_timeout,
             )
             return {
                 "total": len(res),

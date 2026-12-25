@@ -31,6 +31,9 @@ SIDECAR_SUFFIXES = (".metadata.json", ".civitai.info", ".json", ".preview.png", 
 EDGE_HASH_BYTES = 64 * 1024
 LLM_TEMPERATURE = 0.0
 LLM_SEED = 42
+LLM_TIMEOUT_SECONDS = 90
+LLM_MAX_RETRIES = 1
+LLM_RETRY_BACKOFF_SECONDS = 3.0
 ROOT_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = ROOT_DIR.parent.parent
 WORKSPACE_DIR = ROOT_DIR / "workspace"
@@ -875,11 +878,25 @@ def _compute_distill_prompt_hash(lang: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _is_transient_llm_error(err: BaseException) -> bool:
+    """Return True if an LLM failure looks like a timeout or transient 5xx/rate-limit error."""
+    if isinstance(err, TimeoutError):
+        return True
+    if isinstance(err, urllib.error.HTTPError):
+        return err.code in {429, 500, 502, 503, 504}
+    if isinstance(err, urllib.error.URLError) and isinstance(getattr(err, "reason", None), TimeoutError):
+        return True
+    msg = str(err).lower()
+    return any(tok in msg for tok in ("timed out", "timeout", "http error 5", "http error 429"))
+
+
 def _call_local_llm_json(
     endpoint: str,
     llm_model: str,
     system_prompt: str,
     user_payload: dict[str, Any],
+    timeout: float = LLM_TIMEOUT_SECONDS,
+    max_retries: int = LLM_MAX_RETRIES,
 ) -> dict[str, Any]:
     req_body = json.dumps(
         {
@@ -893,19 +910,43 @@ def _call_local_llm_json(
             ],
         }
     ).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint,
-        data=req_body,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        content = result["choices"][0]["message"]["content"].strip()
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-        parsed = json.loads(content)
-    if not isinstance(parsed, dict):
-        raise ValueError("LLM response is not a JSON object")
-    return parsed
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(
+            endpoint,
+            data=req_body,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+                content = result["choices"][0]["message"]["content"].strip()
+                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+                parsed = json.loads(content)
+            if not isinstance(parsed, dict):
+                raise ValueError("LLM response is not a JSON object")
+            return parsed
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code in {429, 500, 502, 503, 504} and attempt < max_retries:
+                wait_s = LLM_RETRY_BACKOFF_SECONDS * (attempt + 1)
+                print(f"  [Retry] HTTP {e.code}; waiting {wait_s:g}s before retry {attempt + 1}/{max_retries}...")
+                time.sleep(wait_s)
+                continue
+            raise
+        except (TimeoutError, urllib.error.URLError) as e:
+            last_err = e
+            if _is_transient_llm_error(e) and attempt < max_retries:
+                wait_s = LLM_RETRY_BACKOFF_SECONDS * (attempt + 1)
+                print(f"  [Retry] {e}; waiting {wait_s:g}s before retry {attempt + 1}/{max_retries}...")
+                time.sleep(wait_s)
+                continue
+            raise
+
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("LLM request failed without an exception")
 
 
 def build_deterministic_card(
@@ -950,6 +991,7 @@ def distill_with_local_llm(
     llm_base_url: str,
     llm_model: str,
     lang: str = "zh",
+    llm_timeout: float = LLM_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     path_parts = Path(rel_path).parts
     folder_hint = "/".join(path_parts[:-1]) if len(path_parts) > 1 else ""
@@ -969,7 +1011,9 @@ def distill_with_local_llm(
     }
 
     endpoint = f"{llm_base_url.rstrip('/')}/chat/completions"
-    card = _call_local_llm_json(endpoint, llm_model, system_prompt, user_payload)
+    card = _call_local_llm_json(
+        endpoint, llm_model, system_prompt, user_payload, timeout=llm_timeout
+    )
 
     norm_base = normalize_base_model(
         llm_base=str(card.get("base_model") or ""),
@@ -1194,6 +1238,7 @@ def build_model_catalog(
     refresh_civitai: bool = False,
     stop_event: Any = None,
     progress_cb: Any = None,
+    llm_timeout: float = LLM_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """
     Scan diffusion models, verify SHA-256 and semantic hashes, query Civitai by hash,
@@ -1552,6 +1597,7 @@ def build_model_catalog(
                     llm_base_url=llm_base_url,
                     llm_model=llm_model,
                     lang=target_lang,
+                    llm_timeout=llm_timeout,
                 )
             except Exception as e:
                 print(f"  [LLM Fallback] {rel_path}: {e}; using deterministic metadata.")

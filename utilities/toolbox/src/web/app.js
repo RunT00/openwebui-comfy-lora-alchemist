@@ -1193,6 +1193,7 @@
     ["MODEL_DIR", "cfgModelDir"],
     ["LLM_URL", "cfgLlmUrl"],
     ["LLM_MODEL", "cfgLlmModel"],
+    ["LLM_TIMEOUT_SEC", "cfgLlmTimeout"],
     ["CIVITAI_API_KEY", "cfgCivitaiKey"],
   ];
 
@@ -1225,6 +1226,7 @@
     $("cfgModelDir").value = state.config.MODEL_DIR || "";
     $("cfgLlmUrl").value = state.config.LLM_URL || "";
     $("cfgLlmModel").value = state.config.LLM_MODEL || "";
+    $("cfgLlmTimeout").value = state.config.LLM_TIMEOUT_SEC || "";
     $("cfgCivitaiKey").value = state.config.CIVITAI_API_KEY || "";
     if (!$("wizLoraDir").value) $("wizLoraDir").value = state.config.LORA_DIR || "";
     refreshSettingsDirtyState();
@@ -2857,7 +2859,7 @@
     bindEnter("bmAliasesInput", "bmAddBtn");
 
     // Settings dirty tracking
-    ["cfgLoraDir", "cfgModelDir", "cfgLlmUrl", "cfgLlmModel", "cfgCivitaiKey"].forEach((id) => {
+    ["cfgLoraDir", "cfgModelDir", "cfgLlmUrl", "cfgLlmModel", "cfgLlmTimeout", "cfgCivitaiKey"].forEach((id) => {
       $(id).addEventListener("input", refreshSettingsDirtyState);
     });
     $("cfgRevertBtn").onclick = () => {
@@ -2925,6 +2927,7 @@
         MODEL_DIR: $("cfgModelDir").value.trim(),
         LLM_URL: $("cfgLlmUrl").value.trim(),
         LLM_MODEL: $("cfgLlmModel").value.trim(),
+        LLM_TIMEOUT_SEC: $("cfgLlmTimeout").value.trim(),
         CIVITAI_API_KEY: $("cfgCivitaiKey").value.trim(),
       };
       const res = await api().save_config(updates);

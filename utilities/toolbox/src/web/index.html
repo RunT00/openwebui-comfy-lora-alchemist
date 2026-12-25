@@ -651,6 +651,12 @@
           <div class="chip-row" id="cfgLlmModelsRow" style="margin-bottom:13px; display:none;"></div>
 
           <div class="field">
+            <label class="field-label"><span data-i18n="settings_llm_timeout"></span> <span class="field-dirty-tag hidden" data-dirty-tag="LLM_TIMEOUT_SEC" data-i18n="settings_field_unsaved"></span></label>
+            <input class="input mono" id="cfgLlmTimeout" placeholder="90" style="max-width:220px;" />
+            <span class="field-hint" data-i18n="settings_llm_timeout_hint"></span>
+          </div>
+
+          <div class="field">
             <label class="field-label"><span data-i18n="settings_civitai_key"></span> <span class="field-dirty-tag hidden" data-dirty-tag="CIVITAI_API_KEY" data-i18n="settings_field_unsaved"></span></label>
             <div class="input-row">
               <input class="input mono" type="password" id="cfgCivitaiKey" data-i18n-ph="settings_civitai_ph" />

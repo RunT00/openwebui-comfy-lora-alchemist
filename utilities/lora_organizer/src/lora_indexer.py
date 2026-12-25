@@ -975,6 +975,7 @@ def distill_with_local_llm(
     llm_base_url: str,
     llm_model: str,
     lang: str = "zh",
+    llm_timeout: float = LLM_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     path_parts = Path(rel_path).parts
     folder_hint = "/".join(path_parts[:-1]) if len(path_parts) > 1 else ""
@@ -996,7 +997,9 @@ def distill_with_local_llm(
     }
 
     endpoint = f"{llm_base_url.rstrip('/')}/chat/completions"
-    card = _call_local_llm_json(endpoint, llm_model, system_prompt, user_payload)
+    card = _call_local_llm_json(
+        endpoint, llm_model, system_prompt, user_payload, timeout=llm_timeout
+    )
 
     specific_categories = {k: v for k, v in categories_map.items() if k != fallback_category}
     lower_to_specific = {k.lower(): k for k in specific_categories}
@@ -1017,7 +1020,9 @@ def distill_with_local_llm(
         reclassify_payload["stage1_primary_function"] = primary_function
         reclassify_payload["stage1_raw_category"] = raw_cat
 
-        card2 = _call_local_llm_json(endpoint, llm_model, reclassify_prompt, reclassify_payload)
+        card2 = _call_local_llm_json(
+            endpoint, llm_model, reclassify_prompt, reclassify_payload, timeout=llm_timeout
+        )
         unclassifiable = parse_bool(card2.get("unclassifiable"))
         raw_cat2 = str(card2.get("category") or "").strip()
         matched_specific2 = lower_to_specific.get(raw_cat2.lower())
@@ -1408,6 +1413,7 @@ def build_pairing_catalog(
     reclassify_other: bool = False,
     stop_event: Any = None,
     progress_cb: Any = None,
+    llm_timeout: float = LLM_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     root = Path(lora_dir).resolve()
 
@@ -1700,6 +1706,7 @@ def build_pairing_catalog(
                 llm_base_url=llm_base_url,
                 llm_model=llm_model,
                 lang=target_lang,
+                llm_timeout=llm_timeout,
             )
             if (
                 not isinstance(card, dict)

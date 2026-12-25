@@ -6,6 +6,7 @@ Stores common values in config/shared_config.local.json (gitignored):
   - MODEL_DIR
   - LLM_URL
   - LLM_MODEL
+  - LLM_TIMEOUT_SEC
   - CIVITAI_API_KEY
 
 Stdlib-only helper that safely handles UTF-8/GBK console I/O and avoids cmd.exe
@@ -27,6 +28,7 @@ SUPPORTED_KEYS = (
     "MODEL_DIR",
     "LLM_URL",
     "LLM_MODEL",
+    "LLM_TIMEOUT_SEC",
     "CIVITAI_API_KEY",
 )
 PATH_KEYS = {"LORA_DIR", "MODEL_DIR"}
