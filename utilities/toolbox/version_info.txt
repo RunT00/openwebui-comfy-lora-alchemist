@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 5, 0, 0),
+    prodvers=(1, 5, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,11 +18,11 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'openwebui-comfy-lora-alchemist'),
             StringStruct('FileDescription', 'Alchemist Toolbox - ComfyUI LoRA, Model & Workflow Utility'),
-            StringStruct('FileVersion', '1.0.0.0'),
+            StringStruct('FileVersion', '1.5.0.0'),
             StringStruct('InternalName', 'alchemist_toolbox'),
             StringStruct('OriginalFilename', 'alchemist_toolbox.exe'),
             StringStruct('ProductName', 'Alchemist Toolbox'),
-            StringStruct('ProductVersion', '1.0.0'),
+            StringStruct('ProductVersion', '1.5.0'),
             StringStruct('LegalCopyright', 'MIT License')
           ]
         )
