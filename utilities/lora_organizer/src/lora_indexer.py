@@ -702,6 +702,201 @@ def extract_png_prompt_text(sf_path: Path, max_len: int = 600) -> str:
     return ""
 
 
+def _is_unknown_value(value: Any) -> bool:
+    return str(value or "").strip().lower() in {"", "unknown", "other", "none"}
+
+
+def _clean_str_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if str(x).strip()]
+
+
+def _has_meaningful_sidecar_meta(meta: dict[str, Any] | None, file_stem: str) -> bool:
+    """Return True if a sidecar contains real semantic metadata beyond an empty skeleton."""
+    if not isinstance(meta, dict):
+        return False
+    model_name = str(meta.get("model_name") or "").strip()
+    if model_name and model_name.lower() != file_stem.strip().lower():
+        return True
+    if not _is_unknown_value(meta.get("base_model")):
+        return True
+    if _clean_str_list(meta.get("trained_words")):
+        return True
+    if _clean_str_list(meta.get("tags")):
+        return True
+    if str(meta.get("hint_weight") or "").strip():
+        return True
+    if str(meta.get("hint_weight_range") or "").strip():
+        return True
+    if str(meta.get("notes") or "").strip():
+        return True
+    if str(meta.get("description") or "").strip():
+        return True
+    if parse_bool(meta.get("nsfw")):
+        return True
+    return False
+
+
+def _needs_header_backfill(meta: dict[str, Any], file_stem: str) -> bool:
+    """Return True if any metadata field could still be filled from the safetensors header."""
+    model_name = str(meta.get("model_name") or "").strip()
+    if not model_name or model_name.lower() == file_stem.strip().lower():
+        return True
+    if _is_unknown_value(meta.get("base_model")):
+        return True
+    if not _clean_str_list(meta.get("trained_words")):
+        return True
+    if not _clean_str_list(meta.get("tags")):
+        return True
+    if not str(meta.get("hint_weight") or "").strip():
+        return True
+    if not str(meta.get("hint_weight_range") or "").strip():
+        return True
+    if not str(meta.get("notes") or "").strip():
+        return True
+    if not str(meta.get("description") or "").strip():
+        return True
+    return False
+
+
+def _merge_missing_metadata(
+    primary: dict[str, Any],
+    fallback: dict[str, Any],
+    file_stem: str,
+) -> dict[str, Any]:
+    """Backfill empty/default fields in primary metadata from fallback (e.g. safetensors header)."""
+    merged = dict(primary)
+    used_fallback = False
+
+    primary_name = str(merged.get("model_name") or "").strip()
+    fallback_name = str(fallback.get("model_name") or "").strip()
+    if (
+        (not primary_name or primary_name.lower() == file_stem.strip().lower())
+        and fallback_name
+        and fallback_name.lower() != file_stem.strip().lower()
+    ):
+        merged["model_name"] = fallback_name
+        used_fallback = True
+
+    fallback_base = str(fallback.get("base_model") or "").strip()
+    if _is_unknown_value(merged.get("base_model")) and not _is_unknown_value(fallback_base):
+        merged["base_model"] = fallback_base
+        used_fallback = True
+
+    for list_key in ("trained_words", "tags"):
+        primary_list = _clean_str_list(merged.get(list_key))
+        fallback_list = _clean_str_list(fallback.get(list_key))
+        if not primary_list and fallback_list:
+            merged[list_key] = fallback_list
+            used_fallback = True
+
+    for str_key in ("hint_weight", "hint_weight_range", "description", "notes"):
+        primary_val = str(merged.get(str_key) or "").strip()
+        fallback_val = str(fallback.get(str_key) or "").strip()
+        if not primary_val and fallback_val:
+            merged[str_key] = fallback_val
+            used_fallback = True
+
+    if not parse_bool(merged.get("nsfw")) and parse_bool(fallback.get("nsfw")):
+        merged["nsfw"] = True
+        used_fallback = True
+
+    if used_fallback:
+        p_src = str(primary.get("source") or "").strip()
+        f_src = str(fallback.get("source") or "").strip()
+        if f_src and f_src not in p_src:
+            merged["source"] = f"{p_src}+{f_src}" if p_src else f_src
+
+    return merged
+
+
+_PLACEHOLDER_TRIGGERS = {"none", "n/a", "na", "null", "-"}
+
+
+def _split_trigger_text(text: str) -> list[str]:
+    """Split a trigger phrase string on common delimiters while preserving multi-word phrases."""
+    raw = text.strip()
+    if not raw:
+        return []
+    if raw.startswith("[") and raw.endswith("]"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    parts = re.split(r"[,;，；\n]+", raw)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _extract_header_trigger_words(meta: dict[str, Any]) -> list[str]:
+    """Extract explicit trigger words from safetensors header metadata."""
+    candidates: list[str] = []
+    for key in ("trigger_words", "trigger_word", "activation_text", "modelspec.trigger_phrase"):
+        val = meta.get(key)
+        if isinstance(val, list):
+            candidates.extend(str(x).strip() for x in val if str(x).strip())
+        elif isinstance(val, str) and val.strip():
+            candidates.extend(_split_trigger_text(val))
+        if candidates:
+            break
+
+    if not candidates:
+        usage_hint = str(meta.get("modelspec.usage_hint") or "").strip()
+        if usage_hint:
+            m = re.search(
+                r"\btrigger(?:\s+words?)?\s*[:：]\s*([^|\n;]+)",
+                usage_hint,
+                flags=re.IGNORECASE,
+            )
+            if m:
+                candidates.extend(_split_trigger_text(m.group(1)))
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for word in candidates:
+        cleaned = word.strip()
+        low = cleaned.lower()
+        if not cleaned or low in _PLACEHOLDER_TRIGGERS or low in seen:
+            continue
+        seen.add(low)
+        deduped.append(cleaned)
+    return deduped
+
+
+def _extract_header_weights(meta: dict[str, Any]) -> tuple[str, str]:
+    """Extract (hint_weight, hint_weight_range) from safetensors header metadata."""
+    hint_weight = ""
+    hint_weight_range = ""
+
+    for key in ("recommended_weight", "suggested_weight", "preferred_weight"):
+        raw = meta.get(key)
+        if raw is None or not str(raw).strip():
+            continue
+        if not hint_weight:
+            hint_weight = _parse_single_weight(raw)
+        if not hint_weight_range:
+            hint_weight_range = _normalize_weight_range(raw)
+
+    if not hint_weight or not hint_weight_range:
+        usage_hint = str(meta.get("modelspec.usage_hint") or "").strip()
+        if usage_hint:
+            m = re.search(
+                r"(?:(?:suggested|recommended|starting)\s+)*weight\s*[:：]\s*([^|\n;]+)",
+                usage_hint,
+                flags=re.IGNORECASE,
+            )
+            if m:
+                raw_hint = m.group(1).strip()
+                if not hint_weight:
+                    hint_weight = _parse_single_weight(raw_hint)
+                if not hint_weight_range:
+                    hint_weight_range = _normalize_weight_range(raw_hint)
+
+    return hint_weight, hint_weight_range
+
+
 def read_safetensors_header(file_path: Path) -> dict[str, Any]:
     """Extract training metadata from a .safetensors header and prompts from matching previews."""
     meta: dict[str, Any] = {}
@@ -717,12 +912,17 @@ def read_safetensors_header(file_path: Path) -> dict[str, Any]:
     except Exception:
         pass
 
-    base_model = (
+    raw_arch = str(
         meta.get("modelspec.architecture")
         or meta.get("ss_base_model_version")
         or meta.get("ss_sd_model_name")
-        or "Unknown"
-    )
+        or ""
+    ).strip()
+    base_model = re.sub(r"/lora$", "", raw_arch, flags=re.IGNORECASE).strip() or "Unknown"
+
+    trained_words = _extract_header_trigger_words(meta)
+    hint_weight, hint_weight_range = _extract_header_weights(meta)
+    description = clean_html(meta.get("modelspec.description"))
 
     # 1. Extract the 30 most frequent training tags after filtering.
     top_tags: list[str] = []
@@ -742,10 +942,10 @@ def read_safetensors_header(file_path: Path) -> dict[str, Any]:
         except Exception:
             pass
 
-    # 2. Collect training directories, author notes, and embedded preview prompts as additional clues.
+    # 2. Collect usage hints, training directories, author notes, and embedded preview prompts.
     extra_clues: list[str] = []
-    if meta.get("modelspec.description"):
-        extra_clues.append(str(meta["modelspec.description"]))
+    if meta.get("modelspec.usage_hint"):
+        extra_clues.append(str(meta["modelspec.usage_hint"]).strip())
     if meta.get("ss_training_comment"):
         extra_clues.append(str(meta["ss_training_comment"]))
     if isinstance(meta.get("ss_dataset_dirs"), str):
@@ -764,13 +964,13 @@ def read_safetensors_header(file_path: Path) -> dict[str, Any]:
         "source": "safetensors_header",
         "model_name": meta.get("modelspec.title") or meta.get("ss_output_name") or file_path.stem,
         "base_model": base_model,
-        "trained_words": [],
+        "trained_words": trained_words,
         "tags": top_tags,
-        "hint_weight": "",
-        "hint_weight_range": "",
+        "hint_weight": hint_weight,
+        "hint_weight_range": hint_weight_range,
         "notes": " | ".join(extra_clues)[:800],
         "nsfw": False,
-        "description": "",
+        "description": description,
     }
 
 
@@ -1689,12 +1889,18 @@ def build_pairing_catalog(
         if sha256 is None:
             sha256 = compute_sha256(sf_path)
 
-        raw_meta = read_existing_sidecar(sf_path)
-        if raw_meta is None:
+        sidecar_meta = read_existing_sidecar(sf_path)
+        if sidecar_meta is not None and _has_meaningful_sidecar_meta(sidecar_meta, sf_path.stem):
+            raw_meta = sidecar_meta
+        else:
             raw_meta = fetch_civitai_by_hash(sha256, api_key=civitai_key)
             time.sleep(api_delay)
         if raw_meta is None:
             raw_meta = read_safetensors_header(sf_path)
+        elif _needs_header_backfill(raw_meta, sf_path.stem):
+            raw_meta = _merge_missing_metadata(
+                raw_meta, read_safetensors_header(sf_path), sf_path.stem
+            )
 
         try:
             card = distill_with_local_llm(
