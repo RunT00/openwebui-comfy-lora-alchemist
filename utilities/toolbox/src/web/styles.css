@@ -1898,6 +1898,11 @@ details.builtin-details .chip-row {
   word-break: break-word;
 }
 
+/* Generic utility */
+.hidden {
+  display: none !important;
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }

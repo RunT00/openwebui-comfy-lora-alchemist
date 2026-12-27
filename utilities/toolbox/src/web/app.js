@@ -1064,6 +1064,7 @@
       badge.textContent = `${stopping ? t("common_stopping") : t("common_running")}${elapsed != null ? ` · ${elapsed}s` : ""}`;
     } else {
       badge.classList.add("hidden");
+      badge.textContent = "";
     }
   }
 
