@@ -75,6 +75,7 @@ def main() -> None:
     p_index.add_argument("--lang", default=os.getenv("TOOL_LANG", "zh"), choices=["zh", "en"], help="Summary language (zh/en)")
     p_index.add_argument("--force", action="store_true", help="Ignore cached fingerprints and force rebuild all LoRA entries and catalog")
     p_index.add_argument("--reclassify-other", action="store_true", help="Reclassify only entries in Concept_Other, flagged for manual review, or missing a valid category")
+    p_index.add_argument("--only", action="append", default=None, metavar="REL_PATH", help="Force rebuild only the specified relative file path(s); can be repeated")
 
     # Subcommand 2: organize.
     p_org = subparsers.add_parser("organize", help="Create category folders from the index and move files")
@@ -108,6 +109,7 @@ def main() -> None:
             lang=args.lang,
             force=args.force,
             reclassify_other=args.reclassify_other,
+            target_rel_paths=args.only,
         )
         report_indexing_result(args.dir, args.catalog)
     elif args.command == "organize":

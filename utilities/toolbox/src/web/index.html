@@ -204,6 +204,11 @@
               </div>
               <input class="input" style="max-width:260px;" id="loraTreeSearchInput" data-i18n-ph="common_tree_search" />
             </div>
+            <div class="tree-selection-bar hidden" id="loraTreeSelectionBar">
+              <span class="tree-selection-count" id="loraTreeSelectionCount"></span>
+              <button type="button" class="btn btn-sm btn-primary" id="loraTreeReindexBtn"></button>
+              <button type="button" class="btn btn-sm btn-ghost" id="loraTreeClearSelBtn" data-i18n="common_tree_clear_sel"></button>
+            </div>
             <div id="loraTreeContainer">
               <div class="empty-state" data-i18n="common_tree_empty"></div>
             </div>
@@ -359,6 +364,11 @@
                 <span class="tree-meta" id="modelTreeMeta"></span>
               </div>
               <input class="input" style="max-width:260px;" id="modelTreeSearchInput" data-i18n-ph="common_tree_search" />
+            </div>
+            <div class="tree-selection-bar hidden" id="modelTreeSelectionBar">
+              <span class="tree-selection-count" id="modelTreeSelectionCount"></span>
+              <button type="button" class="btn btn-sm btn-primary" id="modelTreeReindexBtn"></button>
+              <button type="button" class="btn btn-sm btn-ghost" id="modelTreeClearSelBtn" data-i18n="common_tree_clear_sel"></button>
             </div>
             <div id="modelTreeContainer">
               <div class="empty-state" data-i18n="common_tree_empty"></div>
@@ -734,7 +744,8 @@
         <button type="button" class="btn btn-sm btn-ghost" id="detailCloseTopBtn">×</button>
       </div>
       <div id="detailBody"></div>
-      <div class="modal-actions" style="margin-top:16px;">
+      <div class="modal-actions" style="margin-top:16px; flex-wrap:wrap;">
+        <button class="btn" id="detailReindexBtn" data-i18n="detail_reindex"></button>
         <button class="btn" id="detailRevealBtn" data-i18n="detail_reveal"></button>
         <button class="btn btn-primary" id="detailCloseBtn" data-i18n="detail_close"></button>
       </div>

@@ -1225,6 +1225,39 @@ def _detect_rebuild_reason(
     return "fingerprint changed"
 
 
+def _normalize_target_rel_paths(target_rel_paths: Any) -> set[str] | None:
+    """Normalize an iterable of target relative paths to POSIX keys, or None when unset."""
+    if target_rel_paths is None:
+        return None
+    normalized: set[str] = set()
+    for raw in target_rel_paths:
+        cleaned = str(raw or "").strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.strip("/")
+        if cleaned:
+            normalized.add(cleaned)
+    return normalized
+
+
+def _resolve_target_matches(
+    available_rels: set[str],
+    target_set: set[str],
+) -> tuple[set[str], list[str]]:
+    """Match requested target rel_paths against disk paths (exact POSIX, then case-insensitive)."""
+    lower_to_actual = {p.lower(): p for p in available_rels}
+    matched: set[str] = set()
+    missing: list[str] = []
+    for target in sorted(target_set):
+        if target in available_rels:
+            matched.add(target)
+        elif target.lower() in lower_to_actual:
+            matched.add(lower_to_actual[target.lower()])
+        else:
+            missing.append(target)
+    return matched, missing
+
+
 def build_model_catalog(
     model_dir: str | Path,
     catalog_path: str | Path = WORKSPACE_DIR / "model_catalog.json",
@@ -1236,6 +1269,7 @@ def build_model_catalog(
     use_llm: bool = True,
     verify_hashes: bool = False,
     refresh_civitai: bool = False,
+    target_rel_paths: Any = None,
     stop_event: Any = None,
     progress_cb: Any = None,
     llm_timeout: float = LLM_TIMEOUT_SECONDS,
@@ -1346,6 +1380,12 @@ def build_model_catalog(
         state_file.resolve(),
     }
 
+    target_set = _normalize_target_rel_paths(target_rel_paths)
+    targeted_mode = target_set is not None
+    if targeted_mode and not target_set:
+        print("[Warning] No valid target paths provided; skipping targeted rebuild.")
+        return old_catalog
+
     scanned_paths = sorted(
         {
             model_path
@@ -1353,9 +1393,21 @@ def build_model_catalog(
             for model_path in root.rglob(f"*{ext}")
         }
     )
+    path_by_rel: dict[str, Path] = {
+        model_path.relative_to(root).as_posix(): model_path
+        for model_path in scanned_paths
+    }
+    scanned_rel_set = set(path_by_rel.keys())
+    matched_targets: set[str] = set()
+    if targeted_mode and target_set is not None:
+        matched_targets, missing_targets = _resolve_target_matches(scanned_rel_set, target_set)
+        for missing_rel in missing_targets:
+            print(f"[Warning] Target file not found on disk, skipping: {missing_rel}")
+        print(f"[Targeted Rebuild] {len(matched_targets)} model(s) selected for forced re-indexing.")
+
     scanned_files: list[tuple[Path, str, os.stat_result, str, dict[str, str], str]] = []
-    for model_path in scanned_paths:
-        rel_path = model_path.relative_to(root).as_posix()
+    for rel_path in sorted(matched_targets if targeted_mode else path_by_rel.keys()):
+        model_path = path_by_rel[rel_path]
         stat = model_path.stat()
         source_fp, part_hashes, edge_sha = _build_entry_fingerprint_from_config(
             model_path=model_path,
@@ -1385,28 +1437,40 @@ def build_model_catalog(
         if save_ops > 0 and save_ops % 3 == 0:
             save_catalog_files({**pending_old, **new_catalog})
 
-    # Pass 1: Fast skip when source_fingerprint matches (unless force / verify_hashes / refresh_civitai).
-    for model_path, rel_path, stat, source_fp, part_hashes, edge_sha in scanned_files:
-        cached = old_catalog.get(rel_path) if old_catalog_valid else None
-        if (
-            not force
-            and not verify_hashes
-            and not (refresh_civitai and isinstance(cached, dict) and not cached.get("civitai"))
-            and _is_valid_catalog_entry(cached)
-            and cached.get("lang", "zh") == target_lang
-            and cached.get("source_fingerprint") == source_fp
-        ):
-            new_catalog[rel_path] = cached
-            new_part_hashes[rel_path] = part_hashes
-            claimed_old_keys.add(rel_path)
-            pending_old.pop(rel_path, None)
+    if targeted_mode:
+        # Preserve every non-targeted cached entry untouched; force rebuild only matched targets.
+        for old_k, old_v in old_catalog.items():
+            if old_k in matched_targets:
+                continue
+            new_catalog[old_k] = old_v
+            if isinstance(old_part_hashes.get(old_k), dict):
+                new_part_hashes[old_k] = old_part_hashes[old_k]
+            claimed_old_keys.add(old_k)
+            pending_old.pop(old_k, None)
             skipped_count += 1
-            continue
+        to_process.extend(scanned_files)
+    else:
+        # Pass 1: Fast skip when source_fingerprint matches (unless force / verify_hashes / refresh_civitai).
+        for model_path, rel_path, stat, source_fp, part_hashes, edge_sha in scanned_files:
+            cached = old_catalog.get(rel_path) if old_catalog_valid else None
+            if (
+                not force
+                and not verify_hashes
+                and not (refresh_civitai and isinstance(cached, dict) and not cached.get("civitai"))
+                and _is_valid_catalog_entry(cached)
+                and cached.get("lang", "zh") == target_lang
+                and cached.get("source_fingerprint") == source_fp
+            ):
+                new_catalog[rel_path] = cached
+                new_part_hashes[rel_path] = part_hashes
+                claimed_old_keys.add(rel_path)
+                pending_old.pop(rel_path, None)
+                skipped_count += 1
+                continue
 
-        to_process.append((model_path, rel_path, stat, source_fp, part_hashes, edge_sha))
+            to_process.append((model_path, rel_path, stat, source_fp, part_hashes, edge_sha))
 
-    scanned_rel_set = {rel_path for _, rel_path, _, _, _, _ in scanned_files}
-    unclaimed_old: dict[str, dict[str, Any]] = {
+    unclaimed_old: dict[str, dict[str, Any]] = {} if targeted_mode else {
         old_k: old_v
         for old_k, old_v in old_catalog.items()
         if old_k not in claimed_old_keys
@@ -1431,7 +1495,7 @@ def build_model_catalog(
         print(f"[Hashing SHA-256] {rel_path}")
         sha256 = compute_sha256(model_path)
 
-        if not force and is_new_path:
+        if not force and not targeted_mode and is_new_path:
             matched_old_key = _find_moved_entry_key(
                 unclaimed_old=unclaimed_old,
                 sha256=sha256,
@@ -1553,6 +1617,7 @@ def build_model_catalog(
         # preserve the existing card and refresh fingerprint/mtime without redundant LLM calls.
         if (
             not force
+            and not targeted_mode
             and _is_valid_catalog_entry(old_entry)
             and old_entry.get("lang", "zh") == target_lang
             and old_sha256 == sha256
@@ -1576,7 +1641,7 @@ def build_model_catalog(
             print(f"[Verified Unchanged] {rel_path} (SHA-256 & semantic_hash match)")
             continue
 
-        reason = _detect_rebuild_reason(
+        reason = "targeted" if targeted_mode else _detect_rebuild_reason(
             force=force,
             verify_hashes=verify_hashes,
             rel_path=rel_path,
@@ -1641,7 +1706,7 @@ def build_model_catalog(
         )
         return partial_catalog
 
-    removed_keys = [
+    removed_keys = [] if targeted_mode else [
         old_k
         for old_k in old_catalog
         if old_k not in scanned_rel_set and old_k not in moved_old_keys

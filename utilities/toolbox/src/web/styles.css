@@ -1071,6 +1071,34 @@ tbody tr:hover td {
   flex-wrap: wrap;
 }
 
+.tree-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  border-radius: var(--radius-sm);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.tree-selection-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-2);
+  margin-right: 4px;
+}
+
+.tree-chk {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .tree-meta {
   font-size: 12px;
   color: var(--text-muted);

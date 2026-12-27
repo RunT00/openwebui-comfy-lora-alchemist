@@ -109,6 +109,13 @@ def main() -> None:
         action="store_true",
         help="Re-query Civitai by SHA-256 for entries missing Civitai metadata",
     )
+    p_index.add_argument(
+        "--only",
+        action="append",
+        default=None,
+        metavar="REL_PATH",
+        help="Force rebuild only the specified relative file path(s); can be repeated",
+    )
 
     # Subcommand 2: organize.
     p_org = subparsers.add_parser(
@@ -171,6 +178,7 @@ def main() -> None:
             use_llm=not args.no_llm,
             verify_hashes=args.verify_hashes,
             refresh_civitai=args.refresh_civitai,
+            target_rel_paths=args.only,
         )
         report_indexing_result(args.dir, args.catalog)
     elif args.command == "organize":

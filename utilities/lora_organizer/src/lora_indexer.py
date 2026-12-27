@@ -1624,6 +1624,39 @@ def _detect_rebuild_reason(
     return "fingerprint changed"
 
 
+def _normalize_target_rel_paths(target_rel_paths: Any) -> set[str] | None:
+    """Normalize an iterable of target relative paths to POSIX keys, or None when unset."""
+    if target_rel_paths is None:
+        return None
+    normalized: set[str] = set()
+    for raw in target_rel_paths:
+        cleaned = str(raw or "").strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.strip("/")
+        if cleaned:
+            normalized.add(cleaned)
+    return normalized
+
+
+def _resolve_target_matches(
+    available_rels: set[str],
+    target_set: set[str],
+) -> tuple[set[str], list[str]]:
+    """Match requested target rel_paths against disk paths (exact POSIX, then case-insensitive)."""
+    lower_to_actual = {p.lower(): p for p in available_rels}
+    matched: set[str] = set()
+    missing: list[str] = []
+    for target in sorted(target_set):
+        if target in available_rels:
+            matched.add(target)
+        elif target.lower() in lower_to_actual:
+            matched.add(lower_to_actual[target.lower()])
+        else:
+            missing.append(target)
+    return matched, missing
+
+
 def build_pairing_catalog(
     lora_dir: str | Path,
     catalog_path: str | Path = WORKSPACE_DIR / "pairing_catalog.json",
@@ -1634,6 +1667,7 @@ def build_pairing_catalog(
     api_delay: float = 0.35,
     force: bool = False,
     reclassify_other: bool = False,
+    target_rel_paths: Any = None,
     stop_event: Any = None,
     progress_cb: Any = None,
     llm_timeout: float = LLM_TIMEOUT_SECONDS,
@@ -1738,6 +1772,12 @@ def build_pairing_catalog(
         categories_mirror_file.resolve(),
     }
 
+    target_set = _normalize_target_rel_paths(target_rel_paths)
+    targeted_mode = target_set is not None
+    if targeted_mode and not target_set:
+        print("[Warning] No valid target paths provided; skipping targeted rebuild.")
+        return old_catalog
+
     scanned_paths = sorted(
         {
             sf_path
@@ -1745,9 +1785,21 @@ def build_pairing_catalog(
             for sf_path in root.rglob(f"*{ext}")
         }
     )
+    path_by_rel: dict[str, Path] = {
+        sf_path.relative_to(root).as_posix(): sf_path
+        for sf_path in scanned_paths
+    }
+    scanned_rel_set = set(path_by_rel.keys())
+    matched_targets: set[str] = set()
+    if targeted_mode and target_set is not None:
+        matched_targets, missing_targets = _resolve_target_matches(scanned_rel_set, target_set)
+        for missing_rel in missing_targets:
+            print(f"[Warning] Target file not found on disk, skipping: {missing_rel}")
+        print(f"[Targeted Rebuild] {len(matched_targets)} file(s) selected for forced re-indexing.")
+
     scanned_files: list[tuple[Path, str, os.stat_result, str, dict[str, str]]] = []
-    for sf_path in scanned_paths:
-        rel_path = sf_path.relative_to(root).as_posix()
+    for rel_path in sorted(matched_targets if targeted_mode else path_by_rel.keys()):
+        sf_path = path_by_rel[rel_path]
         stat = sf_path.stat()
         source_fp, part_hashes = _compute_source_fingerprint(
             sf_path=sf_path,
@@ -1779,31 +1831,43 @@ def build_pairing_catalog(
         if save_ops > 0 and save_ops % 5 == 0:
             save_catalog_files({**pending_old, **new_catalog})
 
-    # Pass 1: Skip unchanged files whose source_fingerprint matches (unless targeted by --reclassify-other).
-    for sf_path, rel_path, stat, source_fp, part_hashes in scanned_files:
-        cached = old_catalog.get(rel_path) if old_catalog_valid else None
-        reclassify_hit = reclassify_other and _needs_reclassify_other(
-            cached, categories_map, fallback_category
-        )
-        if (
-            not force
-            and not reclassify_hit
-            and _is_valid_catalog_entry(cached)
-            and cached.get("lang", "zh") == target_lang
-            and cached.get("source_fingerprint") == source_fp
-        ):
-            new_catalog[rel_path] = cached
-            new_part_hashes[rel_path] = part_hashes
-            claimed_old_keys.add(rel_path)
-            pending_old.pop(rel_path, None)
+    if targeted_mode:
+        # Preserve every non-targeted cached entry untouched; force rebuild only matched targets.
+        for old_k, old_v in old_catalog.items():
+            if old_k in matched_targets:
+                continue
+            new_catalog[old_k] = old_v
+            if isinstance(old_part_hashes.get(old_k), dict):
+                new_part_hashes[old_k] = old_part_hashes[old_k]
+            claimed_old_keys.add(old_k)
+            pending_old.pop(old_k, None)
             skipped_count += 1
-            continue
+        to_process.extend(scanned_files)
+    else:
+        # Pass 1: Skip unchanged files whose source_fingerprint matches (unless targeted by --reclassify-other).
+        for sf_path, rel_path, stat, source_fp, part_hashes in scanned_files:
+            cached = old_catalog.get(rel_path) if old_catalog_valid else None
+            reclassify_hit = reclassify_other and _needs_reclassify_other(
+                cached, categories_map, fallback_category
+            )
+            if (
+                not force
+                and not reclassify_hit
+                and _is_valid_catalog_entry(cached)
+                and cached.get("lang", "zh") == target_lang
+                and cached.get("source_fingerprint") == source_fp
+            ):
+                new_catalog[rel_path] = cached
+                new_part_hashes[rel_path] = part_hashes
+                claimed_old_keys.add(rel_path)
+                pending_old.pop(rel_path, None)
+                skipped_count += 1
+                continue
 
-        to_process.append((sf_path, rel_path, stat, source_fp, part_hashes))
+            to_process.append((sf_path, rel_path, stat, source_fp, part_hashes))
 
     # Build unclaimed old entries pool (only entries absent from disk, same lang, valid card).
-    scanned_rel_set = {rel_path for _, rel_path, _, _, _ in scanned_files}
-    unclaimed_old: dict[str, dict[str, Any]] = {
+    unclaimed_old: dict[str, dict[str, Any]] = {} if targeted_mode else {
         old_k: old_v
         for old_k, old_v in old_catalog.items()
         if old_k not in claimed_old_keys
@@ -1828,7 +1892,7 @@ def build_pairing_catalog(
         sha256: str | None = None
         is_new_path = rel_path not in old_catalog
 
-        if not force and is_new_path:
+        if not force and not targeted_mode and is_new_path:
             sha256 = compute_sha256(sf_path)
             matched_old_key = _find_moved_entry_key(
                 unclaimed_old=unclaimed_old,
@@ -1897,7 +1961,7 @@ def build_pairing_catalog(
                     maybe_checkpoint()
                     continue
 
-        reason = _detect_rebuild_reason(
+        reason = "targeted" if targeted_mode else _detect_rebuild_reason(
             force=force,
             reclassify_other=reclassify_other,
             rel_path=rel_path,
@@ -1985,7 +2049,7 @@ def build_pairing_catalog(
         )
         return partial_catalog
 
-    removed_keys = [
+    removed_keys = [] if targeted_mode else [
         old_k for old_k in old_catalog
         if old_k not in scanned_rel_set and old_k not in moved_old_keys
     ]

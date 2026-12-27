@@ -22,6 +22,7 @@
     rollbackView: { lora: "tree", model: "tree" },
     trees: { lora: null, model: null },
     treeDistFilter: { lora: "", model: "" },
+    treeSelected: { lora: new Set(), model: new Set() },
     tasks: {
       lora: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
       model: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
@@ -53,6 +54,8 @@
     keyVisible: false,
     settingsDirty: false,
     detailAbsPath: "",
+    detailKind: "",
+    detailRelPath: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -582,7 +585,82 @@
     return n;
   }
 
+  function collectTreeFilePaths(nodes) {
+    const out = [];
+    for (const n of nodes || []) {
+      if (n.type === "dir") out.push(...collectTreeFilePaths(n.children || []));
+      else if (n.rel_path) out.push(n.rel_path);
+    }
+    return out;
+  }
+
+  function updateTreeSelectionBar(kind) {
+    const bar = $(kind === "lora" ? "loraTreeSelectionBar" : "modelTreeSelectionBar");
+    const cnt = $(kind === "lora" ? "loraTreeSelectionCount" : "modelTreeSelectionCount");
+    const btn = $(kind === "lora" ? "loraTreeReindexBtn" : "modelTreeReindexBtn");
+    if (!bar || !cnt || !btn) return;
+    const n = state.treeSelected[kind].size;
+    bar.classList.toggle("hidden", n === 0);
+    if (n > 0) {
+      cnt.textContent = t("common_tree_selected", { n });
+      btn.textContent = t("common_tree_reindex_selected", { n });
+      btn.disabled = Boolean(state.tasks[kind].running);
+    }
+  }
+
+  function syncTreeCheckboxes(kind) {
+    const box = $(kind === "lora" ? "loraTreeContainer" : "modelTreeContainer");
+    if (!box) return;
+    const sel = state.treeSelected[kind];
+    box.querySelectorAll("[data-tree-file-chk]").forEach((chk) => {
+      chk.checked = sel.has(chk.dataset.treeFileChk);
+    });
+    box.querySelectorAll(".tree-dir").forEach((dirEl) => {
+      const dirChk = dirEl.querySelector(":scope > .tree-dir-row [data-tree-dir-chk]");
+      if (!dirChk) return;
+      const fileChks = Array.from(dirEl.querySelectorAll(".tree-children [data-tree-file-chk]"));
+      if (!fileChks.length) {
+        dirChk.checked = false;
+        dirChk.indeterminate = false;
+        dirChk.disabled = true;
+        return;
+      }
+      dirChk.disabled = false;
+      const checkedCount = fileChks.filter((c) => c.checked).length;
+      dirChk.checked = checkedCount === fileChks.length;
+      dirChk.indeterminate = checkedCount > 0 && checkedCount < fileChks.length;
+    });
+    updateTreeSelectionBar(kind);
+  }
+
+  async function triggerTargetedReindex(kind, relPaths) {
+    const paths = Array.from(new Set((relPaths || []).filter(Boolean)));
+    if (!paths.length) return;
+    if (state.tasks[kind].running) {
+      toast(t("common_running"), "warn");
+      return;
+    }
+    const isLora = kind === "lora";
+    const res = isLora
+      ? await api().run_lora_index({
+          lang: state.lang,
+          target_paths: paths,
+        })
+      : await api().run_model_index({
+          lang: state.lang,
+          use_llm: $("modelUseLlmChk").checked,
+          refresh_civitai: $("modelRefreshCivChk").checked,
+          target_paths: paths,
+        });
+    if (!res || !res.ok) return toast((res && res.error) || "Failed to start re-index", "err");
+    state.treeSelected[kind].clear();
+    syncTreeCheckboxes(kind);
+    toast(t("toast_task_started", { action: t("common_tree_reindex_selected", { n: paths.length }) }), "info");
+    startTaskPolling(kind, res.task_id, "reindex");
+  }
+
   function renderTreeNodesHtml(nodes, kind, forceOpenAll) {
+    const sel = state.treeSelected[kind];
     return nodes.map((n) => {
       if (n.type === "dir") {
         const isOpen = forceOpenAll || n._forceOpen;
@@ -590,6 +668,7 @@
         return `<li class="tree-dir ${isOpen ? "open" : ""}">
           <div class="tree-row tree-dir-row">
             <span class="tree-caret">▶</span>
+            <input type="checkbox" class="tree-chk" data-tree-dir-chk="1" />
             <span class="tree-icon">📁</span>
             <span class="tree-name">${esc(n.name)}</span>
             <span class="badge badge-muted">${esc(n._matched_count ?? n.file_count ?? 0)}</span>
@@ -609,9 +688,11 @@
       const scBadge = n.sidecars
         ? `<span class="badge badge-muted" title="${esc(scTip)}">${esc(t("common_tree_sidecars_badge", { n: n.sidecars }))}</span>`
         : "";
+      const checkedAttr = sel.has(n.rel_path) ? " checked" : "";
       return `<li class="tree-node">
         <div class="tree-row tree-file-row" data-tree-file="${esc(n.rel_path)}" title="${esc(t("common_tree_click_detail"))}">
           <span style="width:14px; flex-shrink:0;"></span>
+          <input type="checkbox" class="tree-chk" data-tree-file-chk="${esc(n.rel_path)}"${checkedAttr} />
           <span class="tree-icon">🧩</span>
           <span class="tree-name">${esc(n.name)}</span>
           ${bmBadge}${catBadge}${nsfwBadge}${idxBadge}${scBadge}
@@ -631,6 +712,7 @@
       meta.textContent = "";
       setStatusTone(meta, null);
       box.innerHTML = `<div class="empty-state">${esc(t("common_tree_empty"))}</div>`;
+      updateTreeSelectionBar(kind);
       return;
     }
     const s = data.stats || {};
@@ -667,6 +749,7 @@
           renderTree(kind);
         };
       }
+      updateTreeSelectionBar(kind);
       return;
     }
     box.innerHTML = `<div class="tree-wrap">
@@ -685,9 +768,34 @@
     box.querySelectorAll(".tree-dir-row").forEach((row) => {
       row.onclick = () => row.parentElement.classList.toggle("open");
     });
+    box.querySelectorAll("[data-tree-dir-chk]").forEach((chk) => {
+      chk.onclick = (e) => e.stopPropagation();
+      chk.onchange = () => {
+        const dirEl = chk.closest(".tree-dir");
+        if (!dirEl) return;
+        const sel = state.treeSelected[kind];
+        dirEl.querySelectorAll(".tree-children [data-tree-file-chk]").forEach((fchk) => {
+          const rp = fchk.dataset.treeFileChk;
+          if (chk.checked) sel.add(rp);
+          else sel.delete(rp);
+        });
+        syncTreeCheckboxes(kind);
+      };
+    });
+    box.querySelectorAll("[data-tree-file-chk]").forEach((chk) => {
+      chk.onclick = (e) => e.stopPropagation();
+      chk.onchange = () => {
+        const sel = state.treeSelected[kind];
+        const rp = chk.dataset.treeFileChk;
+        if (chk.checked) sel.add(rp);
+        else sel.delete(rp);
+        syncTreeCheckboxes(kind);
+      };
+    });
     box.querySelectorAll("[data-tree-file]").forEach((row) => {
       row.onclick = () => openEntryDetail(kind, row.dataset.treeFile);
     });
+    syncTreeCheckboxes(kind);
   }
 
   async function openEntryDetail(kind, relPath) {
@@ -697,6 +805,10 @@
       return;
     }
     state.detailAbsPath = res.abs_path || "";
+    state.detailKind = kind;
+    state.detailRelPath = res.rel_path || relPath;
+    const reindexBtn = $("detailReindexBtn");
+    if (reindexBtn) reindexBtn.disabled = Boolean(state.tasks[kind] && state.tasks[kind].running);
     $("detailKindLabel").textContent = kind === "lora" ? t("detail_title_lora") : t("detail_title_model");
     $("detailFilename").textContent = res.name || relPath;
 
@@ -1004,6 +1116,10 @@
       return;
     }
     state.trees[kind] = res;
+    const validRels = new Set(collectTreeFilePaths(res.children || []));
+    for (const rp of Array.from(state.treeSelected[kind])) {
+      if (!validRels.has(rp)) state.treeSelected[kind].delete(rp);
+    }
     renderTree(kind);
     if (showToast) toast(t("toast_tree_refreshed"), "ok");
   }
@@ -1055,6 +1171,10 @@
       ? ["loraIndexBtn", "loraPreviewBtn", "loraOrganizeBtn", "loraUndoBtn"]
       : ["modelIndexBtn", "modelVerifyBtn", "modelPreviewBtn", "modelOrganizeBtn", "modelUndoBtn"];
     actionIds.forEach((id) => { $(id).disabled = running; });
+    const treeReindexBtn = $(isLora ? "loraTreeReindexBtn" : "modelTreeReindexBtn");
+    if (treeReindexBtn) treeReindexBtn.disabled = running;
+    const detailReindexBtn = $("detailReindexBtn");
+    if (detailReindexBtn && state.detailKind === tool) detailReindexBtn.disabled = running;
     stopBtn.classList.toggle("hidden", !running);
     stopBtn.disabled = stopping;
     stopBtn.textContent = stopping ? t("common_stopping") : t("common_stop");
@@ -2470,6 +2590,16 @@
     $("loraTreeExpandBtn").onclick = () => setAllTreeDirs("lora", true);
     $("loraTreeCollapseBtn").onclick = () => setAllTreeDirs("lora", false);
     $("loraTreeSearchInput").oninput = () => renderTree("lora");
+    $("loraTreeReindexBtn").onclick = () => triggerTargetedReindex("lora", Array.from(state.treeSelected.lora));
+    $("loraTreeClearSelBtn").onclick = () => {
+      state.treeSelected.lora.clear();
+      syncTreeCheckboxes("lora");
+    };
+    $("modelTreeReindexBtn").onclick = () => triggerTargetedReindex("model", Array.from(state.treeSelected.model));
+    $("modelTreeClearSelBtn").onclick = () => {
+      state.treeSelected.model.clear();
+      syncTreeCheckboxes("model");
+    };
     const bindRollbackUI = (kind) => {
       const isLora = kind === "lora";
       const card = $(isLora ? "loraRollbackCard" : "modelRollbackCard");
@@ -2817,6 +2947,13 @@
     $("detailCloseTopBtn").onclick = closeDetailModal;
     $("detailModal").onclick = (e) => {
       if (e.target === $("detailModal")) closeDetailModal();
+    };
+    $("detailReindexBtn").onclick = async () => {
+      if (!state.detailKind || !state.detailRelPath) return;
+      const kind = state.detailKind;
+      const rp = state.detailRelPath;
+      closeDetailModal();
+      await triggerTargetedReindex(kind, [rp]);
     };
     $("detailRevealBtn").onclick = async () => {
       if (!state.detailAbsPath) return;

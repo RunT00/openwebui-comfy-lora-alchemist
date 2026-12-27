@@ -1135,10 +1135,34 @@ class ToolboxAPI:
             return default
         return max(10.0, val)
 
+    @staticmethod
+    def _clean_target_paths(opts: Dict[str, Any]) -> Tuple[List[str] | None, str]:
+        if "target_paths" not in opts or opts["target_paths"] is None:
+            return None, ""
+        raw = opts["target_paths"]
+        if not isinstance(raw, list):
+            return None, "target_paths must be a list of relative file paths."
+        cleaned: List[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            rel = str(item or "").strip().replace("\\", "/")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel = rel.strip("/")
+            if rel and rel not in seen:
+                seen.add(rel)
+                cleaned.append(rel)
+        if not cleaned:
+            return None, "No target files selected."
+        return cleaned, ""
+
     def run_lora_index(self, options: Dict[str, Any] | None = None) -> Dict[str, Any]:
         import lora_indexer
 
         opts = options or {}
+        target_paths, target_err = self._clean_target_paths(opts)
+        if target_err:
+            return {"ok": False, "error": target_err}
         cfg = self._load_config_raw()
         lora_dir = cfg.get("LORA_DIR", "")
         if not lora_dir or not Path(lora_dir).is_dir():
@@ -1147,8 +1171,8 @@ class ToolboxAPI:
         llm_model = cfg.get("LLM_MODEL") or "qwen4"
         llm_timeout = self._resolve_llm_timeout_sec(cfg)
         lang = str(opts.get("lang") or self._load_prefs_raw().get("ui_lang") or "zh")
-        force = bool(opts.get("force", False))
-        reclassify_other = bool(opts.get("reclassify_other", False))
+        force = False if target_paths is not None else bool(opts.get("force", False))
+        reclassify_other = False if target_paths is not None else bool(opts.get("reclassify_other", False))
 
         def _job(stop_event: threading.Event, progress_cb: Any) -> Dict[str, Any]:
             self._sync_env_civitai_key()
@@ -1161,6 +1185,7 @@ class ToolboxAPI:
                 lang=lang,
                 force=force,
                 reclassify_other=reclassify_other,
+                target_rel_paths=target_paths,
                 stop_event=stop_event,
                 progress_cb=progress_cb,
                 llm_timeout=llm_timeout,
@@ -1492,6 +1517,9 @@ class ToolboxAPI:
         import model_indexer
 
         opts = options or {}
+        target_paths, target_err = self._clean_target_paths(opts)
+        if target_err:
+            return {"ok": False, "error": target_err}
         cfg = self._load_config_raw()
         model_dir = cfg.get("MODEL_DIR", "")
         if not model_dir or not Path(model_dir).is_dir():
@@ -1501,8 +1529,8 @@ class ToolboxAPI:
         llm_timeout = self._resolve_llm_timeout_sec(cfg)
         lang = str(opts.get("lang") or self._load_prefs_raw().get("ui_lang") or "zh")
         use_llm = bool(opts.get("use_llm", True)) and bool(cfg.get("LLM_URL", ""))
-        force = bool(opts.get("force", False))
-        verify_hashes = bool(opts.get("verify_hashes", False))
+        force = False if target_paths is not None else bool(opts.get("force", False))
+        verify_hashes = False if target_paths is not None else bool(opts.get("verify_hashes", False))
         refresh_civitai = bool(opts.get("refresh_civitai", False))
 
         def _job(stop_event: threading.Event, progress_cb: Any) -> Dict[str, Any]:
@@ -1517,6 +1545,7 @@ class ToolboxAPI:
                 use_llm=use_llm,
                 verify_hashes=verify_hashes,
                 refresh_civitai=refresh_civitai,
+                target_rel_paths=target_paths,
                 stop_event=stop_event,
                 progress_cb=progress_cb,
                 llm_timeout=llm_timeout,
