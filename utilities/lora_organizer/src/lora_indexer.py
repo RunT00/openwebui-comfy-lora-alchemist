@@ -830,6 +830,36 @@ def _split_trigger_text(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def _clean_trigger_words(raw: Any, max_items: int | None = None) -> list[str]:
+    """Clean, drop placeholders, deduplicate (case-insensitive), and optionally cap trigger words."""
+    if not isinstance(raw, list):
+        return []
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        cleaned = str(item).strip()
+        low = cleaned.lower()
+        if not cleaned or low in _PLACEHOLDER_TRIGGERS or low in seen:
+            continue
+        seen.add(low)
+        deduped.append(cleaned)
+        if max_items is not None and len(deduped) >= max_items:
+            break
+    return deduped
+
+
+def _resolve_card_trigger_words(
+    raw_trained_words: Any,
+    llm_trigger_words: Any,
+    max_items: int = 8,
+) -> list[str]:
+    """Preserve explicit metadata trained_words verbatim when present; fall back to LLM output otherwise."""
+    explicit = _clean_trigger_words(raw_trained_words, max_items=max_items)
+    if explicit:
+        return explicit
+    return _clean_trigger_words(llm_trigger_words, max_items=max_items)
+
+
 def _extract_header_trigger_words(meta: dict[str, Any]) -> list[str]:
     """Extract explicit trigger words from safetensors header metadata."""
     candidates: list[str] = []
@@ -853,16 +883,7 @@ def _extract_header_trigger_words(meta: dict[str, Any]) -> list[str]:
             if m:
                 candidates.extend(_split_trigger_text(m.group(1)))
 
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for word in candidates:
-        cleaned = word.strip()
-        low = cleaned.lower()
-        if not cleaned or low in _PLACEHOLDER_TRIGGERS or low in seen:
-            continue
-        seen.add(low)
-        deduped.append(cleaned)
-    return deduped
+    return _clean_trigger_words(candidates)
 
 
 def _extract_header_weights(meta: dict[str, Any]) -> tuple[str, str]:
@@ -1001,7 +1022,7 @@ def _build_distill_system_prompt(
             '- "category": One of the exact category keys above matching primary_function\n'
             '- "is_nsfw": Boolean (true/false), true if adult/NSFW content, otherwise false\n'
             f'- "base_model": Standardized base model name (e.g., {", ".join(BASE_MODEL_EXAMPLES)}; map ZIB to ZImageBase and ZIT to ZImageTurbo)\n'
-            '- "trigger_words": List of core trigger words (max 8 items, or empty list [])\n'
+            '- "trigger_words": List of explicit trigger words ONLY (max 8 items, or empty list []). If trained_words is non-empty, copy it verbatim without adding, removing, or rewriting items. If trained_words is empty, only extract explicitly named trigger/activation words from notes/description—do NOT invent or extract ordinary descriptive tags, poses, camera angles, or garment states; otherwise return []\n'
             '- "recommended_weight": Single default numeric strength string (e.g., "0.8"). Never put a range here; for sliders, pick a safe non-zero default point\n'
             '- "weight_range": Optional safe strength range string (e.g., "-2.0 to 2.0" or "0.5 to 1.0") ONLY if metadata explicitly states a range or it is clearly a slider LoRA; otherwise ""\n'
             '- "summary": Concise English summary (under 25 words) describing visual effects and use cases (for sliders, briefly note positive/negative direction)'
@@ -1022,7 +1043,7 @@ def _build_distill_system_prompt(
         '- "category": One of the exact category keys above matching primary_function\n'
         '- "is_nsfw": Boolean (true/false); true for adult or explicit content, otherwise false\n'
         f'- "base_model": Standardized base model name; prefer values in folder_hint and raw_meta, mapping ZIB to ZImageBase and ZIT to ZImageTurbo (for example {", ".join(BASE_MODEL_EXAMPLES)})\n'
-        '- "trigger_words": List of up to 8 core trigger words, or an empty list\n'
+        '- "trigger_words": List of explicit trigger words ONLY (max 8 items, or empty list []). If trained_words is non-empty, copy it verbatim without adding, removing, or rewriting items. If trained_words is empty, only extract explicitly named trigger/activation words from notes/description—do NOT invent or extract ordinary descriptive tags, poses, camera angles, or garment states; otherwise return []\n'
         '- "recommended_weight": Single default numeric strength as a string (for example "0.8"). Never put a range here; for sliders, pick a safe non-zero default point\n'
         '- "weight_range": Optional safe strength range string (for example "-2.0 to 2.0" or "0.5 to 1.0") ONLY when metadata explicitly states a range or it is clearly a slider LoRA; otherwise ""\n'
         '- "summary": A concise description of visual effects and use cases, under 40 Chinese characters or 25 English words (for sliders, briefly note positive/negative direction)'
@@ -1245,9 +1266,11 @@ def distill_with_local_llm(
                 )
             ).strip()
 
-    trigger_words = card.get("trigger_words")
-    if not isinstance(trigger_words, list):
-        trigger_words = raw_meta.get("trained_words", [])[:8]
+    trigger_words = _resolve_card_trigger_words(
+        raw_meta.get("trained_words"),
+        card.get("trigger_words"),
+        max_items=8,
+    )
 
     norm_base = normalize_base_model(
         llm_base=str(card.get("base_model") or ""),
@@ -1270,7 +1293,7 @@ def distill_with_local_llm(
         "category": category,
         "is_nsfw": is_nsfw,
         "base_model": norm_base,
-        "trigger_words": [str(w) for w in trigger_words if w][:8],
+        "trigger_words": trigger_words,
         "recommended_weight": recommended_weight,
         "summary": str(card.get("summary") or ""),
         "needs_manual_review": needs_manual_review,
