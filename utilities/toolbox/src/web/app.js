@@ -23,6 +23,7 @@
     trees: { lora: null, model: null },
     treeDistFilter: { lora: "", model: "" },
     treeSelected: { lora: new Set(), model: new Set() },
+    treeExpanded: { lora: new Set(), model: new Set() },
     tasks: {
       lora: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
       model: { id: null, cursor: 0, lines: [], timer: null, running: false, stopping: false, action: "" },
@@ -318,17 +319,17 @@
   // ------------------------------------------------------------------
   // Rollback Preview
   // ------------------------------------------------------------------
-  async function loadRollbackPreview(kind, showToast = false) {
+  async function loadRollbackPreview(kind) {
     const res = await api().preview_rollback(kind);
     if (!res || !res.ok) {
       state.rollback[kind] = null;
       renderRollbackPreview(kind);
       toast((res && res.error) || "Failed to load rollback preview", "warn");
-      return;
+      return false;
     }
     state.rollback[kind] = res;
     renderRollbackPreview(kind);
-    if (showToast) toast(t("toast_refreshed"), "ok");
+    return true;
   }
 
   function filterRollbackTreeNodes(nodes, filterStatus, q) {
@@ -594,6 +595,17 @@
     return out;
   }
 
+  function collectTreeDirPaths(nodes) {
+    const out = [];
+    for (const n of nodes || []) {
+      if (n.type === "dir") {
+        if (n.rel_path) out.push(n.rel_path);
+        out.push(...collectTreeDirPaths(n.children || []));
+      }
+    }
+    return out;
+  }
+
   function updateTreeSelectionBar(kind) {
     const bar = $(kind === "lora" ? "loraTreeSelectionBar" : "modelTreeSelectionBar");
     const cnt = $(kind === "lora" ? "loraTreeSelectionCount" : "modelTreeSelectionCount");
@@ -661,11 +673,12 @@
 
   function renderTreeNodesHtml(nodes, kind, forceOpenAll) {
     const sel = state.treeSelected[kind];
+    const expanded = state.treeExpanded[kind];
     return nodes.map((n) => {
       if (n.type === "dir") {
-        const isOpen = forceOpenAll || n._forceOpen;
+        const isOpen = forceOpenAll || n._forceOpen || expanded.has(n.rel_path);
         const inner = renderTreeNodesHtml(n.children || [], kind, forceOpenAll);
-        return `<li class="tree-dir ${isOpen ? "open" : ""}">
+        return `<li class="tree-dir ${isOpen ? "open" : ""}" data-tree-dir="${esc(n.rel_path)}">
           <div class="tree-row tree-dir-row">
             <span class="tree-caret">▶</span>
             <input type="checkbox" class="tree-chk" data-tree-dir-chk="1" />
@@ -766,7 +779,16 @@
       };
     }
     box.querySelectorAll(".tree-dir-row").forEach((row) => {
-      row.onclick = () => row.parentElement.classList.toggle("open");
+      row.onclick = () => {
+        const dirEl = row.parentElement;
+        const willOpen = dirEl.classList.toggle("open");
+        const relPath = dirEl.dataset.treeDir;
+        const isFiltered = Boolean(q || distFilter);
+        if (relPath && !isFiltered) {
+          if (willOpen) state.treeExpanded[kind].add(relPath);
+          else state.treeExpanded[kind].delete(relPath);
+        }
+      };
     });
     box.querySelectorAll("[data-tree-dir-chk]").forEach((chk) => {
       chk.onclick = (e) => e.stopPropagation();
@@ -1107,27 +1129,77 @@
     });
   }
 
-  async function loadTree(kind, showToast = false) {
+  async function loadTree(kind) {
     const res = await api().get_directory_tree(kind);
     if (!res.ok) {
       state.trees[kind] = null;
       renderTree(kind);
       toast(res.error || "Failed to load directory tree", "warn");
-      return;
+      return false;
     }
     state.trees[kind] = res;
     const validRels = new Set(collectTreeFilePaths(res.children || []));
     for (const rp of Array.from(state.treeSelected[kind])) {
       if (!validRels.has(rp)) state.treeSelected[kind].delete(rp);
     }
+    const validDirs = new Set(collectTreeDirPaths(res.children || []));
+    for (const dp of Array.from(state.treeExpanded[kind])) {
+      if (!validDirs.has(dp)) state.treeExpanded[kind].delete(dp);
+    }
     renderTree(kind);
-    if (showToast) toast(t("toast_tree_refreshed"), "ok");
+    return true;
+  }
+
+  async function refreshToolView(kind) {
+    const isLora = kind === "lora";
+    const btn = $(isLora ? "loraRefreshBtn" : "modelRefreshBtn");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const rollbackPanel = $(isLora ? "panel-lora-rollback" : "panel-model-rollback");
+      const shouldRefreshRollback = Boolean(
+        state.rollback[kind] || (rollbackPanel && rollbackPanel.classList.contains("active"))
+      );
+      const tasks = [
+        api().refresh_statuses(),
+        loadTree(kind),
+      ];
+      if (shouldRefreshRollback) {
+        tasks.push(loadRollbackPreview(kind));
+      }
+      const [statusRes, treeOk, rollbackOk = true] = await Promise.all(tasks);
+      if (statusRes && statusRes.ok) {
+        if (isLora) {
+          state.loraStatus = statusRes.lora_status;
+          renderLoraStatus();
+        } else {
+          state.modelStatus = statusRes.model_status;
+          renderModelStatus();
+        }
+        if (treeOk && rollbackOk) {
+          toast(t("toast_refreshed"), "ok");
+        }
+      } else {
+        toast((statusRes && statusRes.error) || "Refresh failed", "err");
+      }
+    } catch (err) {
+      toast(String(err || "Refresh failed"), "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function setAllTreeDirs(kind, open) {
     const box = $(kind === "lora" ? "loraTreeContainer" : "modelTreeContainer");
     if (!box) return;
-    box.querySelectorAll(".tree-dir").forEach((el) => el.classList.toggle("open", open));
+    const expanded = state.treeExpanded[kind];
+    box.querySelectorAll(".tree-dir").forEach((el) => {
+      el.classList.toggle("open", open);
+      const relPath = el.dataset.treeDir;
+      if (!relPath) return;
+      if (open) expanded.add(relPath);
+      else expanded.delete(relPath);
+    });
   }
 
   // ------------------------------------------------------------------
@@ -2511,16 +2583,7 @@
 
     // LoRA actions
     $("loraOpenDirBtn").onclick = () => openFolderWithToast(state.config.LORA_DIR || "");
-    $("loraRefreshBtn").onclick = async () => {
-      const res = await api().refresh_statuses();
-      if (res.ok) {
-        state.loraStatus = res.lora_status;
-        renderLoraStatus();
-        toast(t("toast_refreshed"), "ok");
-      } else {
-        toast(res.error || "Refresh failed", "err");
-      }
-    };
+    $("loraRefreshBtn").onclick = () => refreshToolView("lora");
     $("loraIndexBtn").onclick = async () => {
       const res = await api().run_lora_index({
         lang: state.lang,
@@ -2586,7 +2649,6 @@
       };
     });
     $("loraSearchInput").oninput = renderLoraPreview;
-    $("loraTreeRefreshBtn").onclick = () => loadTree("lora", true);
     $("loraTreeExpandBtn").onclick = () => setAllTreeDirs("lora", true);
     $("loraTreeCollapseBtn").onclick = () => setAllTreeDirs("lora", false);
     $("loraTreeSearchInput").oninput = () => renderTree("lora");
@@ -2630,7 +2692,6 @@
         };
       });
       $(isLora ? "loraRollbackSearchInput" : "modelRollbackSearchInput").oninput = () => renderRollbackPreview(kind);
-      $(isLora ? "loraRollbackRefreshBtn" : "modelRollbackRefreshBtn").onclick = () => loadRollbackPreview(kind, true);
       $(isLora ? "loraRollbackUndoBtn" : "modelRollbackUndoBtn").onclick = () => $(isLora ? "loraUndoBtn" : "modelUndoBtn").click();
     };
     const bindClickableCard = (id, handler) => {
@@ -2656,16 +2717,7 @@
 
     // Model actions
     $("modelOpenDirBtn").onclick = () => openFolderWithToast(state.config.MODEL_DIR || "");
-    $("modelRefreshBtn").onclick = async () => {
-      const res = await api().refresh_statuses();
-      if (res.ok) {
-        state.modelStatus = res.model_status;
-        renderModelStatus();
-        toast(t("toast_refreshed"), "ok");
-      } else {
-        toast(res.error || "Refresh failed", "err");
-      }
-    };
+    $("modelRefreshBtn").onclick = () => refreshToolView("model");
     $("modelIndexBtn").onclick = async () => {
       const res = await api().run_model_index({
         lang: state.lang,
@@ -2734,7 +2786,6 @@
       };
     });
     $("modelSearchInput").oninput = renderModelPreview;
-    $("modelTreeRefreshBtn").onclick = () => loadTree("model", true);
     $("modelTreeExpandBtn").onclick = () => setAllTreeDirs("model", true);
     $("modelTreeCollapseBtn").onclick = () => setAllTreeDirs("model", false);
     $("modelTreeSearchInput").oninput = () => renderTree("model");
@@ -3068,6 +3119,8 @@
         LLM_TIMEOUT_SEC: $("cfgLlmTimeout").value.trim(),
         CIVITAI_API_KEY: $("cfgCivitaiKey").value.trim(),
       };
+      const prevLoraDir = state.config.LORA_DIR || "";
+      const prevModelDir = state.config.MODEL_DIR || "";
       const res = await api().save_config(updates);
       if (res.ok) {
         state.config = res.config;
@@ -3075,6 +3128,8 @@
         state.modelStatus = res.model_status;
         state.trees.lora = null;
         state.trees.model = null;
+        if (prevLoraDir !== (state.config.LORA_DIR || "")) state.treeExpanded.lora.clear();
+        if (prevModelDir !== (state.config.MODEL_DIR || "")) state.treeExpanded.model.clear();
         refreshSettingsDirtyState();
         renderSidebarPills();
         renderLoraStatus();
@@ -3096,6 +3151,8 @@
       }
     };
     $("cfgImportBtn").onclick = async () => {
+      const prevLoraDir = state.config.LORA_DIR || "";
+      const prevModelDir = state.config.MODEL_DIR || "";
       const res = await api().import_config_bundle("");
       if (res && res.ok) {
         state.config = res.config || {};
@@ -3107,6 +3164,8 @@
         state.baseModels = res.base_models || state.baseModels;
         state.trees.lora = null;
         state.trees.model = null;
+        if (prevLoraDir !== (state.config.LORA_DIR || "")) state.treeExpanded.lora.clear();
+        if (prevModelDir !== (state.config.MODEL_DIR || "")) state.treeExpanded.model.clear();
         applyTheme();
         populateSettings();
         applyI18n();
