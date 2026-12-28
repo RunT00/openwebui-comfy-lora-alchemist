@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.12.0
+version: 2.12.1
 license: MIT
 """
 
@@ -656,7 +656,7 @@ class Tools:
         )
         SUGGESTED_LORA_COUNT: str = Field(
             default="",
-            description="Optional soft target for total active LoRAs (including ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE) when auto-selecting LoRAs, e.g. '3' or '2-4'. Exposed inside lora_selection_policy (ignored when LORA_SELECTION_MODE='explicit_only'). Leave blank for no count guidance.",
+            description="Optional soft target for total active LoRAs (including ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE) when auto-selecting LoRAs, e.g. '0' (prefer no extra LoRAs), '0-2', '3', or '2-4'. Exposed inside lora_selection_policy (ignored when LORA_SELECTION_MODE='explicit_only'). Leave blank (switch to Default in Open WebUI) or enter '-1' (any negative integer) for no count guidance.",
         )
         GENERATION_TIMEOUT_SEC: str = Field(
             default="1200",
@@ -4367,26 +4367,23 @@ class Tools:
 
     @staticmethod
     def _parse_suggested_lora_count(raw: str) -> Optional[str]:
-        """Parse `Valves.SUGGESTED_LORA_COUNT` ('3' or '2-4') into a normalized label, or None."""
+        """Parse `Valves.SUGGESTED_LORA_COUNT` ('0', '0-2', '3', '2-4'; blank/negative -> None)."""
         text = str(raw or "").strip()
         if not text:
             return None
+        if re.match(r"^-\d+$", text):
+            return None
         m_single = re.match(r"^(\d+)$", text)
         if m_single:
-            n = int(m_single.group(1))
-            if n >= 1:
-                return str(n)
-            logger.warning("Invalid SUGGESTED_LORA_COUNT %r (must be >= 1); ignoring.", raw)
-            return None
+            return str(int(m_single.group(1)))
         m_range = re.match(r"^(\d+)\s*(?:[-–—~]|to)\s*(\d+)$", text, re.IGNORECASE)
         if m_range:
             lo, hi = int(m_range.group(1)), int(m_range.group(2))
-            if lo >= 1 and hi >= 1:
-                if lo > hi:
-                    lo, hi = hi, lo
-                return str(lo) if lo == hi else f"{lo}-{hi}"
+            if lo > hi:
+                lo, hi = hi, lo
+            return str(lo) if lo == hi else f"{lo}-{hi}"
         logger.warning(
-            "Invalid SUGGESTED_LORA_COUNT %r (expected e.g. '3' or '2-4'); ignoring.", raw
+            "Invalid SUGGESTED_LORA_COUNT %r (expected e.g. '0', '0-2', '3', '2-4', or '-1'); ignoring.", raw
         )
         return None
 
@@ -4415,7 +4412,13 @@ class Tools:
                 "For verbatim/passthrough prompts (verbatim=True) where the user did NOT explicitly ask for extra LoRAs, "
                 "leave `selected_loras` empty (keep ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE LoRAs unless disabled)."
             )
-        if suggested:
+        if suggested == "0":
+            instruction += (
+                " Soft target when auto-selecting: prefer 0 extra LoRAs by default "
+                "(skip extra `selected_loras` unless clearly beneficial or requested; "
+                "keep existing ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE LoRAs unless disabled)."
+            )
+        elif suggested:
             instruction += (
                 f" Soft target when auto-selecting: aim for roughly {suggested} total active LoRAs "
                 "(counting ACTIVE_IN_WORKFLOW / FIXED_IN_PROFILE) by picking genuinely complementary categories "
