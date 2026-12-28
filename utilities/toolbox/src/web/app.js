@@ -652,7 +652,7 @@
           refresh_civitai: $("modelRefreshCivChk").checked,
           target_paths: paths,
         });
-    if (!res || !res.ok) return toast((res && res.error) || "Failed to start re-index", "err");
+    if (!res || !res.ok) return toast((res && res.error) || t("toast_reindex_fail"), "err");
     state.treeSelected[kind].clear();
     syncTreeCheckboxes(kind);
     toast(t("toast_task_started", { action: t("common_tree_reindex_selected", { n: paths.length }) }), "info");
