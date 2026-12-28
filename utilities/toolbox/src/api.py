@@ -30,7 +30,7 @@ SUPPORTED_CONFIG_KEYS = (
     "CIVITAI_API_KEY",
 )
 
-TOOLBOX_VERSION = "1.5.1"
+TOOLBOX_VERSION = "1.6.0"
 TOOLBOX_REPO_URL = "https://github.com/RunT00/openwebui-comfy-lora-alchemist"
 
 DEFAULT_PREFS: Dict[str, Any] = {
