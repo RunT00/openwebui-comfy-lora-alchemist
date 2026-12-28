@@ -7,7 +7,7 @@
 - **ComfyUI 智能生图与 LoRA 搭配（`tools/`）**：从蒸馏索引匹配 LoRA、自动注入触发词、WebSocket 实时推送进度，并支持导入/导出 `.recipe.json` 配方。
 - **视觉自检（`tools/`）**：检查生成图的肢体/手部崩坏，支持按 `max_retries` 进行锁定种子的有限次重绘。
 - **本地桌面工具箱与备用脚本（`utilities/`）**：推荐从 Releases 下载 **Alchemist Toolbox**（Windows 桌面端，三合一整合）：`lora_organizer` 生成 `.pairing_catalog.json`（**不移动或重命名现有 LoRA 文件**）、`model_organizer` 计算 SHA-256 / 反查 Civitai / 生成 `.model_catalog.json` 并可选归档 `diffusion_models/`、`workflow_profile_wizard` 可视化生成与编辑 `WORKFLOW_PROFILES`。原有 `.bat` 命令行入口保留作为零依赖备用方案。
-- **上下文压缩与显存清理（`functions/`、`tools/`）**：控制长对话体积，在空闲或达到轮次后自动释放 ComfyUI 显存。
+- **上下文压缩、显存清理与视频转发（`functions/`、`tools/`）**：控制长对话体积，在空闲或达到轮次后自动释放 ComfyUI 显存，并可选将视频附件转为内联 `video_url` 发给兼容多模态后端。
 
 > **免责声明**：本仓库不包含任何 ComfyUI 工作流文件或模型/LoRA 权重。部分插件具备访问服务器本地目录与局域网接口的权限，安装前请自行审查代码。
 
@@ -18,7 +18,7 @@
 ```text
 .
 ├── tools/            # Open WebUI 工具（生图、视觉自检、手动清显存）
-├── functions/        # Open WebUI 过滤器（上下文压缩、定期清显存）
+├── functions/        # Open WebUI 过滤器（上下文压缩、定期清显存、视频 URL 转发）
 ├── models/           # 开箱即用的模型预设（英文 & 简体中文）
 ├── prompts/          # 快捷斜杠指令预设（/handoff、/handoff_zh）
 ├── userscripts/      # 可选 Tampermonkey / Violentmonkey 浏览器辅助脚本

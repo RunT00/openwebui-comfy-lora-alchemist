@@ -7,7 +7,7 @@
 - **ComfyUI Image Generator & LoRA Pairing (`tools/`)**: Pairs LoRAs from a distilled index, auto-injects trigger words, streams live progress, and imports/exports `.recipe.json` files.
 - **Visual Self-Inspector (`tools/`)**: Checks generated images for anatomy/limb defects and performs bounded seed-locked retries.
 - **Local Desktop Toolbox & CLI Utilities (`utilities/`)**: **Alchemist Toolbox** (Windows GUI app from GitHub Releases) bundles all three utilities—`lora_organizer` (builds `.pairing_catalog.json` **without moving or renaming LoRA files**), `model_organizer` (SHA-256, Civitai lookup, `.model_catalog.json`, optional folder sorting), and `workflow_profile_wizard` (visual `WORKFLOW_PROFILES` editor & generator). Legacy `.bat` CLI scripts remain available as a zero-dependency fallback.
-- **Context Compression & VRAM Cleanup (`functions/`, `tools/`)**: Keeps multi-turn image sessions compact and frees idle ComfyUI VRAM.
+- **Context Compression, VRAM Cleanup & Video Bridge (`functions/`, `tools/`)**: Keeps multi-turn image sessions compact, frees idle ComfyUI VRAM, and optionally forwards attached videos as inline `video_url` blocks to compatible multimodal backends.
 
 > **Disclaimer**: No ComfyUI workflows or model weights are included. Python tools and functions run with server permissions—review the source code before installing.
 
@@ -18,7 +18,7 @@
 ```text
 .
 ├── tools/            # Open WebUI tools (image generator, inspector, VRAM cleaner)
-├── functions/        # Open WebUI filters (context compression, periodic VRAM cleanup)
+├── functions/        # Open WebUI filters (context compression, periodic VRAM cleanup, video URL bridge)
 ├── models/           # Ready-to-import Model Presets (English & Chinese)
 ├── prompts/          # Slash-command prompt presets (/handoff, /handoff_zh)
 ├── userscripts/      # Optional Tampermonkey / Violentmonkey browser helpers
