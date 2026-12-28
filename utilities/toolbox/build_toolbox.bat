@@ -1,4 +1,4 @@
-﻿@echo off
+@echo off
 setlocal
 title Build Alchemist Toolbox (onedir)
 cd /d "%~dp0"
