@@ -12,7 +12,7 @@
     prefs: {},
     loraStatus: {},
     modelStatus: {},
-    baseModels: { builtin: [], custom: [], local_file: "" },
+    baseModels: { builtin: [], builtin_aliases: {}, custom: [], local_file: "" },
     loraPreview: [],
     loraFilter: "all",
     modelPreview: [],
@@ -1456,7 +1456,53 @@
       });
     }
     const builtins = state.baseModels.builtin || [];
-    $("bmBuiltinChips").innerHTML = builtins.map((b) => `<span class="chip">${esc(b)}</span>`).join("");
+    const box = $("bmBuiltinChips");
+    box.innerHTML = builtins
+      .map((b) => `<button type="button" class="chip chip-btn" data-builtin-bm="${esc(b)}" title="${esc(t("settings_base_builtin_tip"))}">${esc(b)}</button>`)
+      .join("");
+    box.querySelectorAll("[data-builtin-bm]").forEach((btn) => {
+      btn.onclick = () => openBuiltinBaseModelModal(btn.dataset.builtinBm);
+    });
+  }
+
+  function openBuiltinBaseModelModal(name) {
+    const aliasesMap = state.baseModels.builtin_aliases || {};
+    const aliases = Array.isArray(aliasesMap[name]) ? aliasesMap[name] : [];
+    const aliasesHtml = aliases.length
+      ? `<div class="chip-row">${aliases.map((a) => `<button type="button" class="chip chip-btn" data-copy-alias="${esc(a)}">${esc(a)}</button>`).join("")}</div>`
+      : `<div class="field-hint">${esc(t("settings_base_builtin_aliases_empty"))}</div>`;
+    openKpiModal({
+      title: name,
+      subtitle: t("settings_base_builtin_modal_sub"),
+      badgesHtml: `<span class="badge badge-accent">${esc(t("settings_base_builtin_alias_count", { n: aliases.length }))}</span>`,
+      bodyHtml: `
+        <div class="detail-kv" style="margin-bottom:4px;">
+          <div class="dk">${esc(t("settings_base_builtin_name"))}</div>
+          <div class="dv">${esc(name)}</div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-label">${esc(t("settings_base_builtin_aliases_label"))}</div>
+          ${aliasesHtml}
+        </div>`,
+      actionsHtml: `<button type="button" class="btn" id="bmModalCopyNameBtn">${esc(t("settings_base_builtin_copy_name"))}</button>`,
+      onBind: (body, actions) => {
+        const copyNameBtn = actions.querySelector("#bmModalCopyNameBtn");
+        if (copyNameBtn) {
+          copyNameBtn.onclick = async () => {
+            const res = await api().copy_to_clipboard(name);
+            if (res && res.ok) toast(t("common_copied"), "ok");
+            else toast(t("toast_copy_fail"), "err");
+          };
+        }
+        body.querySelectorAll("[data-copy-alias]").forEach((btn) => {
+          btn.onclick = async () => {
+            const res = await api().copy_to_clipboard(btn.dataset.copyAlias);
+            if (res && res.ok) toast(t("common_copied"), "ok");
+            else toast(t("toast_copy_fail"), "err");
+          };
+        });
+      },
+    });
   }
 
   function renderInfoGrid() {
@@ -3239,7 +3285,7 @@
     state.theme = state.prefs.ui_theme || "dark";
     state.loraStatus = res.lora_status || {};
     state.modelStatus = res.model_status || {};
-    state.baseModels = res.base_models || { builtin: [], custom: [] };
+    state.baseModels = res.base_models || { builtin: [], builtin_aliases: {}, custom: [] };
 
     applyTheme();
     populateSettings();

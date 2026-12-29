@@ -462,14 +462,26 @@ class ToolboxAPI:
         defaults_raw = _read_json_dict(self._paths.default_base_models_file)
         local_raw = _read_json_dict(self._paths.local_base_models_file)
         builtins: List[str] = []
+        builtin_aliases: Dict[str, List[str]] = {}
         raw_aliases = defaults_raw.get("aliases")
         if isinstance(raw_aliases, dict):
-            seen = set()
-            for v in raw_aliases.values():
-                s = str(v).strip()
-                if s and s.lower() not in seen:
-                    seen.add(s.lower())
-                    builtins.append(s)
+            canonical_by_key: Dict[str, str] = {}
+            seen_aliases: Dict[str, set] = {}
+            for alias_key, target_val in raw_aliases.items():
+                alias_str = str(alias_key).strip()
+                canonical_str = str(target_val).strip()
+                if not canonical_str:
+                    continue
+                ckey = canonical_str.lower()
+                if ckey not in canonical_by_key:
+                    canonical_by_key[ckey] = canonical_str
+                    builtins.append(canonical_str)
+                    builtin_aliases[canonical_str] = []
+                    seen_aliases[canonical_str] = set()
+                canon = canonical_by_key[ckey]
+                if alias_str and alias_str.lower() not in seen_aliases[canon]:
+                    seen_aliases[canon].add(alias_str.lower())
+                    builtin_aliases[canon].append(alias_str)
         custom_entries: List[Dict[str, Any]] = []
         raw_custom = local_raw.get("custom_base_models")
         if isinstance(raw_custom, list):
@@ -483,6 +495,7 @@ class ToolboxAPI:
                     )
         return {
             "builtin": sorted(builtins, key=str.lower),
+            "builtin_aliases": builtin_aliases,
             "custom": custom_entries,
             "local_file": str(self._paths.local_base_models_file),
         }
