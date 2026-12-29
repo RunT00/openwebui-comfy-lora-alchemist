@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.12.1
+version: 2.12.2
 license: MIT
 """
 
@@ -5308,14 +5308,16 @@ class Tools:
                 meta["workflow_status"] = "ACTIVE_IN_WORKFLOW"
                 meta["workflow_strength"] = wf_item["strength"]
                 meta["usage_instruction"] = (
-                    "Enabled by default in this workflow. Include its trigger_words in the prompt; do not add it again to selected_loras. "
+                    "Enabled by default in this workflow. Include its trigger_words in the prompt; do not add it again to selected_loras "
+                    "unless the user explicitly asks to change its strength (pass {\"lora_name\": \"<exact_path>\", \"strength\": <number>}). "
                     "Pass it in disable_loras on generate_image_with_loras if the user wants it turned off (e.g. conflicting style)."
                 )
             else:
                 meta["workflow_status"] = "DISABLED_PRESET_IN_WORKFLOW"
                 meta["preset_strength"] = wf_item["strength"]
                 meta["usage_instruction"] = (
-                    "Priority candidate in this workflow (currently disabled). If relevant, add it to selected_loras; the tool will enable it and preserve its configured strength."
+                    "Priority candidate in this workflow (currently disabled). If relevant, add it to selected_loras "
+                    "(omit strength to preserve its configured strength, or pass an explicit `strength` if the user asks for a specific weight)."
                 )
             priority_list.append(meta)
 
@@ -5471,7 +5473,8 @@ class Tools:
             next_step_text = (
                 "1) Each item in other_available_loras already includes its exact `lora_name` (rel_path), `weight`, and `summary` (plus optional `weight_range` for slider/range LoRAs). "
                 "2) You may optionally call `get_lora_details(lora_names=[...])` to inspect exact trigger words, or pass `selected_loras` directly to `generate_image_with_loras` "
-                "(missing trigger words and recommended weights from the index are injected automatically; when `weight_range` is present, pass an explicit `strength` within that range based on the user's intent, including negative values for bidirectional sliders). "
+                "(missing trigger words and recommended weights from the index are injected automatically; whenever the user specifies a LoRA weight or `weight_range` is present, "
+                "pass `{\"lora_name\": \"<exact_path>\", \"strength\": <number>}`—use key `strength`, NOT `weight`—including 0 or negative values when appropriate). "
                 f"Follow lora_selection_policy (mode='{lora_sel_policy['mode']}'): {lora_sel_policy['instruction']}"
             )
             if res_policy.get("mode") == "megapixel":
@@ -6249,7 +6252,7 @@ class Tools:
         :param width: Optional aspect-ratio reference width (integer >= 64). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the composition's best aspect ratio (e.g., 21:9 ultrawide/cinematic, 16:9 wide, 3:2 or 4:3 classic horizontal, 1:1 square, 3:4 or 2:3 portrait, 9:16 tall vertical; any integers >=64 work such as ratio x100)—the tool rescales them to the target MP automatically (aligned to 16). In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
         :param height: Optional aspect-ratio reference height (integer >= 64). Check `resolution_policy.mode` FIRST: when it is `'megapixel'`, pass BOTH `width` and `height` matching the composition's best aspect ratio (e.g., 21:9 ultrawide/cinematic, 16:9 wide, 3:2 or 4:3 classic horizontal, 1:1 square, 3:4 or 2:3 portrait, 9:16 tall vertical; any integers >=64 work such as ratio x100)—the tool rescales them to the target MP automatically (aligned to 16). In `'fixed_valve'`, `'megapixel_with_ratio'`, `'aspect_ratio'`, or `'default'` mode, omit both unless the user explicitly asks to change the ratio or size. Never pass only one of `width` or `height`.
         :param count: Number of images to generate serially (1–4). Each image is queued separately to reduce peak memory use.
-        :param selected_loras: LoRAs to enable or load, each with lora_name and optional strength (or a list of LoRA paths).
+        :param selected_loras: LoRAs to enable or load, as `{"lora_name": "<exact_path>", "strength": <number>}` objects (or a list of LoRA paths / JSON string). Omit `strength` to use the catalog's recommended weight; pass explicit `strength` (use key `strength`, NOT `weight`) whenever the user specifies a weight, including 0 or negative values.
         :param workflow_name: Optional workflow profile key; leave blank to use the configured default.
         :param allow_regenerate: Keep False for normal generation. Set True only for an inspection retry or parameter comparison with the same prompt and LoRAs.
         :param seed: Optional seed. Leave empty (None) by default so it follows Valves.SEED (and automatically generates a random seed when the Valve is blank or negative); do NOT invent random numbers. Only pass 0 or a positive integer when temporarily specifying or reproducing a specific image, or pass -1 to force a random seed. When count is greater than one with a fixed seed, each image uses seed + its index.
@@ -6468,29 +6471,18 @@ class Tools:
                     }
                     active_lora_keys_for_triggers.append(wf_item["raw_lora"])
 
-            requested_lora_entries: List[Dict[str, Any]] = []
-            for item in selected_loras or []:
-                if isinstance(item, str):
-                    raw_req = item.strip()
-                    has_explicit_strength = False
-                    raw_strength = None
-                elif isinstance(item, dict):
-                    raw_req = str(item.get("lora_name") or item.get("name") or "").strip()
-                    has_explicit_strength = (
-                        "strength" in item and item["strength"] is not None
-                    )
-                    raw_strength = item.get("strength")
-                else:
-                    continue
-                if not raw_req:
-                    continue
-                requested_lora_entries.append(
-                    {
-                        "raw_req": raw_req,
-                        "has_explicit_strength": has_explicit_strength,
-                        "raw_strength": raw_strength,
-                    }
-                )
+            try:
+                parsed_selected_loras = self._parse_lora_edit_list(selected_loras)
+            except Exception as e:
+                return f"Could not parse selected_loras: {e}"
+            requested_lora_entries: List[Dict[str, Any]] = [
+                {
+                    "raw_req": entry["lora_name"],
+                    "has_explicit_strength": entry["strength"] is not None,
+                    "raw_strength": entry["strength"],
+                }
+                for entry in parsed_selected_loras
+            ]
 
             lora_map: Dict[str, str] = {}
             fixed_lora_keys = set()
@@ -6543,22 +6535,35 @@ class Tools:
                         continue
                     nk = exact.replace("\\", "/").lower()
                     card_entry = catalog_map.get(nk, {}).get("card") or {}
+                    pinned_ignored_strength: Optional[float] = None
                     if fx["strength"] is not None:
                         final_str = fx["strength"]
+                        if (
+                            nk in llm_explicit_strengths
+                            and not math.isclose(
+                                llm_explicit_strengths[nk],
+                                fx["strength"],
+                                abs_tol=1e-6,
+                            )
+                        ):
+                            pinned_ignored_strength = llm_explicit_strengths[nk]
                     elif nk in llm_explicit_strengths:
                         final_str = llm_explicit_strengths[nk]
                     else:
                         final_str = self._parse_recommended_weight(
                             card_entry.get("recommended_weight"), default=0.75
                         )
-                    resolved_fixed.append(
-                        {
-                            "node_id": fx["node_id"],
-                            "exact_name": exact,
-                            "norm_key": nk,
-                            "strength": final_str,
-                        }
-                    )
+                    resolved_fx_entry: Dict[str, Any] = {
+                        "node_id": fx["node_id"],
+                        "exact_name": exact,
+                        "norm_key": nk,
+                        "strength": final_str,
+                    }
+                    if pinned_ignored_strength is not None:
+                        resolved_fx_entry["pinned_ignored_strength"] = (
+                            pinned_ignored_strength
+                        )
+                    resolved_fixed.append(resolved_fx_entry)
 
                 if missing_fixed_loras:
                     if __event_emitter__:
@@ -6600,6 +6605,8 @@ class Tools:
                     class_type = target_node.get("class_type", "")
 
                     fixed_note = f"[fixed] {exact_name} ({final_str})"
+                    if fx_item.get("pinned_ignored_strength") is not None:
+                        fixed_note += f" [pinned; ignored requested strength {fx_item['pinned_ignored_strength']}]"
                     if class_type in ("LoraLoader", "LoraLoaderModelOnly"):
                         eff_nid, was_spliced = self._apply_single_slot_lora_to_workflow(
                             base_workflow,
@@ -8419,9 +8426,66 @@ class Tools:
             normalized[nid_str] = patch
         return normalized
 
-    @staticmethod
-    def _parse_lora_edit_list(items: Any) -> List[Dict[str, Any]]:
-        """Normalize `add_loras` passed as a list of strings/dicts or a JSON string."""
+    _LORA_STRENGTH_KEYS = (
+        "strength",
+        "weight",
+        "strength_model",
+        "model_strength",
+        "lora_strength",
+    )
+
+    @classmethod
+    def _extract_lora_strength_from_dict(
+        cls, entry: Dict[str, Any]
+    ) -> Tuple[bool, Optional[float]]:
+        """Extract an explicit finite float strength from a LoRA dict entry, accepting common LLM key aliases."""
+        label = str(
+            entry.get("lora_name")
+            or entry.get("name")
+            or entry.get("file_name")
+            or entry.get("path")
+            or entry.get("lora")
+            or ""
+        ).strip()
+        for key in cls._LORA_STRENGTH_KEYS:
+            if key not in entry:
+                continue
+            raw_val = entry.get(key)
+            if raw_val is None or isinstance(raw_val, bool):
+                continue
+            if isinstance(raw_val, (int, float)):
+                val = float(raw_val)
+                if math.isfinite(val):
+                    return True, val
+                if key == "strength":
+                    raise ValueError(
+                        f"Invalid non-finite LoRA strength {raw_val!r} for '{label}'."
+                    )
+                continue
+            text = str(raw_val).strip()
+            if not text:
+                continue
+            try:
+                val = float(text)
+            except ValueError as e:
+                # Raise on invalid explicit 'strength'; skip range strings (e.g. '0.7-0.9') on 'weight' aliases.
+                if key == "strength":
+                    raise ValueError(
+                        f"Invalid LoRA strength {raw_val!r} for '{label}'."
+                    ) from e
+                continue
+            if not math.isfinite(val):
+                if key == "strength":
+                    raise ValueError(
+                        f"Invalid non-finite LoRA strength {raw_val!r} for '{label}'."
+                    )
+                continue
+            return True, val
+        return False, None
+
+    @classmethod
+    def _parse_lora_edit_list(cls, items: Any) -> List[Dict[str, Any]]:
+        """Normalize `selected_loras` / `add_loras` passed as a list of strings/dicts, a single dict, or a JSON string."""
         if items is None:
             return []
         raw = items
@@ -8434,8 +8498,12 @@ class Tools:
                 raw = [parsed] if isinstance(parsed, dict) else parsed
             else:
                 raw = [x.strip() for x in text.split(",") if x.strip()]
+        elif isinstance(raw, dict):
+            raw = [raw]
         if not isinstance(raw, list):
-            raise ValueError("`add_loras` must be a list of LoRA paths or {lora_name, strength} objects.")
+            raise ValueError(
+                "LoRA list must be a list of LoRA paths or {lora_name, strength} objects."
+            )
 
         result: List[Dict[str, Any]] = []
         for entry in raw:
@@ -8448,14 +8516,13 @@ class Tools:
                     entry.get("lora_name")
                     or entry.get("name")
                     or entry.get("file_name")
+                    or entry.get("path")
+                    or entry.get("lora")
                     or ""
                 ).strip()
                 if not name:
                     continue
-                strength_raw = entry.get("strength")
-                strength_val = None
-                if strength_raw is not None and str(strength_raw).strip() != "":
-                    strength_val = float(strength_raw)
+                _, strength_val = cls._extract_lora_strength_from_dict(entry)
                 result.append({"lora_name": name, "strength": strength_val})
         return result
 
@@ -9201,7 +9268,7 @@ class Tools:
         :param image_path: Optional path, filename, keyword, or `"latest"` inside `OUTPUT_DIR` / `LOCAL_IMAGE_DIR`. Leave blank to use the latest uncompressed image attachment.
         :param prompt: Optional new positive prompt replacing the inferred positive text node(s). Leave None to keep the original prompt.
         :param negative_prompt: Optional new negative prompt replacing the inferred negative text node(s). Pass "" to clear. Leave None to keep the original.
-        :param add_loras: Optional LoRAs to add/enable, as strings or `{"lora_name": "...", "strength": optional}` objects (dict/list or JSON string).
+        :param add_loras: Optional LoRAs to add/enable, as strings or `{"lora_name": "...", "strength": optional}` objects (use key `strength`, NOT `weight`; omit to use recommended weight; accepts dict/list or JSON string).
         :param remove_loras: Optional LoRA names/paths/stems to disable (Power Lora Loader) or remove/bypass (`LoraLoader` / `LoraLoaderModelOnly`).
         :param seed: Optional fixed seed applied to sampler `seed`/`noise_seed` inputs (pass -1 to randomize). Leave None to keep the original seed.
         :param randomize_seed: Set True to generate a fresh random seed for each run.
