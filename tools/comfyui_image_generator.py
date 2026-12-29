@@ -6,7 +6,7 @@ git_url: https://github.com/RunT00/openwebui-comfy-lora-alchemist.git
 description: Generate images through ComfyUI, manage LoRA selections with distilled catalog support, and import or export recipes.
 required_open_webui_version: 0.4.0
 requirements: Pillow,pydantic
-version: 2.12.2
+version: 2.12.3
 license: MIT
 """
 
@@ -8483,10 +8483,21 @@ class Tools:
             return True, val
         return False, None
 
+    @staticmethod
+    def _json_loads_lora_arg(text: str) -> Any:
+        """Parse a JSON string for LoRA list/object arguments, tolerating unescaped Windows backslashes."""
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            repaired = re.sub(
+                r'\\(?!(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))', r"\\\\", text
+            )
+            return json.loads(repaired)
+
     @classmethod
-    def _parse_lora_edit_list(cls, items: Any) -> List[Dict[str, Any]]:
-        """Normalize `selected_loras` / `add_loras` passed as a list of strings/dicts, a single dict, or a JSON string."""
-        if items is None:
+    def _parse_lora_edit_list(cls, items: Any, _depth: int = 0) -> List[Dict[str, Any]]:
+        """Normalize `selected_loras` / `add_loras` passed as lists, single dicts, or JSON strings (including stringified elements)."""
+        if items is None or _depth > 3:
             return []
         raw = items
         if isinstance(raw, str):
@@ -8494,7 +8505,7 @@ class Tools:
             if not text:
                 return []
             if text.startswith("[") or text.startswith("{"):
-                parsed = json.loads(text)
+                parsed = cls._json_loads_lora_arg(text)
                 raw = [parsed] if isinstance(parsed, dict) else parsed
             else:
                 raw = [x.strip() for x in text.split(",") if x.strip()]
@@ -8509,8 +8520,22 @@ class Tools:
         for entry in raw:
             if isinstance(entry, str):
                 name = entry.strip()
-                if name:
-                    result.append({"lora_name": name, "strength": None})
+                if not name:
+                    continue
+                if name.startswith("{") or name.startswith("["):
+                    try:
+                        parsed_entry = cls._json_loads_lora_arg(name)
+                    except json.JSONDecodeError as e:
+                        raise ValueError(
+                            f"Invalid JSON object in LoRA list entry {name!r}: {e}"
+                        ) from e
+                    result.extend(
+                        cls._parse_lora_edit_list(parsed_entry, _depth=_depth + 1)
+                    )
+                    continue
+                result.append({"lora_name": name, "strength": None})
+            elif isinstance(entry, list):
+                result.extend(cls._parse_lora_edit_list(entry, _depth=_depth + 1))
             elif isinstance(entry, dict):
                 name = str(
                     entry.get("lora_name")
