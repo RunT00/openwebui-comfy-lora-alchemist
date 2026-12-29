@@ -100,7 +100,7 @@
   async function openFolderWithToast(pathStr) {
     const res = await api().open_in_explorer(pathStr || "");
     if (res && res.ok) toast(t("toast_folder_opened"), "info");
-    else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
+    else toast(t("toast_folder_open_fail", { err: (res && res.error) || t("err_path_not_found") }), "err");
   }
 
   function confirmDialog(title, body) {
@@ -324,7 +324,7 @@
     if (!res || !res.ok) {
       state.rollback[kind] = null;
       renderRollbackPreview(kind);
-      toast((res && res.error) || "Failed to load rollback preview", "warn");
+      toast((res && res.error) || t("err_load_rollback"), "warn");
       return false;
     }
     state.rollback[kind] = res;
@@ -823,7 +823,7 @@
   async function openEntryDetail(kind, relPath) {
     const res = await api().get_entry_detail(kind, relPath);
     if (!res || !res.ok) {
-      toast((res && res.error) || "Failed to load details", "err");
+      toast((res && res.error) || t("err_load_details"), "err");
       return;
     }
     state.detailAbsPath = res.abs_path || "";
@@ -907,7 +907,7 @@
     if (!pathStr) return;
     const res = await api().reveal_in_explorer(pathStr);
     if (res && res.ok) toast(t("toast_folder_opened"), "info");
-    else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
+    else toast(t("toast_folder_open_fail", { err: (res && res.error) || t("err_path_not_found") }), "err");
   }
 
   async function filterTreeByValue(kind, filterVal) {
@@ -967,7 +967,7 @@
 
   async function openIndexSummaryModal(kind) {
     const res = await api().get_index_summary(kind);
-    if (!res || !res.ok) return toast((res && res.error) || "Failed to load summary", "err");
+    if (!res || !res.ok) return toast((res && res.error) || t("err_load_summary"), "err");
     const title = kind === "lora" ? t("kpi_modal_index_title_lora") : t("kpi_modal_index_title_model");
     const badges = [];
     if (res.unindexed_count > 0) badges.push(`<span class="badge badge-warn">${esc(t("kpi_stat_unindexed"))}: ${res.unindexed_count}</span>`);
@@ -1025,7 +1025,7 @@
 
   async function openMirrorModal(kind, target = "catalog") {
     const res = await api().get_mirror_status(kind, target);
-    if (!res || !res.ok) return toast((res && res.error) || "Failed to load mirror status", "err");
+    if (!res || !res.ok) return toast((res && res.error) || t("err_load_mirror"), "err");
     const title = kind === "lora" ? t("kpi_modal_mirror_title_lora") : t("kpi_modal_mirror_title_model");
     const badge = syncBadgeHtml(res.dir_ok, res.workspace && res.workspace.exists, res.synced);
     const canSync = Boolean(res.dir_ok && res.workspace && res.workspace.exists && !res.synced);
@@ -1044,7 +1044,7 @@
         if (sBtn) {
           sBtn.onclick = async () => {
             const sr = await api().sync_mirror_file(kind, target);
-            if (!sr || !sr.ok) return toast(t("kpi_sync_fail", { err: (sr && sr.error) || "Unknown" }), "err");
+            if (!sr || !sr.ok) return toast(t("kpi_sync_fail", { err: (sr && sr.error) || t("err_unknown") }), "err");
             if (sr.lora_status) { state.loraStatus = sr.lora_status; renderLoraStatus(); }
             if (sr.model_status) { state.modelStatus = sr.model_status; renderModelStatus(); }
             toast(t("kpi_sync_ok", { path: sr.path }), "ok");
@@ -1057,7 +1057,7 @@
 
   async function openCategoriesModal() {
     const res = await api().get_categories_overview();
-    if (!res || !res.ok) return toast((res && res.error) || "Failed to load categories", "err");
+    if (!res || !res.ok) return toast((res && res.error) || t("err_load_categories"), "err");
     const ms = res.mirror_status || {};
     const badge = syncBadgeHtml(ms.dir_ok, ms.workspace && ms.workspace.exists, ms.synced);
     const catRows = (res.categories || []).map((c) => `
@@ -1094,7 +1094,7 @@
         if (sBtn) {
           sBtn.onclick = async () => {
             const sr = await api().sync_mirror_file("lora", "categories");
-            if (!sr || !sr.ok) return toast(t("kpi_sync_fail", { err: (sr && sr.error) || "Unknown" }), "err");
+            if (!sr || !sr.ok) return toast(t("kpi_sync_fail", { err: (sr && sr.error) || t("err_unknown") }), "err");
             if (sr.lora_status) { state.loraStatus = sr.lora_status; renderLoraStatus(); }
             toast(t("kpi_sync_ok", { path: sr.path }), "ok");
             await openCategoriesModal();
@@ -1106,7 +1106,7 @@
 
   async function openModelBasesModal() {
     const res = await api().get_model_base_breakdown();
-    if (!res || !res.ok) return toast((res && res.error) || "Failed to load base models", "err");
+    if (!res || !res.ok) return toast((res && res.error) || t("err_load_base_models"), "err");
     const items = res.items || [];
     const rowsHtml = items.map((it) => `
       <button type="button" class="cat-rule-row" data-base-filter="${esc(it.base_model)}">
@@ -1134,7 +1134,7 @@
     if (!res.ok) {
       state.trees[kind] = null;
       renderTree(kind);
-      toast(res.error || "Failed to load directory tree", "warn");
+      toast(res.error || t("err_load_tree"), "warn");
       return false;
     }
     state.trees[kind] = res;
@@ -1180,10 +1180,10 @@
           toast(t("toast_refreshed"), "ok");
         }
       } else {
-        toast((statusRes && statusRes.error) || "Refresh failed", "err");
+        toast((statusRes && statusRes.error) || t("err_refresh_failed"), "err");
       }
     } catch (err) {
-      toast(String(err || "Refresh failed"), "err");
+      toast(String(err || t("err_refresh_failed")), "err");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1450,7 +1450,7 @@
             renderBaseModels();
             toast(t("settings_base_removed", { name }), "ok");
           } else {
-            toast(res.error || "Error", "err");
+            toast(res.error || t("err_generic"), "err");
           }
         };
       });
@@ -2813,7 +2813,7 @@
       if (!res.ok) {
         metaEl.textContent = res.error || "Failed";
         setStatusTone(metaEl, "err");
-        return toast(res.error || "Failed", "err");
+        return toast(res.error || t("err_failed"), "err");
       }
       state.wizard.loraRoutes = { folders: res.folders, base_models: res.base_models };
       const msg = t("wizard_lora_scan_ok", {
@@ -2982,14 +2982,14 @@
       if (!state.wizard.lastBlock) return;
       const res = await api().save_workflow_profile($("wizProfileName").value, state.wizard.lastBlock, true);
       if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
-      else toast(res.error || "Save failed", "err");
+      else toast(res.error || t("err_save_failed"), "err");
     };
     $("wizSaveAllBtn").onclick = async () => {
       const all = getAllRenderedText();
       if (!all) return;
       const res = await api().save_workflow_profile("workflow_profiles", all, true);
       if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
-      else toast(res.error || "Save failed", "err");
+      else toast(res.error || t("err_save_failed"), "err");
     };
     $("wizOpenWsBtn").onclick = () => openFolderWithToast(state.paths.wizard_workspace || "");
 
@@ -3010,7 +3010,7 @@
       if (!state.detailAbsPath) return;
       const res = await api().reveal_in_explorer(state.detailAbsPath);
       if (res && res.ok) toast(t("toast_folder_opened"), "info");
-      else toast(t("toast_folder_open_fail", { err: (res && res.error) || "Path not found" }), "err");
+      else toast(t("toast_folder_open_fail", { err: (res && res.error) || t("err_path_not_found") }), "err");
     };
     $("kpiModalCloseTopBtn").onclick = closeKpiModal;
     $("kpiModal").onclick = (e) => {
@@ -3138,7 +3138,7 @@
         renderTree("model");
         toast(t("settings_saved_toast"), "ok");
       } else {
-        toast(res.error || "Save failed", "err");
+        toast(res.error || t("err_save_failed"), "err");
       }
     };
     $("cfgExportBtn").onclick = async () => {
@@ -3147,7 +3147,7 @@
       if (res && res.ok) {
         toast(t("settings_exported_toast", { path: res.path }), "ok");
       } else if (res && !res.cancelled) {
-        toast(res.error || "Export failed", "err");
+        toast(res.error || t("err_export_failed"), "err");
       }
     };
     $("cfgImportBtn").onclick = async () => {
@@ -3171,7 +3171,7 @@
         applyI18n();
         toast(t("settings_imported_toast"), "ok");
       } else if (res && !res.cancelled) {
-        toast(t("settings_import_fail_toast", { err: res.error || "Unknown" }), "err");
+        toast(t("settings_import_fail_toast", { err: res.error || t("err_unknown") }), "err");
       }
     };
     $("bmAddBtn").onclick = async () => {
@@ -3186,7 +3186,7 @@
         renderBaseModels();
         toast(t("settings_base_added", { name }), "ok");
       } else {
-        toast(res.error || "Error", "err");
+        toast(res.error || t("err_generic"), "err");
       }
     };
   }
