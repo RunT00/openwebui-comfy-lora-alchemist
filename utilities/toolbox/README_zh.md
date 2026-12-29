@@ -1,3 +1,5 @@
+[English](./README.md) | [简体中文](./README_zh.md)
+
 # Alchemist Toolbox（桌面集成工具箱）
 
 基于 `pywebview` + 轻量 HTML/CSS/JS 的统一桌面界面，将 `utilities/` 下的三个工具合并为一个 `--onedir` 应用，支持**中 / EN 实时切换**与**深 / 浅色主题**：
@@ -48,3 +50,5 @@ utilities\toolbox\dist\alchemist_toolbox\alchemist_toolbox.exe
 
 - **手动触发（仅下载 Artifact）**：打开 GitHub 仓库的 **Actions** → **Build Alchemist Toolbox (Windows)** → **Run workflow**，`release_tag` 留空，构建完成后下载 Artifact。
 - **手动触发（挂载到 Release）**：手动运行工作流并在 `release_tag` 中填入已有标签（如 `v1.5.0`），或在 **Use workflow from** 下拉框中切换到对应标签，即会基于该标签构建并将 `.zip` 与 `.sha256` 附到对应 GitHub Release 资产中（推送 tag 不再自动触发）。
+
+[← 返回根目录 README](../../README_zh.md)

@@ -1,3 +1,5 @@
+[English](./automation_image_generation.md) | [Chinese](./automation_image_generation_zh.md)
+
 ### Creating an Automation Task via `Create with chat`
 
 1. Open **Automations** in the left sidebar and click **Create with chat**.
@@ -17,3 +19,5 @@
 > 8. Once inspection passes or the single retry finishes, stop calling tools and output the final image path, final prompt, and inspection summary.
 
 4. The assistant will generate an Automation configuration preview showing the trigger schedule, attached tools, execution prompt, and expiration time. Review and save to activate the task.
+
+[← Back to root README](../README.md)

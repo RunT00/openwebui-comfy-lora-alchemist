@@ -1,3 +1,5 @@
+[English](./README.md) | [Chinese](./README_zh.md)
+
 # Alchemist Toolbox
 
 Unified desktop GUI (`pywebview` + lightweight HTML/CSS/JS) combining all three utilities in one `--onedir` app with live **Chinese / English** switching and **Dark / Light** themes:
@@ -48,3 +50,5 @@ Keep the entire `alchemist_toolbox\` folder together (it contains `_internal\` a
 
 - **Manual run (artifact only)**: Open the repository **Actions** tab → **Build Alchemist Toolbox (Windows)** → **Run workflow**, leave `release_tag` blank, and download the artifact when finished.
 - **Manual run (attach to Release)**: Run the workflow manually and enter an existing tag in `release_tag` (e.g., `v1.5.0`) — or select that tag in the **Use workflow from** dropdown — to build from that tag and attach the zip and `.sha256` checksum to its GitHub Release. Pushing tags no longer triggers the workflow automatically.
+
+[← Back to root README](../../README.md)

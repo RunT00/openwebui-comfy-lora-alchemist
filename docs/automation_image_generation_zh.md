@@ -1,3 +1,5 @@
+[English](./automation_image_generation.md) | [简体中文](./automation_image_generation_zh.md)
+
 ### 使用 `Create with chat` 生成自动化任务
 
 1. 点击左侧边栏的 **自动化（Automations）**，再点击 **通过对话创建（Create with chat）**。
@@ -17,3 +19,5 @@
 > 8. 质检通过或完成唯一一次重试后停止调用工具，输出最终图片路径、最终提示词和质检结果摘要。
 
 4. 对话助手会生成 Automations 配置预览，包含触发周期、挂载工具、执行 Prompt 和过期时间。确认配置后保存并创建任务。
+
+[← 返回根目录 README](../README_zh.md)
