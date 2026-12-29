@@ -1562,6 +1562,41 @@ details.builtin-details .chip-row {
   margin-top: 10px;
 }
 
+.bm-alias-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.bm-alias-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bm-alias-edit-row .input {
+  padding: 5px 9px;
+  font-size: 12.2px;
+}
+
+.bm-validation-err {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--err-soft);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #f87171;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.bm-validation-err.hidden {
+  display: none;
+}
+
 /* Info Grid */
 .info-grid {
   display: grid;

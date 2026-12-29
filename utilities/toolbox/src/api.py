@@ -355,6 +355,11 @@ class ToolboxAPI:
         prefs = self._load_prefs_raw()
         bm_local = _read_json_dict(self._paths.local_base_models_file)
         custom_bm = bm_local.get("custom_base_models") if isinstance(bm_local.get("custom_base_models"), list) else []
+        bm_overrides = {
+            k: bm_local[k]
+            for k in ("aliases", "disabled_aliases", "renamed_base_models")
+            if k in bm_local
+        }
 
         bundle = {
             "format": "alchemist_toolbox_config",
@@ -364,6 +369,7 @@ class ToolboxAPI:
             "config": cfg,
             "prefs": prefs,
             "custom_base_models": custom_bm,
+            "base_model_overrides": bm_overrides,
         }
         try:
             _write_json_atomic(out_path, bundle)
@@ -400,6 +406,7 @@ class ToolboxAPI:
         )
         raw_prefs = raw.get("prefs") if isinstance(raw.get("prefs"), dict) else {}
         raw_bm = raw.get("custom_base_models")
+        raw_bm_overrides = raw.get("base_model_overrides")
 
         with self._config_lock:
             cfg = self._load_config_raw()
@@ -426,9 +433,16 @@ class ToolboxAPI:
             else:
                 prefs = self._load_prefs_raw()
 
-            if isinstance(raw_bm, list):
+            if isinstance(raw_bm, list) or isinstance(raw_bm_overrides, dict):
                 bm_data = _read_json_dict(self._paths.local_base_models_file)
-                bm_data["custom_base_models"] = raw_bm
+                if isinstance(raw_bm, list):
+                    bm_data["custom_base_models"] = raw_bm
+                if isinstance(raw_bm_overrides, dict):
+                    for ov_key in ("aliases", "disabled_aliases", "renamed_base_models"):
+                        if ov_key in raw_bm_overrides:
+                            bm_data[ov_key] = raw_bm_overrides[ov_key]
+                        else:
+                            bm_data.pop(ov_key, None)
                 _write_json_atomic(self._paths.local_base_models_file, bm_data)
                 lora_indexer.reload_base_model_config(
                     override_path=self._paths.lora_workspace / "base_models.json",
@@ -458,30 +472,124 @@ class ToolboxAPI:
     # ------------------------------------------------------------------
     # Custom Base Models (shared across lora_organizer & model_organizer)
     # ------------------------------------------------------------------
+    def _compute_builtin_state(
+        self, defaults_raw: Dict[str, Any], local_raw: Dict[str, Any]
+    ) -> Tuple[List[str], Dict[str, List[str]], Dict[str, Dict[str, Any]], Dict[str, str], Dict[str, Dict[str, str]]]:
+        """Compute effective built-in base models after applying local overrides."""
+        raw_def_aliases = defaults_raw.get("aliases") if isinstance(defaults_raw.get("aliases"), dict) else {}
+        raw_local_aliases = local_raw.get("aliases") if isinstance(local_raw.get("aliases"), dict) else {}
+        raw_disabled = local_raw.get("disabled_aliases") if isinstance(local_raw.get("disabled_aliases"), list) else []
+        raw_renames = (
+            local_raw.get("renamed_base_models")
+            if isinstance(local_raw.get("renamed_base_models"), dict)
+            else {}
+        )
+
+        disabled_set = {str(x).strip().lower() for x in raw_disabled if str(x).strip()}
+        rename_map = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in raw_renames.items()
+            if str(k).strip() and str(v).strip()
+        }
+        local_alias_by_low: Dict[str, Tuple[str, str]] = {}
+        for lk, lv in raw_local_aliases.items():
+            lks = str(lk).strip()
+            lvs = str(lv).strip()
+            if lks and lvs:
+                local_alias_by_low[lks.lower()] = (lks, lvs)
+
+        # Preserve original built-in canonical order from defaults.
+        orig_canonicals: List[str] = []
+        orig_by_low: Dict[str, str] = {}
+        default_keys_by_orig: Dict[str, Dict[str, str]] = {}
+        for ak, av in raw_def_aliases.items():
+            aks = str(ak).strip()
+            avs = str(av).strip()
+            if not avs:
+                continue
+            okey = avs.lower()
+            if okey not in orig_by_low:
+                orig_by_low[okey] = avs
+                orig_canonicals.append(avs)
+                default_keys_by_orig[avs] = {}
+            orig = orig_by_low[okey]
+            if aks:
+                default_keys_by_orig[orig].setdefault(aks.lower(), aks)
+
+        builtins: List[str] = []
+        builtin_aliases: Dict[str, List[str]] = {}
+        builtin_meta: Dict[str, Dict[str, Any]] = {}
+        effective_to_orig: Dict[str, str] = {}
+        seen_by_eff: Dict[str, set] = {}
+
+        for orig in orig_canonicals:
+            eff_name = rename_map.get(orig.lower(), orig)
+            builtins.append(eff_name)
+            builtin_aliases[eff_name] = []
+            seen_by_eff[eff_name] = set()
+            effective_to_orig[eff_name.lower()] = orig
+            has_override = orig.lower() in rename_map and rename_map[orig.lower()] != orig
+
+            for dk_low, dk_raw in default_keys_by_orig[orig].items():
+                if dk_low in disabled_set:
+                    has_override = True
+                    continue
+                if dk_low in local_alias_by_low:
+                    loc_raw_key, loc_target = local_alias_by_low[dk_low]
+                    has_override = True
+                    if loc_target.lower() != eff_name.lower():
+                        # Reassigned to a different base model in local overrides.
+                        continue
+                    display_key = loc_raw_key
+                else:
+                    display_key = dk_raw
+                if display_key.lower() not in seen_by_eff[eff_name]:
+                    seen_by_eff[eff_name].add(display_key.lower())
+                    builtin_aliases[eff_name].append(display_key)
+
+            builtin_meta[eff_name] = {
+                "orig_name": orig,
+                "overridden": has_override,
+            }
+
+        # Attach local alias additions/overrides targeting each effective built-in name.
+        for loc_low, (loc_raw_key, loc_target) in local_alias_by_low.items():
+            orig = effective_to_orig.get(loc_target.lower())
+            if not orig:
+                continue
+            eff_name = rename_map.get(orig.lower(), orig)
+            if loc_low not in seen_by_eff[eff_name]:
+                seen_by_eff[eff_name].add(loc_low)
+                builtin_aliases[eff_name].append(loc_raw_key)
+            builtin_meta[eff_name]["overridden"] = True
+
+        return (
+            sorted(builtins, key=str.lower),
+            builtin_aliases,
+            builtin_meta,
+            effective_to_orig,
+            default_keys_by_orig,
+        )
+
+    def _reload_indexers_base_models(self) -> None:
+        import lora_indexer
+        import model_indexer
+
+        lora_indexer.reload_base_model_config(
+            override_path=self._paths.lora_workspace / "base_models.json",
+            local_path=self._paths.local_base_models_file,
+        )
+        model_indexer.reload_base_model_config(
+            override_path=self._paths.model_workspace / "base_models.json",
+            local_path=self._paths.local_base_models_file,
+        )
+
     def _build_base_models_info(self) -> Dict[str, Any]:
         defaults_raw = _read_json_dict(self._paths.default_base_models_file)
         local_raw = _read_json_dict(self._paths.local_base_models_file)
-        builtins: List[str] = []
-        builtin_aliases: Dict[str, List[str]] = {}
-        raw_aliases = defaults_raw.get("aliases")
-        if isinstance(raw_aliases, dict):
-            canonical_by_key: Dict[str, str] = {}
-            seen_aliases: Dict[str, set] = {}
-            for alias_key, target_val in raw_aliases.items():
-                alias_str = str(alias_key).strip()
-                canonical_str = str(target_val).strip()
-                if not canonical_str:
-                    continue
-                ckey = canonical_str.lower()
-                if ckey not in canonical_by_key:
-                    canonical_by_key[ckey] = canonical_str
-                    builtins.append(canonical_str)
-                    builtin_aliases[canonical_str] = []
-                    seen_aliases[canonical_str] = set()
-                canon = canonical_by_key[ckey]
-                if alias_str and alias_str.lower() not in seen_aliases[canon]:
-                    seen_aliases[canon].add(alias_str.lower())
-                    builtin_aliases[canon].append(alias_str)
+        builtins, builtin_aliases, builtin_meta, _, _ = self._compute_builtin_state(
+            defaults_raw, local_raw
+        )
         custom_entries: List[Dict[str, Any]] = []
         raw_custom = local_raw.get("custom_base_models")
         if isinstance(raw_custom, list):
@@ -494,10 +602,233 @@ class ToolboxAPI:
                         {"name": str(item["name"]).strip(), "aliases": [str(a).strip() for a in al if str(a).strip()]}
                     )
         return {
-            "builtin": sorted(builtins, key=str.lower),
+            "builtin": builtins,
             "builtin_aliases": builtin_aliases,
+            "builtin_meta": builtin_meta,
             "custom": custom_entries,
             "local_file": str(self._paths.local_base_models_file),
+        }
+
+    def save_builtin_base_model(
+        self, old_name: str, new_name: str, aliases: List[str]
+    ) -> Dict[str, Any]:
+        """Persist edits to a built-in base model into base_models.local.json (leaves default JSON untouched)."""
+        import lora_indexer
+
+        old_clean = str(old_name or "").strip()
+        new_clean = str(new_name or "").strip()
+        if not new_clean:
+            return {"ok": False, "error_code": "empty_name", "error": "Base model name cannot be empty."}
+
+        if not isinstance(aliases, list):
+            return {"ok": False, "error_code": "invalid_aliases", "error": "Aliases must be a list."}
+
+        cleaned_aliases: List[str] = []
+        seen_self: set = set()
+        for raw_a in aliases:
+            a = str(raw_a or "").strip()
+            if not a:
+                return {"ok": False, "error_code": "empty_alias", "error": "Alias cannot be empty."}
+            alow = a.lower()
+            if alow in seen_self:
+                return {
+                    "ok": False,
+                    "error_code": "dup_alias_self",
+                    "value": a,
+                    "error": f"Duplicate alias in list: {a}",
+                }
+            seen_self.add(alow)
+            cleaned_aliases.append(a)
+
+        with self._config_lock:
+            defaults_raw = _read_json_dict(self._paths.default_base_models_file)
+            local_raw = _read_json_dict(self._paths.local_base_models_file)
+            builtins, builtin_aliases, _, effective_to_orig, default_keys_by_orig = (
+                self._compute_builtin_state(defaults_raw, local_raw)
+            )
+            orig = effective_to_orig.get(old_clean.lower())
+            if not orig:
+                return {
+                    "ok": False,
+                    "error_code": "not_found",
+                    "error": f"Built-in base model not found: {old_clean}",
+                }
+
+            # Validate canonical name collision against other built-in and custom base models.
+            for other in builtins:
+                if effective_to_orig.get(other.lower()) == orig:
+                    continue
+                if new_clean.lower() == other.lower():
+                    return {
+                        "ok": False,
+                        "error_code": "dup_name",
+                        "value": new_clean,
+                        "conflict_with": other,
+                        "conflict_kind": "builtin",
+                        "error": f"Base model name conflicts with built-in model: {other}",
+                    }
+
+            other_alias_owner: Dict[str, Tuple[str, str]] = {}
+            for other in builtins:
+                if effective_to_orig.get(other.lower()) == orig:
+                    continue
+                for oa in builtin_aliases.get(other, []):
+                    other_alias_owner.setdefault(oa.lower(), (other, "builtin"))
+
+            custom_parsed = lora_indexer._parse_custom_base_models(local_raw.get("custom_base_models"))
+            for cname, caliases in custom_parsed:
+                if new_clean.lower() == cname.lower():
+                    return {
+                        "ok": False,
+                        "error_code": "dup_name",
+                        "value": new_clean,
+                        "conflict_with": cname,
+                        "conflict_kind": "custom",
+                        "error": f"Base model name conflicts with custom model: {cname}",
+                    }
+                derived = lora_indexer._derive_custom_base_model_aliases(cname, caliases)
+                for dk in derived.keys():
+                    other_alias_owner.setdefault(dk, (cname, "custom"))
+
+            for a in cleaned_aliases:
+                hit = other_alias_owner.get(a.lower())
+                if hit:
+                    owner_name, owner_kind = hit
+                    return {
+                        "ok": False,
+                        "error_code": "dup_alias_other",
+                        "value": a,
+                        "conflict_with": owner_name,
+                        "conflict_kind": owner_kind,
+                        "error": f"Alias '{a}' is already used by {owner_name}.",
+                    }
+
+            # Build minimal diff in local_raw.
+            raw_renames = (
+                dict(local_raw["renamed_base_models"])
+                if isinstance(local_raw.get("renamed_base_models"), dict)
+                else {}
+            )
+            renames_out = {
+                str(k).strip(): str(v).strip()
+                for k, v in raw_renames.items()
+                if str(k).strip() and str(v).strip() and str(k).strip().lower() != orig.lower()
+            }
+            if new_clean != orig:
+                renames_out[orig] = new_clean
+            if renames_out:
+                local_raw["renamed_base_models"] = renames_out
+            else:
+                local_raw.pop("renamed_base_models", None)
+
+            default_keys_for_orig = default_keys_by_orig.get(orig, {})
+            existing_disabled = {
+                str(x).strip().lower()
+                for x in (local_raw.get("disabled_aliases") if isinstance(local_raw.get("disabled_aliases"), list) else [])
+                if str(x).strip()
+            }
+            disabled_out = existing_disabled - set(default_keys_for_orig.keys())
+            for dk_low in default_keys_for_orig.keys():
+                if dk_low not in seen_self:
+                    disabled_out.add(dk_low)
+            if disabled_out:
+                local_raw["disabled_aliases"] = sorted(disabled_out)
+            else:
+                local_raw.pop("disabled_aliases", None)
+
+            raw_local_aliases = (
+                dict(local_raw["aliases"]) if isinstance(local_raw.get("aliases"), dict) else {}
+            )
+            aliases_out: Dict[str, str] = {}
+            target_lows = {old_clean.lower(), orig.lower(), new_clean.lower()}
+            for lk, lv in raw_local_aliases.items():
+                lks = str(lk).strip()
+                lvs = str(lv).strip()
+                if not lks or not lvs:
+                    continue
+                if lvs.lower() in target_lows or lks.lower() in seen_self:
+                    continue
+                aliases_out[lks] = lvs
+            for a in cleaned_aliases:
+                dk_raw = default_keys_for_orig.get(a.lower())
+                if dk_raw is not None and a == dk_raw:
+                    continue
+                aliases_out[a] = new_clean
+            if aliases_out:
+                local_raw["aliases"] = aliases_out
+            else:
+                local_raw.pop("aliases", None)
+
+            _write_json_atomic(self._paths.local_base_models_file, local_raw)
+            self._reload_indexers_base_models()
+
+        return {
+            "ok": True,
+            "saved_name": new_clean,
+            "path": str(self._paths.local_base_models_file),
+            "base_models": self._build_base_models_info(),
+        }
+
+    def reset_builtin_base_model(self, name: str) -> Dict[str, Any]:
+        """Clear local overrides for a single built-in base model."""
+        clean = str(name or "").strip()
+        with self._config_lock:
+            defaults_raw = _read_json_dict(self._paths.default_base_models_file)
+            local_raw = _read_json_dict(self._paths.local_base_models_file)
+            _, _, _, effective_to_orig, default_keys_by_orig = self._compute_builtin_state(
+                defaults_raw, local_raw
+            )
+            orig = effective_to_orig.get(clean.lower())
+            if not orig:
+                return {"ok": False, "error": f"Built-in base model not found: {clean}"}
+
+            if isinstance(local_raw.get("renamed_base_models"), dict):
+                renames_out = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in local_raw["renamed_base_models"].items()
+                    if str(k).strip() and str(v).strip() and str(k).strip().lower() != orig.lower()
+                }
+                if renames_out:
+                    local_raw["renamed_base_models"] = renames_out
+                else:
+                    local_raw.pop("renamed_base_models", None)
+
+            default_keys_for_orig = default_keys_by_orig.get(orig, {})
+            if isinstance(local_raw.get("disabled_aliases"), list):
+                disabled_out = sorted(
+                    {
+                        str(x).strip().lower()
+                        for x in local_raw["disabled_aliases"]
+                        if str(x).strip() and str(x).strip().lower() not in default_keys_for_orig
+                    }
+                )
+                if disabled_out:
+                    local_raw["disabled_aliases"] = disabled_out
+                else:
+                    local_raw.pop("disabled_aliases", None)
+
+            if isinstance(local_raw.get("aliases"), dict):
+                target_lows = {clean.lower(), orig.lower()}
+                aliases_out = {
+                    str(lk).strip(): str(lv).strip()
+                    for lk, lv in local_raw["aliases"].items()
+                    if str(lk).strip()
+                    and str(lv).strip()
+                    and str(lv).strip().lower() not in target_lows
+                    and str(lk).strip().lower() not in default_keys_for_orig
+                }
+                if aliases_out:
+                    local_raw["aliases"] = aliases_out
+                else:
+                    local_raw.pop("aliases", None)
+
+            _write_json_atomic(self._paths.local_base_models_file, local_raw)
+            self._reload_indexers_base_models()
+
+        return {
+            "ok": True,
+            "restored_name": orig,
+            "base_models": self._build_base_models_info(),
         }
 
     def add_custom_base_model(self, name: str, aliases_csv: str = "") -> Dict[str, Any]:

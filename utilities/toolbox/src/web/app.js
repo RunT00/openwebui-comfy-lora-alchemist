@@ -12,7 +12,7 @@
     prefs: {},
     loraStatus: {},
     modelStatus: {},
-    baseModels: { builtin: [], builtin_aliases: {}, custom: [], local_file: "" },
+    baseModels: { builtin: [], builtin_aliases: {}, builtin_meta: {}, custom: [], local_file: "" },
     loraPreview: [],
     loraFilter: "all",
     modelPreview: [],
@@ -1456,51 +1456,270 @@
       });
     }
     const builtins = state.baseModels.builtin || [];
+    const metaMap = state.baseModels.builtin_meta || {};
     const box = $("bmBuiltinChips");
     box.innerHTML = builtins
-      .map((b) => `<button type="button" class="chip chip-btn" data-builtin-bm="${esc(b)}" title="${esc(t("settings_base_builtin_tip"))}">${esc(b)}</button>`)
+      .map((b) => {
+        const isMod = Boolean(metaMap[b] && metaMap[b].overridden);
+        return `<button type="button" class="chip chip-btn ${isMod ? "input-dirty" : ""}" data-builtin-bm="${esc(b)}" title="${esc(t("settings_base_builtin_tip"))}">${esc(b)}${isMod ? " *" : ""}</button>`;
+      })
       .join("");
     box.querySelectorAll("[data-builtin-bm]").forEach((btn) => {
       btn.onclick = () => openBuiltinBaseModelModal(btn.dataset.builtinBm);
     });
   }
 
+  function formatBmApiError(res) {
+    if (!res) return t("err_generic");
+    switch (res.error_code) {
+      case "empty_name":
+        return t("settings_base_builtin_err_empty_name");
+      case "empty_alias":
+        return t("settings_base_builtin_err_empty_alias");
+      case "dup_name":
+        return t("settings_base_builtin_err_dup_name", { val: res.value || "", target: res.conflict_with || "" });
+      case "dup_alias_self":
+        return t("settings_base_builtin_err_dup_self", { val: res.value || "" });
+      case "dup_alias_other":
+        return t("settings_base_builtin_err_dup_other", { val: res.value || "", target: res.conflict_with || "" });
+      default:
+        return res.error || t("err_generic");
+    }
+  }
+
+  function collectOtherBaseModelMaps(currentName) {
+    const curLow = String(currentName || "").toLowerCase();
+    const otherNames = new Map();
+    const otherAliases = new Map();
+    for (const b of state.baseModels.builtin || []) {
+      if (b.toLowerCase() === curLow) continue;
+      otherNames.set(b.toLowerCase(), b);
+      for (const a of (state.baseModels.builtin_aliases || {})[b] || []) {
+        if (!otherAliases.has(a.toLowerCase())) otherAliases.set(a.toLowerCase(), b);
+      }
+    }
+    for (const c of state.baseModels.custom || []) {
+      const cname = String((c && c.name) || "").trim();
+      if (!cname) continue;
+      otherNames.set(cname.toLowerCase(), cname);
+      if (!otherAliases.has(cname.toLowerCase())) otherAliases.set(cname.toLowerCase(), cname);
+      for (const a of (c && c.aliases) || []) {
+        const clean = String(a || "").trim().toLowerCase();
+        if (clean && !otherAliases.has(clean)) otherAliases.set(clean, cname);
+      }
+    }
+    return { otherNames, otherAliases };
+  }
+
   function openBuiltinBaseModelModal(name) {
     const aliasesMap = state.baseModels.builtin_aliases || {};
-    const aliases = Array.isArray(aliasesMap[name]) ? aliasesMap[name] : [];
-    const aliasesHtml = aliases.length
-      ? `<div class="chip-row">${aliases.map((a) => `<button type="button" class="chip chip-btn" data-copy-alias="${esc(a)}">${esc(a)}</button>`).join("")}</div>`
-      : `<div class="field-hint">${esc(t("settings_base_builtin_aliases_empty"))}</div>`;
+    const meta = (state.baseModels.builtin_meta || {})[name] || {};
+    const draftAliases = [...(Array.isArray(aliasesMap[name]) ? aliasesMap[name] : [])];
+    const { otherNames, otherAliases } = collectOtherBaseModelMaps(name);
+
+    const isMod = Boolean(meta.overridden);
+    const badgesHtml = `<span class="badge badge-accent" id="bmModalCountBadge">${esc(t("settings_base_builtin_alias_count", { n: draftAliases.length }))}</span>` +
+      (isMod ? `<span class="badge badge-warn">${esc(t("settings_base_builtin_overridden"))}</span>` : "");
+
+    const bodyHtml = `
+      <div class="field" style="margin-bottom:10px;">
+        <label class="field-label">${esc(t("settings_base_builtin_name"))}</label>
+        <div class="input-row">
+          <input class="input mono" id="bmEditNameInput" value="${esc(name)}" spellcheck="false" autocomplete="off" />
+          <button type="button" class="btn btn-sm" id="bmModalCopyNameBtn">${esc(t("settings_base_builtin_copy_name"))}</button>
+        </div>
+      </div>
+      <div class="detail-section">
+        <div class="detail-section-label">${esc(t("settings_base_builtin_aliases_label"))}</div>
+        <div class="bm-alias-edit-list" id="bmAliasEditList"></div>
+      </div>
+      <div class="detail-section">
+        <div class="detail-section-label">${esc(t("settings_base_builtin_add_label"))}</div>
+        <div class="input-row">
+          <input class="input mono" id="bmAddAliasInput" placeholder="${esc(t("settings_base_builtin_add_ph"))}" spellcheck="false" autocomplete="off" />
+          <button type="button" class="btn btn-sm" id="bmAddAliasBtn">${esc(t("settings_base_builtin_add_btn"))}</button>
+        </div>
+      </div>
+      <div class="bm-validation-err hidden" id="bmModalError"></div>`;
+
+    const actionsHtml =
+      (isMod ? `<button type="button" class="btn btn-danger" id="bmModalResetBtn">${esc(t("settings_base_builtin_reset"))}</button>` : "") +
+      `<button type="button" class="btn btn-primary" id="bmModalSaveBtn">${esc(t("settings_base_builtin_save"))}</button>`;
+
     openKpiModal({
       title: name,
       subtitle: t("settings_base_builtin_modal_sub"),
-      badgesHtml: `<span class="badge badge-accent">${esc(t("settings_base_builtin_alias_count", { n: aliases.length }))}</span>`,
-      bodyHtml: `
-        <div class="detail-kv" style="margin-bottom:4px;">
-          <div class="dk">${esc(t("settings_base_builtin_name"))}</div>
-          <div class="dv">${esc(name)}</div>
-        </div>
-        <div class="detail-section">
-          <div class="detail-section-label">${esc(t("settings_base_builtin_aliases_label"))}</div>
-          ${aliasesHtml}
-        </div>`,
-      actionsHtml: `<button type="button" class="btn" id="bmModalCopyNameBtn">${esc(t("settings_base_builtin_copy_name"))}</button>`,
+      badgesHtml,
+      bodyHtml,
+      actionsHtml,
       onBind: (body, actions) => {
-        const copyNameBtn = actions.querySelector("#bmModalCopyNameBtn");
+        const nameInput = body.querySelector("#bmEditNameInput");
+        const listEl = body.querySelector("#bmAliasEditList");
+        const addInput = body.querySelector("#bmAddAliasInput");
+        const addBtn = body.querySelector("#bmAddAliasBtn");
+        const errBox = body.querySelector("#bmModalError");
+        const countBadge = $("bmModalCountBadge");
+        const saveBtn = actions.querySelector("#bmModalSaveBtn");
+        const resetBtn = actions.querySelector("#bmModalResetBtn");
+        const copyNameBtn = body.querySelector("#bmModalCopyNameBtn");
+
+        const showErr = (msg) => {
+          if (!msg) {
+            errBox.textContent = "";
+            errBox.classList.add("hidden");
+          } else {
+            errBox.textContent = msg;
+            errBox.classList.remove("hidden");
+          }
+        };
+
+        const validateDraft = (candidateName, candidateAliases) => {
+          const cleanName = String(candidateName || "").trim();
+          if (!cleanName) return t("settings_base_builtin_err_empty_name");
+          if (otherNames.has(cleanName.toLowerCase())) {
+            return t("settings_base_builtin_err_dup_name", { val: cleanName, target: otherNames.get(cleanName.toLowerCase()) });
+          }
+          const seen = new Set();
+          for (const rawA of candidateAliases) {
+            const a = String(rawA || "").trim();
+            if (!a) return t("settings_base_builtin_err_empty_alias");
+            const low = a.toLowerCase();
+            if (seen.has(low)) return t("settings_base_builtin_err_dup_self", { val: a });
+            seen.add(low);
+            if (otherAliases.has(low)) {
+              return t("settings_base_builtin_err_dup_other", { val: a, target: otherAliases.get(low) });
+            }
+          }
+          return "";
+        };
+
+        const renderAliasRows = () => {
+          if (countBadge) {
+            countBadge.textContent = t("settings_base_builtin_alias_count", { n: draftAliases.length });
+          }
+          if (!draftAliases.length) {
+            listEl.innerHTML = `<div class="field-hint">${esc(t("settings_base_builtin_aliases_empty"))}</div>`;
+            return;
+          }
+          listEl.innerHTML = draftAliases.map((a, idx) => `
+            <div class="bm-alias-edit-row">
+              <input class="input mono" data-bm-alias-idx="${idx}" value="${esc(a)}" spellcheck="false" autocomplete="off" />
+              <button type="button" class="btn btn-sm btn-ghost" data-bm-alias-copy="${idx}" title="${esc(t("common_copy"))}">${esc(t("common_copy"))}</button>
+              <button type="button" class="btn btn-sm btn-danger" data-bm-alias-rm="${idx}" title="${esc(t("settings_base_remove"))}">×</button>
+            </div>`).join("");
+
+          listEl.querySelectorAll("[data-bm-alias-idx]").forEach((inp) => {
+            inp.oninput = () => {
+              const i = Number(inp.dataset.bmAliasIdx);
+              draftAliases[i] = inp.value;
+              showErr(validateDraft(nameInput.value, draftAliases));
+            };
+          });
+          listEl.querySelectorAll("[data-bm-alias-copy]").forEach((btn) => {
+            btn.onclick = async () => {
+              const val = String(draftAliases[Number(btn.dataset.bmAliasCopy)] || "").trim();
+              if (!val) return;
+              const res = await api().copy_to_clipboard(val);
+              if (res && res.ok) toast(t("common_copied"), "ok");
+              else toast(t("toast_copy_fail"), "err");
+            };
+          });
+          listEl.querySelectorAll("[data-bm-alias-rm]").forEach((btn) => {
+            btn.onclick = () => {
+              draftAliases.splice(Number(btn.dataset.bmAliasRm), 1);
+              renderAliasRows();
+              showErr(validateDraft(nameInput.value, draftAliases));
+            };
+          });
+        };
+
+        const addNewAliasesFromInput = () => {
+          const raw = (addInput.value || "").replaceAll("，", ",");
+          const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+          if (!parts.length) {
+            toast(t("toast_input_empty"), "warn");
+            return;
+          }
+          const testList = [...draftAliases];
+          for (const p of parts) {
+            const dupMsg = validateDraft(nameInput.value || name, [...testList, p]);
+            if (dupMsg) {
+              showErr(dupMsg);
+              return;
+            }
+            testList.push(p);
+          }
+          draftAliases.splice(0, draftAliases.length, ...testList);
+          addInput.value = "";
+          renderAliasRows();
+          showErr(validateDraft(nameInput.value, draftAliases));
+          listEl.scrollTop = listEl.scrollHeight;
+        };
+
         if (copyNameBtn) {
           copyNameBtn.onclick = async () => {
-            const res = await api().copy_to_clipboard(name);
+            const val = (nameInput.value || "").trim() || name;
+            const res = await api().copy_to_clipboard(val);
             if (res && res.ok) toast(t("common_copied"), "ok");
             else toast(t("toast_copy_fail"), "err");
           };
         }
-        body.querySelectorAll("[data-copy-alias]").forEach((btn) => {
-          btn.onclick = async () => {
-            const res = await api().copy_to_clipboard(btn.dataset.copyAlias);
-            if (res && res.ok) toast(t("common_copied"), "ok");
-            else toast(t("toast_copy_fail"), "err");
+        nameInput.oninput = () => showErr(validateDraft(nameInput.value, draftAliases));
+        addBtn.onclick = addNewAliasesFromInput;
+        addInput.onkeydown = (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            addNewAliasesFromInput();
+          }
+        };
+
+        saveBtn.onclick = async () => {
+          // If the user typed a pending alias without clicking Add, validate and include it.
+          const pendingRaw = (addInput.value || "").replaceAll("，", ",");
+          const pendingParts = pendingRaw.split(",").map((s) => s.trim()).filter(Boolean);
+          const finalAliases = [...draftAliases.map((s) => String(s || "").trim()), ...pendingParts];
+          const finalName = String(nameInput.value || "").trim();
+          const localErr = validateDraft(finalName, finalAliases);
+          if (localErr) {
+            showErr(localErr);
+            return;
+          }
+          saveBtn.disabled = true;
+          try {
+            const res = await api().save_builtin_base_model(name, finalName, finalAliases);
+            if (!res || !res.ok) {
+              showErr(formatBmApiError(res));
+              return;
+            }
+            state.baseModels = res.base_models;
+            renderBaseModels();
+            toast(t("settings_base_builtin_saved", { name: res.saved_name || finalName }), "ok");
+            closeKpiModal();
+          } finally {
+            saveBtn.disabled = false;
+          }
+        };
+
+        if (resetBtn) {
+          resetBtn.onclick = async () => {
+            const ok = await confirmDialog(
+              t("settings_base_builtin_reset_title"),
+              t("settings_base_builtin_reset_body", { name })
+            );
+            if (!ok) return;
+            const res = await api().reset_builtin_base_model(name);
+            if (!res || !res.ok) {
+              showErr(formatBmApiError(res));
+              return;
+            }
+            state.baseModels = res.base_models;
+            renderBaseModels();
+            toast(t("settings_base_builtin_reset_done", { name: res.restored_name || name }), "ok");
+            closeKpiModal();
           };
-        });
+        }
+
+        renderAliasRows();
       },
     });
   }
@@ -3285,7 +3504,7 @@
     state.theme = state.prefs.ui_theme || "dark";
     state.loraStatus = res.lora_status || {};
     state.modelStatus = res.model_status || {};
-    state.baseModels = res.base_models || { builtin: [], builtin_aliases: {}, custom: [] };
+    state.baseModels = res.base_models || { builtin: [], builtin_aliases: {}, builtin_meta: {}, custom: [] };
 
     applyTheme();
     populateSettings();

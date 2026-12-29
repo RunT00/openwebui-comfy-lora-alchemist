@@ -135,6 +135,29 @@ def load_base_model_config(
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return
+        raw_disabled = data.get("disabled_aliases")
+        if isinstance(raw_disabled, list):
+            for x in raw_disabled:
+                dkey = str(x).strip().lower()
+                if dkey:
+                    aliases.pop(dkey, None)
+        raw_renames = data.get("renamed_base_models")
+        if isinstance(raw_renames, dict):
+            rename_map = {
+                str(k).strip().lower(): str(v).strip()
+                for k, v in raw_renames.items()
+                if str(k).strip() and str(v).strip()
+            }
+            if rename_map:
+                for ak, av in list(aliases.items()):
+                    if av.lower() in rename_map:
+                        aliases[ak] = rename_map[av.lower()]
+                for idx, ex in enumerate(examples):
+                    if ex.lower() in rename_map:
+                        examples[idx] = rename_map[ex.lower()]
+                deduped_ex: list[str] = []
+                _append_unique(deduped_ex, examples)
+                examples[:] = deduped_ex
         raw_aliases = data.get("aliases")
         if isinstance(raw_aliases, dict):
             for k, v in raw_aliases.items():
