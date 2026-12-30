@@ -41,6 +41,8 @@ window.I18N = {
     common_tree_collapse_all: "全部折叠",
     common_tree_search: "过滤文件或目录...",
     common_tree_empty: "目录为空或没有匹配项",
+    common_tree_dir_empty: "空",
+    common_tree_clear_filter: "清除筛选",
     common_tree_summary: "{dirs} 目录 · {files} 文件 · 已索引 {indexed} · {size}",
     common_tree_truncated: "（仅前 3000 个）",
     common_tree_unindexed: "未索引",
@@ -187,6 +189,7 @@ window.I18N = {
     err_failed: "操作失败",
     err_generic: "出错了",
     err_unknown: "未知错误",
+    err_init_api: "后端初始化失败",
 
     lora_title: "LoRA 整理",
     lora_subtitle: "索引元数据，按分类整理 LoRA。",
@@ -489,6 +492,8 @@ window.I18N = {
     common_tree_collapse_all: "Collapse all",
     common_tree_search: "Filter files or folders...",
     common_tree_empty: "Empty or no matches",
+    common_tree_dir_empty: "empty",
+    common_tree_clear_filter: "Clear filter",
     common_tree_summary: "{dirs} dirs · {files} files · {indexed} indexed · {size}",
     common_tree_truncated: " (first 3000)",
     common_tree_unindexed: "Unindexed",
@@ -635,6 +640,7 @@ window.I18N = {
     err_failed: "Failed",
     err_generic: "Error",
     err_unknown: "Unknown error",
+    err_init_api: "Failed to initialize backend API",
 
     lora_title: "LoRA Organizer",
     lora_subtitle: "Index metadata and organize LoRAs.",

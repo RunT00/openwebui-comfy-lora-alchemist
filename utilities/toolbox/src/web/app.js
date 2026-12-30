@@ -189,7 +189,9 @@
     });
     $("modeBadge").textContent = state.mode === "repo" ? t("mode_repo") : t("mode_standalone");
     renderKeyToggleIcon();
-    $("themeToggleBtn").title = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
+    const themeLbl = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
+    $("themeToggleBtn").title = themeLbl;
+    $("themeToggleBtn").setAttribute("aria-label", themeLbl);
     renderSidebarPills();
     renderLoraStatus();
     renderModelStatus();
@@ -222,7 +224,9 @@
     } else {
       icon.innerHTML = `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>`;
     }
-    $("themeToggleBtn").title = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
+    const themeLbl = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
+    $("themeToggleBtn").title = themeLbl;
+    $("themeToggleBtn").setAttribute("aria-label", themeLbl);
   }
 
   function switchTab(tabName, persist = true) {
@@ -738,7 +742,7 @@
             <span class="tree-spacer"></span>
             <span class="tree-size">${esc(formatBytes(n.size))}</span>
           </div>
-          <ul class="tree-children">${inner || `<li><div class="tree-row" style="color:var(--text-dim); font-size:11.5px;">(empty)</div></li>`}</ul>
+          <ul class="tree-children">${inner || `<li><div class="tree-row" style="color:var(--text-dim); font-size:11.5px;">(${esc(t("common_tree_dir_empty"))})</div></li>`}</ul>
         </li>`;
       }
       const bmBadge = n.base_model ? `<span class="badge badge-accent">${esc(n.base_model)}</span>` : "";
@@ -796,7 +800,7 @@
     const matchedFiles = (q || distFilter) ? countTreeFiles(filtered) : (s.files ?? 0);
     const filterLabel = distFilter === "__unindexed__" ? t("kpi_unindexed_filter") : distFilter;
     const filterChipHtml = distFilter
-      ? `<span class="tree-active-filter" style="margin-left:auto;">${esc(t("common_tree_filter_active", { val: filterLabel }))} · ${esc(t("common_tree_filter_matched", { n: matchedFiles }))}<button type="button" data-clear-dist="${esc(kind)}" title="Clear">×</button></span>`
+      ? `<span class="tree-active-filter" style="margin-left:auto;">${esc(t("common_tree_filter_active", { val: filterLabel }))} · ${esc(t("common_tree_filter_matched", { n: matchedFiles }))}<button type="button" data-clear-dist="${esc(kind)}" title="${esc(t("common_tree_clear_filter"))}" aria-label="${esc(t("common_tree_clear_filter"))}">×</button></span>`
       : "";
     if (!filtered.length) {
       box.innerHTML = `<div class="tree-wrap">
@@ -2235,10 +2239,10 @@
       const pinControls = pin.enabled
         ? `<div class="latent-pin-box">
              <span class="latent-dim-label">${esc(t("wizard_latent_w_label"))}</span>
-             <input type="number" min="64" step="8" data-lat-w="${esc(nid)}" value="${esc(pin.w)}" placeholder="W" />
+             <input type="number" min="64" step="8" data-lat-w="${esc(nid)}" value="${esc(pin.w)}" placeholder="${esc(t("wizard_latent_w_label"))}" />
              <span style="color:var(--text-dim)">×</span>
              <span class="latent-dim-label">${esc(t("wizard_latent_h_label"))}</span>
-             <input type="number" min="64" step="8" data-lat-h="${esc(nid)}" value="${esc(pin.h)}" placeholder="H" />
+             <input type="number" min="64" step="8" data-lat-h="${esc(nid)}" value="${esc(pin.h)}" placeholder="${esc(t("wizard_latent_h_label"))}" />
              <button type="button" class="param-chip-btn" data-lat-toggle="${esc(nid)}">${esc(t("wizard_latent_unpin_btn"))}</button>
            </div>`
         : `<button type="button" class="param-chip-btn" style="margin-left:auto" data-lat-toggle="${esc(nid)}">${esc(t("wizard_latent_pin_btn"))}</button>`;
@@ -2376,7 +2380,7 @@
               <div class="param-edit-item">
                 <label>${esc(k)}=</label>
                 <input data-samp-p="${i}:${esc(k)}" value="${esc(params[k])}" placeholder="${esc(defs[k] ?? "")}" spellcheck="false" autocomplete="off" />
-                <button type="button" class="param-rm-btn" data-samp-prm="${i}:${esc(k)}" title="Remove">×</button>
+                <button type="button" class="param-rm-btn" data-samp-prm="${i}:${esc(k)}" title="${esc(t("settings_base_remove"))}" aria-label="${esc(t("settings_base_remove"))}">×</button>
               </div>`).join("")}</div>`
           : "";
         const unusedHtml = unusedKeys.length
@@ -2532,7 +2536,7 @@
     if (!res || !res.ok) {
       errBox.textContent = (res && res.code === "not_api")
         ? t("wizard_err_not_api")
-        : t("wizard_err_generic", { err: (res && (res.error || res.code)) || "Unknown" });
+        : t("wizard_err_generic", { err: (res && (res.error || res.code)) || t("err_unknown") });
       errBox.classList.remove("hidden");
       return false;
     }
@@ -2697,7 +2701,7 @@
     const warnings = (res && Array.isArray(res.warnings)) ? res.warnings : [];
     renderParseWarnings(warnings);
     if (!res || !res.ok) {
-      errBox.textContent = (res && res.error) || "Parse failed";
+      errBox.textContent = (res && res.error) || t("err_failed");
       errBox.classList.remove("hidden");
       return;
     }
@@ -3125,7 +3129,7 @@
     };
     $("wizScanBtn").onclick = scanWizardWorkflow;
     $("wizPickLoraDirBtn").onclick = async () => {
-      const res = await api().pick_folder("Select LoRA directory", $("wizLoraDir").value || state.config.LORA_DIR || "");
+      const res = await api().pick_folder(t("settings_lora_dir"), $("wizLoraDir").value || state.config.LORA_DIR || "");
       if (res.ok && res.path) {
         $("wizLoraDir").value = res.path;
         $("wizScanLoraBtn").click();
@@ -3373,12 +3377,12 @@
 
     // Settings
     $("cfgPickLoraDir").onclick = async () => {
-      const res = await api().pick_folder("LoRA Directory", $("cfgLoraDir").value);
+      const res = await api().pick_folder(t("settings_lora_dir"), $("cfgLoraDir").value);
       if (res.ok && res.path) { $("cfgLoraDir").value = res.path; refreshSettingsDirtyState(); }
     };
     $("cfgOpenLoraDir").onclick = () => openFolderWithToast($("cfgLoraDir").value);
     $("cfgPickModelDir").onclick = async () => {
-      const res = await api().pick_folder("Model Directory", $("cfgModelDir").value);
+      const res = await api().pick_folder(t("settings_model_dir"), $("cfgModelDir").value);
       if (res.ok && res.path) { $("cfgModelDir").value = res.path; refreshSettingsDirtyState(); }
     };
     $("cfgOpenModelDir").onclick = () => openFolderWithToast($("cfgModelDir").value);
@@ -3419,7 +3423,7 @@
           });
         }
       } else {
-        const msg = t("settings_llm_fail", { err: res.error || "Unknown" });
+        const msg = t("settings_llm_fail", { err: res.error || t("err_unknown") });
         statusEl.textContent = msg;
         setStatusTone(statusEl, "err");
         toast(msg, "err");
@@ -3542,7 +3546,7 @@
     bindDragAndDrop();
     const res = await api().get_bootstrap();
     if (!res || !res.ok) {
-      toast("Failed to initialize backend API", "err");
+      toast(t("err_init_api"), "err");
       return;
     }
     state.mode = res.mode;
