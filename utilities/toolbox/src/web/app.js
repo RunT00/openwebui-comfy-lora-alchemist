@@ -80,6 +80,39 @@
       .replaceAll("'", "&#39;");
   }
 
+  const ICONS = {
+    chevronRight: `<polyline points="9 6 15 12 9 18"></polyline>`,
+    folder: `<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>`,
+    folderOpen: `<path d="M5 19a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1"></path><path d="M3 17l2-7h16l-2 7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>`,
+    file: `<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>`,
+    layers: `<polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline>`,
+    copy: `<rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>`,
+    check: `<polyline points="20 6 9 17 4 12"></polyline>`,
+    trash: `<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>`,
+    x: `<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>`,
+    plus: `<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>`,
+    eye: `<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path><circle cx="12" cy="12" r="3"></circle>`,
+    eyeOff: `<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19"></path><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line>`,
+    stop: `<rect x="6" y="6" width="12" height="12" rx="2"></rect>`,
+  };
+
+  function ico(name, cls = "") {
+    return `<svg class="ico${cls ? ` ${cls}` : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+  }
+
+  function flashCopied(btn) {
+    if (!btn) return;
+    const svg = btn.querySelector("svg");
+    const prevInner = svg ? svg.innerHTML : null;
+    btn.classList.add("is-copied");
+    if (svg && prevInner !== null) svg.innerHTML = ICONS.check;
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.classList.remove("is-copied");
+      if (svg && prevInner !== null) svg.innerHTML = prevInner;
+    }, 1100);
+  }
+
   function toast(msg, kind = "info") {
     const box = $("toastContainer");
     while (box.children.length >= 3) {
@@ -89,10 +122,9 @@
     el.className = `toast ${kind}`;
     el.textContent = msg;
     box.appendChild(el);
-    const ms = kind === "err" ? 3800 : 2600;
+    const ms = kind === "err" ? 3800 : 2500;
     setTimeout(() => {
-      el.style.opacity = "0";
-      el.style.transition = "opacity 200ms";
+      el.classList.add("toast-out");
       setTimeout(() => el.remove(), 220);
     }, ms);
   }
@@ -129,6 +161,15 @@
   // ------------------------------------------------------------------
   // I18N & Theme
   // ------------------------------------------------------------------
+  function renderKeyToggleIcon() {
+    const btn = $("cfgToggleKeyBtn");
+    if (!btn) return;
+    const label = state.keyVisible ? t("settings_hide_key") : t("settings_show_key");
+    btn.innerHTML = ico(state.keyVisible ? "eyeOff" : "eye");
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+
   function applyI18n() {
     document.documentElement.lang = state.lang;
     document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -137,17 +178,25 @@
     document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
       el.placeholder = t(el.dataset.i18nPh);
     });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      el.title = t(el.dataset.i18nTitle);
+    });
+    document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+      el.setAttribute("aria-label", t(el.dataset.i18nAria));
+    });
     document.querySelectorAll(".lang-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.lang === state.lang);
     });
     $("modeBadge").textContent = state.mode === "repo" ? t("mode_repo") : t("mode_standalone");
-    $("cfgToggleKeyBtn").textContent = state.keyVisible ? t("settings_hide_key") : t("settings_show_key");
+    renderKeyToggleIcon();
     $("themeToggleBtn").title = state.theme === "dark" ? t("nav_theme_dark") : t("nav_theme_light");
     renderSidebarPills();
     renderLoraStatus();
     renderModelStatus();
     renderLoraPreview();
     renderModelPreview();
+    renderRollbackPreview("lora");
+    renderRollbackPreview("model");
     renderTree("lora");
     renderTree("model");
     renderBaseModels();
@@ -157,6 +206,7 @@
     renderLogs("model");
     if (state.wizard.loaded) {
       renderWizardLists();
+      updatePreviewDisplay();
     }
   }
 
@@ -363,8 +413,8 @@
         const scText = n.sidecar_count ? ` · ${t("rollback_sidecar_badge", { n: n.sidecar_count })}` : "";
         return `<div class="tree-dir open">
           <div class="tree-row tree-dir-row" style="padding-left:${pad}px;">
-            <span class="tree-caret">▸</span>
-            <span class="tree-icon">📁</span>
+            <span class="tree-caret">${ico("chevronRight")}</span>
+            <span class="tree-icon tree-icon-dir">${ico("folder", "ico-sm")}</span>
             <span class="tree-name">${esc(n.name)}</span>
             <span class="tree-count">${count}${esc(scText)}</span>
           </div>
@@ -376,7 +426,7 @@
         : "";
       const tip = `${n.dst} -> ${n.src}`;
       return `<div class="tree-row" style="padding-left:${pad + 14}px;" title="${esc(tip)}">
-        <span class="tree-icon">${n.is_model ? "🧩" : "📄"}</span>
+        <span class="tree-icon">${ico(n.is_model ? "layers" : "file", "ico-sm")}</span>
         <span class="tree-name">${esc(n.name)}</span>
         <span class="rollback-from-hint mono">← ${esc(n.dst)}</span>
         ${scBadge}
@@ -400,7 +450,7 @@
     }
 
     const st = data.stats || {};
-    if (undoBtn) undoBtn.disabled = false;
+    if (undoBtn) undoBtn.disabled = Boolean(state.tasks[kind] && state.tasks[kind].running);
     if (summaryEl) {
       const chips = [
         `<span class="badge badge-muted">${esc(t("rollback_summary_total", { n: st.total || 0 }))}</span>`,
@@ -680,9 +730,9 @@
         const inner = renderTreeNodesHtml(n.children || [], kind, forceOpenAll);
         return `<li class="tree-dir ${isOpen ? "open" : ""}" data-tree-dir="${esc(n.rel_path)}">
           <div class="tree-row tree-dir-row">
-            <span class="tree-caret">▶</span>
+            <span class="tree-caret">${ico("chevronRight")}</span>
             <input type="checkbox" class="tree-chk" data-tree-dir-chk="1" />
-            <span class="tree-icon">📁</span>
+            <span class="tree-icon tree-icon-dir">${ico("folder", "ico-sm")}</span>
             <span class="tree-name">${esc(n.name)}</span>
             <span class="badge badge-muted">${esc(n._matched_count ?? n.file_count ?? 0)}</span>
             <span class="tree-spacer"></span>
@@ -706,7 +756,7 @@
         <div class="tree-row tree-file-row" data-tree-file="${esc(n.rel_path)}" title="${esc(t("common_tree_click_detail"))}">
           <span style="width:14px; flex-shrink:0;"></span>
           <input type="checkbox" class="tree-chk" data-tree-file-chk="${esc(n.rel_path)}"${checkedAttr} />
-          <span class="tree-icon">🧩</span>
+          <span class="tree-icon">${ico("layers", "ico-sm")}</span>
           <span class="tree-name">${esc(n.name)}</span>
           ${bmBadge}${catBadge}${nsfwBadge}${idxBadge}${scBadge}
           <span class="tree-spacer"></span>
@@ -750,7 +800,7 @@
       : "";
     if (!filtered.length) {
       box.innerHTML = `<div class="tree-wrap">
-        <div class="tree-root-label">📂 ${esc(data.root || data.root_name)}${filterChipHtml}</div>
+        <div class="tree-root-label">${ico("folderOpen", "ico-sm")} ${esc(data.root || data.root_name)}${filterChipHtml}</div>
         <div class="empty-state" style="border:none;">${esc(t("common_tree_empty"))}</div>
       </div>`;
       const clr = box.querySelector("[data-clear-dist]");
@@ -766,7 +816,7 @@
       return;
     }
     box.innerHTML = `<div class="tree-wrap">
-      <div class="tree-root-label">📂 ${esc(data.root || data.root_name)}${filterChipHtml}</div>
+      <div class="tree-root-label">${ico("folderOpen", "ico-sm")} ${esc(data.root || data.root_name)}${filterChipHtml}</div>
       <ul class="tree-node">${renderTreeNodesHtml(filtered, kind, Boolean(q || distFilter))}</ul>
     </div>`;
     const clr = box.querySelector("[data-clear-dist]");
@@ -897,8 +947,7 @@
     const bodyEl = $("kpiModalBody");
     const actionsEl = $("kpiModalActions");
     bodyEl.innerHTML = bodyHtml || "";
-    actionsEl.innerHTML = `${actionsHtml || ""}<button type="button" class="btn btn-primary" id="kpiModalCloseBtn">${esc(t("detail_close"))}</button>`;
-    $("kpiModalCloseBtn").onclick = closeKpiModal;
+    actionsEl.innerHTML = actionsHtml || "";
     if (typeof onBind === "function") onBind(bodyEl, actionsEl);
     $("kpiModal").classList.add("open");
   }
@@ -939,7 +988,7 @@
           <div class="dk">${esc(t("kpi_field_mtime"))}</div><div class="dv">${esc(info.mtime || "—")}</div>
           <div class="dk">${esc(t("kpi_field_path"))}</div><div class="dv">${esc(info.path || "—")}</div>
         </div>
-        ${info.exists ? `<button type="button" class="btn btn-sm" style="margin-top:4px; align-self:flex-start;" data-reveal-path="${esc(info.path)}">${esc(isMirror ? t("kpi_btn_reveal_mirror") : t("kpi_btn_reveal_ws"))}</button>` : ""}
+        ${info.exists ? `<button type="button" class="btn btn-icon btn-sm" style="margin-top:4px; align-self:flex-start;" data-reveal-path="${esc(info.path)}" title="${esc(isMirror ? t("kpi_btn_reveal_mirror") : t("kpi_btn_reveal_ws"))}" aria-label="${esc(isMirror ? t("kpi_btn_reveal_mirror") : t("kpi_btn_reveal_ws"))}">${ico("folderOpen", "ico-sm")}</button>` : ""}
       </div>`;
     let diffHtml = "";
     if (ms.synced) {
@@ -1154,7 +1203,10 @@
     const isLora = kind === "lora";
     const btn = $(isLora ? "loraRefreshBtn" : "modelRefreshBtn");
     if (btn && btn.disabled) return;
-    if (btn) btn.disabled = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-spinning");
+    }
     try {
       const rollbackPanel = $(isLora ? "panel-lora-rollback" : "panel-model-rollback");
       const shouldRefreshRollback = Boolean(
@@ -1185,7 +1237,10 @@
     } catch (err) {
       toast(String(err || t("err_refresh_failed")), "err");
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("is-spinning");
+      }
     }
   }
 
@@ -1240,16 +1295,25 @@
     const badge = $(isLora ? "loraRunningBadge" : "modelRunningBadge");
     const stopBtn = $(isLora ? "loraStopBtn" : "modelStopBtn");
     const actionIds = isLora
-      ? ["loraIndexBtn", "loraPreviewBtn", "loraOrganizeBtn", "loraUndoBtn"]
-      : ["modelIndexBtn", "modelVerifyBtn", "modelPreviewBtn", "modelOrganizeBtn", "modelUndoBtn"];
-    actionIds.forEach((id) => { $(id).disabled = running; });
+      ? ["loraIndexBtn", "loraPreviewBtn", "loraOrganizeBtn", "loraRollbackUndoBtn"]
+      : ["modelIndexBtn", "modelVerifyBtn", "modelPreviewBtn", "modelOrganizeBtn", "modelRollbackUndoBtn"];
+    actionIds.forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      if (id.endsWith("RollbackUndoBtn") && !running) {
+        const rb = state.rollback[tool];
+        el.disabled = !rb || !rb.has_manifest;
+      } else {
+        el.disabled = running;
+      }
+    });
     const treeReindexBtn = $(isLora ? "loraTreeReindexBtn" : "modelTreeReindexBtn");
     if (treeReindexBtn) treeReindexBtn.disabled = running;
     const detailReindexBtn = $("detailReindexBtn");
     if (detailReindexBtn && state.detailKind === tool) detailReindexBtn.disabled = running;
     stopBtn.classList.toggle("hidden", !running);
     stopBtn.disabled = stopping;
-    stopBtn.textContent = stopping ? t("common_stopping") : t("common_stop");
+    stopBtn.innerHTML = `${ico("stop", "ico-sm")}<span>${esc(stopping ? t("common_stopping") : t("common_stop"))}</span>`;
     if (running) {
       badge.classList.remove("hidden", "badge-info", "badge-warn");
       badge.classList.add(stopping ? "badge-warn" : "badge-info");
@@ -1438,7 +1502,7 @@
         const alText = (item.aliases || []).length ? ` <span class="badge badge-muted">${esc(item.aliases.join(", "))}</span>` : "";
         return `<div class="bm-row">
           <div><strong>${esc(item.name)}</strong>${alText}</div>
-          <button class="btn btn-sm btn-danger" data-remove-bm="${esc(item.name)}">${esc(t("settings_base_remove"))}</button>
+          <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" data-remove-bm="${esc(item.name)}" title="${esc(t("settings_base_remove"))}" aria-label="${esc(t("settings_base_remove"))}">${ico("trash", "ico-sm")}</button>
         </div>`;
       }).join("");
       customBox.querySelectorAll("[data-remove-bm]").forEach((btn) => {
@@ -1526,7 +1590,7 @@
         <label class="field-label">${esc(t("settings_base_builtin_name"))}</label>
         <div class="input-row">
           <input class="input mono" id="bmEditNameInput" value="${esc(name)}" spellcheck="false" autocomplete="off" />
-          <button type="button" class="btn btn-sm" id="bmModalCopyNameBtn">${esc(t("settings_base_builtin_copy_name"))}</button>
+          <button type="button" class="btn btn-icon btn-sm" id="bmModalCopyNameBtn" title="${esc(t("settings_base_builtin_copy_name"))}" aria-label="${esc(t("settings_base_builtin_copy_name"))}">${ico("copy", "ico-sm")}</button>
         </div>
       </div>
       <div class="detail-section">
@@ -1537,7 +1601,7 @@
         <div class="detail-section-label">${esc(t("settings_base_builtin_add_label"))}</div>
         <div class="input-row">
           <input class="input mono" id="bmAddAliasInput" placeholder="${esc(t("settings_base_builtin_add_ph"))}" spellcheck="false" autocomplete="off" />
-          <button type="button" class="btn btn-sm" id="bmAddAliasBtn">${esc(t("settings_base_builtin_add_btn"))}</button>
+          <button type="button" class="btn btn-icon btn-sm" id="bmAddAliasBtn" title="${esc(t("settings_base_builtin_add_btn"))}" aria-label="${esc(t("settings_base_builtin_add_btn"))}">${ico("plus", "ico-sm")}</button>
         </div>
       </div>
       <div class="bm-validation-err hidden" id="bmModalError"></div>`;
@@ -1604,8 +1668,8 @@
           listEl.innerHTML = draftAliases.map((a, idx) => `
             <div class="bm-alias-edit-row">
               <input class="input mono" data-bm-alias-idx="${idx}" value="${esc(a)}" spellcheck="false" autocomplete="off" />
-              <button type="button" class="btn btn-sm btn-ghost" data-bm-alias-copy="${idx}" title="${esc(t("common_copy"))}">${esc(t("common_copy"))}</button>
-              <button type="button" class="btn btn-sm btn-danger" data-bm-alias-rm="${idx}" title="${esc(t("settings_base_remove"))}">×</button>
+              <button type="button" class="btn btn-icon btn-sm btn-ghost" data-bm-alias-copy="${idx}" title="${esc(t("common_copy"))}" aria-label="${esc(t("common_copy"))}">${ico("copy", "ico-sm")}</button>
+              <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" data-bm-alias-rm="${idx}" title="${esc(t("settings_base_remove"))}" aria-label="${esc(t("settings_base_remove"))}">${ico("trash", "ico-sm")}</button>
             </div>`).join("");
 
           listEl.querySelectorAll("[data-bm-alias-idx]").forEach((inp) => {
@@ -1620,7 +1684,7 @@
               const val = String(draftAliases[Number(btn.dataset.bmAliasCopy)] || "").trim();
               if (!val) return;
               const res = await api().copy_to_clipboard(val);
-              if (res && res.ok) toast(t("common_copied"), "ok");
+              if (res && res.ok) { flashCopied(btn); toast(t("common_copied"), "ok"); }
               else toast(t("toast_copy_fail"), "err");
             };
           });
@@ -1660,7 +1724,7 @@
           copyNameBtn.onclick = async () => {
             const val = (nameInput.value || "").trim() || name;
             const res = await api().copy_to_clipboard(val);
-            if (res && res.ok) toast(t("common_copied"), "ok");
+            if (res && res.ok) { flashCopied(copyNameBtn); toast(t("common_copied"), "ok"); }
             else toast(t("toast_copy_fail"), "err");
           };
         }
@@ -1744,7 +1808,7 @@
     $("settingsInfoGrid").innerHTML = rows.map(([k, v, openPath]) => `
       <div class="info-key">${esc(k)}</div>
       <div class="info-val">${esc(v || "—")}</div>
-      <div>${openPath ? `<button class="btn btn-sm btn-ghost" data-open-path="${esc(openPath)}">${esc(t("common_open_dir"))}</button>` : ""}</div>
+      <div>${openPath ? `<button type="button" class="btn btn-icon btn-sm btn-ghost" data-open-path="${esc(openPath)}" title="${esc(t("common_open_dir"))}" aria-label="${esc(t("common_open_dir"))}">${ico("folderOpen", "ico-sm")}</button>` : ""}</div>
     `).join("");
     $("settingsInfoGrid").querySelectorAll("[data-open-path]").forEach((btn) => {
       btn.onclick = () => openFolderWithToast(btn.dataset.openPath);
@@ -1957,20 +2021,17 @@
   function updatePreviewDisplay() {
     const multi = state.wizard.profiles.length > 1;
     $("wizPreviewSwitch").style.display = multi ? "inline-grid" : "none";
-    $("wizCopyAllBtn").style.display = multi ? "inline-flex" : "none";
-    const saveAllBtn = $("wizSaveAllBtn");
-    if (saveAllBtn) saveAllBtn.style.display = multi ? "inline-flex" : "none";
     document.querySelectorAll("[data-pmode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.pmode === state.wizard.previewMode);
     });
-    const rawText = (multi && state.wizard.previewMode === "all")
+    const showAll = multi && state.wizard.previewMode === "all";
+    const rawText = showAll
       ? (getAllRenderedText() || "=== start ===\n...\n=== end ===")
       : (state.wizard.lastBlock || "=== start ===\n...\n=== end ===");
     $("wizPreviewBlock").innerHTML = highlightProfileBlock(rawText);
-    const hasBlock = Boolean(state.wizard.lastBlock);
+    const hasBlock = showAll ? Boolean(getAllRenderedText()) : Boolean(state.wizard.lastBlock);
     $("wizCopyBtn").disabled = !hasBlock;
     $("wizSaveBtn").disabled = !hasBlock;
-    if (saveAllBtn) saveAllBtn.disabled = !multi || !getAllRenderedText();
   }
 
   async function deleteWizardProfile(idx) {
@@ -2020,7 +2081,7 @@
     }
     bar.classList.remove("hidden");
     tabs.innerHTML = state.wizard.profiles.map((p, idx) =>
-      `<button type="button" class="profile-tab ${idx === state.wizard.activeIndex ? "active" : ""}" data-pidx="${idx}"><span>${esc(p.profile_name || `Profile_${idx + 1}`)}</span><span class="profile-tab-close" role="button" tabindex="0" data-pdel="${idx}" title="${esc(t("wizard_profile_del"))}">×</span></button>`
+      `<button type="button" class="profile-tab ${idx === state.wizard.activeIndex ? "active" : ""}" data-pidx="${idx}"><span>${esc(p.profile_name || `Profile_${idx + 1}`)}</span><span class="profile-tab-close" role="button" tabindex="0" data-pdel="${idx}" title="${esc(t("wizard_profile_del"))}">${ico("x", "ico-sm")}</span></button>`
     ).join("");
     tabs.querySelectorAll("[data-pidx]").forEach((btn) => {
       btn.onclick = () => switchWizardProfile(Number(btn.dataset.pidx));
@@ -2102,7 +2163,7 @@
       htmlParts.push(`<div class="node-item">
         <span class="badge badge-info">${esc(t("wizard_manual_add"))}</span>
         <span class="mono" style="flex:1">${esc(entry)}</span>
-        <button class="btn btn-sm btn-ghost" data-rm-manual="${idx}">×</button>
+        <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" data-rm-manual="${idx}" title="${esc(t("settings_base_remove"))}">${ico("x", "ico-sm")}</button>
       </div>`);
     });
     box.innerHTML = htmlParts.join("");
@@ -2141,7 +2202,7 @@
     const manualHtml = manualArr.map((entry, idx) => `<div class="node-item" style="align-items:center;">
       <span class="badge badge-info">${esc(t("wizard_manual_add"))}</span>
       <span class="mono" style="flex:1">${esc(entry)}</span>
-      <button type="button" class="btn btn-sm btn-ghost" data-s-rm-manual="${idx}">×</button>
+      <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" data-s-rm-manual="${idx}" title="${esc(t("settings_base_remove"))}">${ico("x", "ico-sm")}</button>
     </div>`);
     box.innerHTML = [...autoHtml, ...manualHtml].join("");
     box.querySelectorAll("[data-node-id]").forEach((cb) => {
@@ -2194,7 +2255,7 @@
     const manualHtml = manualArr.map((entry, idx) => `<div class="node-item" style="align-items:center;">
       <span class="badge badge-info">${esc(t("wizard_manual_add"))}</span>
       <span class="mono" style="flex:1">${esc(entry)}</span>
-      <button type="button" class="btn btn-sm btn-ghost" data-lat-rm-manual="${idx}">×</button>
+      <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" data-lat-rm-manual="${idx}" title="${esc(t("settings_base_remove"))}">${ico("x", "ico-sm")}</button>
     </div>`);
     box.innerHTML = [...autoHtml, ...manualHtml].join("");
     box.querySelectorAll("[data-lat-rm-manual]").forEach((btn) => {
@@ -2264,7 +2325,7 @@
     const manualHtml = manualArr.map((entry, idx) => `<div class="node-item" style="align-items:center;">
       <span class="badge badge-info">${esc(t("wizard_manual_add"))}</span>
       <span class="mono" style="flex:1">${esc(entry)}</span>
-      <button type="button" class="btn btn-sm btn-ghost" data-out-rm-manual="${idx}">×</button>
+      <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" data-out-rm-manual="${idx}" title="${esc(t("settings_base_remove"))}">${ico("x", "ico-sm")}</button>
     </div>`);
     box.innerHTML = [...autoHtml, ...manualHtml].join("");
     box.querySelectorAll("[data-node-id]").forEach((cb) => {
@@ -2345,7 +2406,7 @@
               <span class="badge badge-accent">#${esc(s.node_id)}</span>
               <strong>${esc(s.class_type)}</strong>
               ${upHtml}
-              <button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto; padding:2px 6px;" data-samp-rm="${i}" title="Remove">×</button>
+              <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" style="margin-left:auto;" data-samp-rm="${i}" title="${esc(t("settings_base_remove"))}">${ico("x", "ico-sm")}</button>
             </div>
             <div class="inline-fields">
               <label class="node-field">
@@ -2428,7 +2489,7 @@
               <span class="badge badge-accent">#${esc(l.node_id)}</span>
               <strong>${esc(l.class_type)}</strong>
               ${up}${cur}${matched}
-              <button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto; padding:2px 6px;" data-lora-rm="${i}" title="Remove">×</button>
+              <button type="button" class="btn btn-icon btn-sm btn-ghost btn-ghost-danger" style="margin-left:auto;" data-lora-rm="${i}" title="${esc(t("settings_base_remove"))}">${ico("x", "ico-sm")}</button>
             </div>
             <div class="inline-fields">
               <label class="node-field">
@@ -2616,7 +2677,7 @@
     box.innerHTML = `
       <div class="valve-warn-header">
         <span>${esc(t("wizard_warn_header", { n: warnings.length }))}</span>
-        <button type="button" class="btn btn-sm btn-ghost" id="wizWarnDismissBtn">${esc(t("wizard_warn_dismiss"))}</button>
+        <button type="button" class="btn btn-icon btn-sm btn-ghost" id="wizWarnDismissBtn" title="${esc(t("wizard_warn_dismiss"))}" aria-label="${esc(t("wizard_warn_dismiss"))}">${ico("x", "ico-sm")}</button>
       </div>
       <div class="valve-warn-list">${rows}</div>`;
     box.classList.remove("hidden");
@@ -2887,12 +2948,12 @@
       toast(t("toast_task_started", { action: t("lora_btn_organize") }), "info");
       startTaskPolling("lora", res.task_id, "organize");
     };
-    $("loraUndoBtn").onclick = async () => {
+    $("loraRollbackUndoBtn").onclick = async () => {
       const ok = await confirmDialog(t("lora_confirm_undo_title"), t("lora_confirm_undo_body"));
       if (!ok) return;
       const res = await api().run_lora_undo();
       if (!res.ok) return toast(res.error, "err");
-      toast(t("toast_task_started", { action: t("lora_btn_undo") }), "info");
+      toast(t("toast_task_started", { action: t("rollback_btn_execute") }), "info");
       startTaskPolling("lora", res.task_id, "undo");
     };
     $("loraStopBtn").onclick = () => {
@@ -2957,7 +3018,6 @@
         };
       });
       $(isLora ? "loraRollbackSearchInput" : "modelRollbackSearchInput").oninput = () => renderRollbackPreview(kind);
-      $(isLora ? "loraRollbackUndoBtn" : "modelRollbackUndoBtn").onclick = () => $(isLora ? "loraUndoBtn" : "modelUndoBtn").click();
     };
     const bindClickableCard = (id, handler) => {
       const card = $(id);
@@ -3024,12 +3084,12 @@
       toast(t("toast_task_started", { action: t("model_btn_organize") }), "info");
       startTaskPolling("model", res.task_id, "organize");
     };
-    $("modelUndoBtn").onclick = async () => {
+    $("modelRollbackUndoBtn").onclick = async () => {
       const ok = await confirmDialog(t("model_confirm_undo_title"), t("model_confirm_undo_body"));
       if (!ok) return;
       const res = await api().run_model_undo();
       if (!res.ok) return toast(res.error, "err");
-      toast(t("toast_task_started", { action: t("model_btn_undo") }), "info");
+      toast(t("toast_task_started", { action: t("rollback_btn_execute") }), "info");
       startTaskPolling("model", res.task_id, "undo");
     };
     $("modelStopBtn").onclick = () => {
@@ -3231,35 +3291,25 @@
     });
     $("wizIncludeLoadersChk").onchange = scheduleWizardRender;
     $("wizCopyBtn").onclick = async () => {
-      if (!state.wizard.lastBlock) return;
-      const res = await api().copy_to_clipboard(state.wizard.lastBlock);
-      if (res.ok) toast(t("common_copied"), "ok");
-      else toast(t("toast_copy_fail"), "err");
-    };
-    $("wizCopyAllBtn").onclick = async () => {
-      const all = getAllRenderedText();
-      if (!all) return;
-      const res = await api().copy_to_clipboard(all);
-      if (res.ok) toast(t("common_copied"), "ok");
+      const showAll = state.wizard.profiles.length > 1 && state.wizard.previewMode === "all";
+      const text = showAll ? getAllRenderedText() : state.wizard.lastBlock;
+      if (!text) return;
+      const res = await api().copy_to_clipboard(text);
+      if (res.ok) { flashCopied($("wizCopyBtn")); toast(t("common_copied"), "ok"); }
       else toast(t("toast_copy_fail"), "err");
     };
     $("wizSaveBtn").onclick = async () => {
-      if (!state.wizard.lastBlock) return;
-      const res = await api().save_workflow_profile($("wizProfileName").value, state.wizard.lastBlock, true);
-      if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
-      else toast(res.error || t("err_save_failed"), "err");
-    };
-    $("wizSaveAllBtn").onclick = async () => {
-      const all = getAllRenderedText();
-      if (!all) return;
-      const res = await api().save_workflow_profile("workflow_profiles", all, true);
+      const showAll = state.wizard.profiles.length > 1 && state.wizard.previewMode === "all";
+      const text = showAll ? getAllRenderedText() : state.wizard.lastBlock;
+      if (!text) return;
+      const name = showAll ? "workflow_profiles" : $("wizProfileName").value;
+      const res = await api().save_workflow_profile(name, text, true);
       if (res.ok) toast(t("wizard_saved_toast", { path: res.path }), "ok");
       else toast(res.error || t("err_save_failed"), "err");
     };
     $("wizOpenWsBtn").onclick = () => openFolderWithToast(state.paths.wizard_workspace || "");
 
     // Detail modal
-    $("detailCloseBtn").onclick = closeDetailModal;
     $("detailCloseTopBtn").onclick = closeDetailModal;
     $("detailModal").onclick = (e) => {
       if (e.target === $("detailModal")) closeDetailModal();
@@ -3335,7 +3385,7 @@
     $("cfgToggleKeyBtn").onclick = () => {
       state.keyVisible = !state.keyVisible;
       $("cfgCivitaiKey").type = state.keyVisible ? "text" : "password";
-      $("cfgToggleKeyBtn").textContent = state.keyVisible ? t("settings_hide_key") : t("settings_show_key");
+      renderKeyToggleIcon();
     };
     $("cfgClearKeyBtn").onclick = () => {
       $("cfgCivitaiKey").value = "";
